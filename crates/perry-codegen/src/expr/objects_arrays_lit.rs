@@ -37,6 +37,17 @@ use crate::types::{DOUBLE, I32, I64};
 
 use super::{lower_array_literal, lower_expr, lower_object_literal, nanbox_pointer_inline, FnCtx};
 
+/// Slots to reserve for `elements` of an array literal. A spread's count is
+/// known only when it runs, so it gets what the smallest array holds: a short
+/// operand then needs no growth.
+fn room_for(elements: &[perry_hir::ArrayElement]) -> String {
+    let slots = |element: &perry_hir::ArrayElement| match element {
+        perry_hir::ArrayElement::Spread(_) => perry_abi::MIN_ARRAY_CAPACITY,
+        _ => 1,
+    };
+    elements.iter().map(slots).sum::<u32>().to_string()
+}
+
 pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
     match expr {
         Expr::Object(props) => {
@@ -109,7 +120,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             let (current_arr, rest) = match elements.as_slice() {
                 [ArrayElement::Spread(first), rest @ ..] => {
                     let src_box = lower_expr(ctx, first)?;
-                    let extra = (rest.len() as u32).to_string();
+                    let extra = room_for(rest);
                     let born = ctx.block().call(
                         I64,
                         "js_array_spread_first",
@@ -118,7 +129,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     (born, rest)
                 }
                 all => {
-                    let cap = (all.len() as u32).to_string();
+                    let cap = room_for(all);
                     let born = ctx.block().call(I64, "js_array_alloc", &[(I32, &cap)]);
                     (born, all)
                 }

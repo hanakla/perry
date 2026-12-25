@@ -1,5 +1,6 @@
 //! Bulk append of a dense element run, and the two steps of an array literal
 //! with a spread: its birth from a leading one, and the append of a value.
+//! `list.push(...a)` is the same append, for a receiver that cannot tell.
 
 use super::*;
 
@@ -20,6 +21,51 @@ pub(super) unsafe fn append_dense_run(
     let to = array_elements_ptr(dest).add((*dest).length as usize);
     crate::gc::satb_log_range(to, count as usize);
     append_words(dest, from, count, element_claims(source, count));
+}
+
+/// Append all of `source` to `arr`, growing it at most once, where that is all
+/// a `push` or a literal's element does: a plain extensible Array has no
+/// setter, descriptor or integrity level that one of the `Set`s of 23.1.3.23
+/// could meet. Its length stays below 2^32, so the TypeError past 2^53 - 1 is
+/// not reached. Returns the head that holds the run, or `None`, with nothing
+/// changed, for any other receiver. May collect.
+///
+/// # Safety
+/// `source` is a live, forwarding-resolved head whose elements are what its
+/// iteration yields ([`dense_spread_source`]). `arr` may be any receiver word.
+pub(super) unsafe fn append_if_plain(
+    arr: *mut ArrayHeader,
+    source: *const ArrayHeader,
+) -> Option<*mut ArrayHeader> {
+    let refusals =
+        crate::gc::OBJ_FLAG_FROZEN | crate::gc::OBJ_FLAG_SEALED | crate::gc::OBJ_FLAG_NO_EXTEND;
+    // A property still holds the head that its list had before it grew.
+    let dest = super::push_pop::direct_plain_push_receiver(arr).or_else(|| {
+        super::push_pop::direct_plain_push_receiver(clean_owned_arr_ptr(arr).cast_mut())
+    })?;
+    if std::ptr::eq(dest, source) || array_object_flags_resolved(dest) & refusals != 0 {
+        return None;
+    }
+    let count = (*source).length;
+    let wanted = (*dest)
+        .length
+        .checked_add(count)
+        .filter(|&wanted| wanted <= super::alloc::ARRAY_MAX_CAPACITY)?;
+    if wanted <= (*dest).capacity {
+        append_dense_run(dest, source, count);
+        return Some(dest);
+    }
+    let grown = super::push_pop::grow_backing::<false>(dest, wanted);
+    if !grown.is_null() {
+        append_dense_run(grown, source, count);
+        return Some(grown);
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let source = scope.root_raw_const_ptr(source);
+    let (grown, source) = source
+        .across_const::<ArrayHeader, _>(|| super::push_pop::grow_backing::<true>(dest, wanted));
+    append_dense_run(grown, clean_arr_ptr(source), count);
+    Some(grown)
 }
 
 /// What the header of `source` proves about its first `count` elements: raw
@@ -242,4 +288,39 @@ pub unsafe extern "C" fn js_array_literal_push(
     }
     append_words(array, &value.to_bits(), 1, 0);
     array
+}
+
+/// `arr.push(...source)` for a receiver proven an Array whose `push` is the
+/// realm's. The iteration is complete before the first element is pushed.
+fn push_spread(arr: *mut ArrayHeader, source: f64) -> *mut ArrayHeader {
+    if let Some(dense) = dense_spread_source(source) {
+        // SAFETY: `dense` is a live head whose elements are its iteration.
+        if let Some(head) = unsafe { append_if_plain(arr, dense) } {
+            return head;
+        }
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let arr = scope.root_raw_mut_ptr(arr);
+    let (list, arr) =
+        arr.across_mut::<ArrayHeader, _>(|| super::iterator::array_from_spread_value(source));
+    js_array_push_list(arr, list)
+}
+
+crate::cteval!(pure);
+/// Returns the (possibly reallocated) head of `arr`.
+#[cfg(panic = "abort")]
+#[unsafe(no_mangle)]
+pub extern "C" fn js_array_push_spread(arr: *mut ArrayHeader, source: f64) -> *mut ArrayHeader {
+    push_spread(arr, source)
+}
+
+crate::cteval!(pure);
+/// Returns the (possibly reallocated) head of `arr`.
+#[cfg(not(panic = "abort"))]
+#[unsafe(no_mangle)]
+pub extern "C-unwind" fn js_array_push_spread(
+    arr: *mut ArrayHeader,
+    source: f64,
+) -> *mut ArrayHeader {
+    push_spread(arr, source)
 }
