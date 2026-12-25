@@ -52,6 +52,7 @@ mod fn_base_tests;
 mod held_len;
 mod if_stmt;
 pub(crate) mod indexed_owner_loop;
+mod iterator_record;
 mod let_buffer_views;
 mod let_object_facts;
 mod let_scalar_new;
@@ -63,6 +64,9 @@ mod let_stmt;
 mod let_stmt_facts;
 #[cfg(test)]
 mod let_stmt_var_redeclare_tests;
+mod literal_pattern;
+#[cfg(test)]
+mod literal_pattern_tests;
 mod loops;
 pub(crate) use crate::expr::index_get::descriptor_read;
 pub(crate) use crate::expr::index_get::descriptor_read::scoped as cold_scoped;
@@ -364,6 +368,21 @@ fn lower_stmts_list(
                     }
                     continue;
                 }
+            }
+        }
+        if !born {
+            if let Some(len) = literal_pattern::try_lower(ctx, &stmts[i..limit])? {
+                let end = i + len;
+                if emit_shadow_clears && !ctx.block().is_terminated() {
+                    for lowered in i..end {
+                        emit_shadow_clears_after_stmt(ctx, lowered);
+                    }
+                }
+                i = end;
+                if ctx.block().is_terminated() {
+                    break;
+                }
+                continue;
             }
         }
         // #6750 follow-up: masked-window versioning for straight-line runs
