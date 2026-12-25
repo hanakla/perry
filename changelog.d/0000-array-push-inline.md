@@ -1,0 +1,1 @@
+`array.push(value)` now stores inline whichever variable holds the array: also a module variable that a function pushes to, a captured variable, a reassigned variable, and a variable that the argument may replace. These called the runtime for every element before.
