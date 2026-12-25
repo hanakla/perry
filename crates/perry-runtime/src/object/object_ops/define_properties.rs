@@ -452,8 +452,21 @@ pub extern "C" fn js_object_set_prototype_of(obj_value: f64, proto: f64) -> f64 
     {
         let obj_ptr = crate::value::js_nanbox_get_pointer(obj_value) as usize;
         if obj_ptr != 0 && crate::closure::is_closure_ptr(obj_ptr) {
-            crate::closure::closure_set_static_prototype(obj_ptr, proto_bits);
-            return obj_value;
+            // The birth of an unborn lazy builtin constructor links it to its
+            // parent: born after this link, it would replace it. The birth
+            // can collect.
+            let scope = crate::gc::RuntimeHandleScope::new();
+            let (target, proto) = (
+                scope.root_nanbox_f64(obj_value),
+                scope.root_nanbox_f64(proto),
+            );
+            // SAFETY: `is_closure_ptr` proved a live closure cell.
+            unsafe { crate::object::birth_unborn_family_of(obj_ptr) };
+            crate::closure::closure_set_static_prototype(
+                crate::value::js_nanbox_get_pointer(target.get_nanbox_f64()) as usize,
+                proto.get_nanbox_u64(),
+            );
+            return target.get_nanbox_f64();
         }
     }
 
