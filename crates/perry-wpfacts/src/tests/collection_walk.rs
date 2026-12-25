@@ -141,6 +141,22 @@ fn a_map_loop_and_its_views_walk_by_index() {
     assert_eq!(walks(src, None), (4, 0));
 }
 
+/// A loop over a view calls the collection's own method where it has one.
+#[test]
+fn a_map_with_an_own_view_method_is_asked() {
+    for own in [
+        "(m as any).values = () => [7];",
+        "Object.defineProperty(m, \"values\", { value: () => [7] });",
+        "Object.defineProperty(m, \"values\", { get() { return () => [7]; } });",
+    ] {
+        let src = format!(
+            "const m: Map<string, number> = new Map<string, number>([[\"a\", 1]]);\n{own}\n\
+             for (const v of m.values()) console.log(v);\n"
+        );
+        assert_eq!(walks(&src, None), (0, 1), "{src}");
+    }
+}
+
 /// The compiler inlines `finally` blocks into the returns before the facts
 /// are read: a proven loop with an early exit is still the index loop alone.
 #[test]

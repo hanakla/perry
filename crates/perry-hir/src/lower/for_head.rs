@@ -486,12 +486,9 @@ pub(crate) fn map_entry_pair(arr_id: LocalId, idx_id: LocalId) -> Expr {
 ///
 /// # Divergences this does NOT introduce
 ///
-/// A patched `Map.prototype.values`, a patched
-/// `Map.prototype[Symbol.iterator]`, and an own-instance `values` shadow are
-/// **already** ignored by Perry before this rewrite (verified against the node
-/// oracle at the parent commit); the direct `for (… of m)` fast path has the
-/// same property. A `class MyMap extends Map` receiver types as `Type::Named`,
-/// not `Type::Generic`, so an overriding subclass method is never rewritten.
+/// The type is an annotation, so the value may own a `values` or be an instance
+/// of a subclass that overrides it. The loop asks the value at its entry and
+/// then calls the method (`js_collection_walk_iterator`).
 pub(crate) fn rewrite_collection_view_for_of(
     ctx: &LoweringContext,
     stmt: &ast::ForOfStmt,
