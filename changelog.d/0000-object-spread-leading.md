@@ -1,0 +1,1 @@
+An object literal that starts with a spread, such as `{ ...source, key: value }`, remembers the layout of its result per source layout. A repeated evaluation allocates the finished layout at once, copies the slots and stores the later values in place, instead of looking up and publishing the layout for every object.

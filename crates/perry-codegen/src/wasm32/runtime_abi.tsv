@@ -3024,6 +3024,9 @@ js_object_shape_id_for_class_keys_static	i32u	i64,i32u,i32u,i32u,i32u,i64
 js_object_shape_id_for_keys	i32u	i64,i32u
 js_object_spread_fresh	f64	f64,f64,i32u
 js_object_spread_fresh_leading	f64	f64,f64,i32u
+js_object_spread_site	f64	f64,f64,i32u,ptr,ptr
+js_object_spread_site_define	f64	f64,f64,f64,ptr,ptr
+js_object_spread_site_learn	void	f64,i64,ptr
 js_object_super_call	f64	f64,f64,f64,ptr,usize
 js_object_super_get	f64	f64,f64,f64
 js_object_super_put_value_set	f64	f64,f64,f64,f64,i32s
