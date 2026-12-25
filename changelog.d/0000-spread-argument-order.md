@@ -1,0 +1,1 @@
+`f(...x, i++)` and `o.m(...x, i++)` iterate `x` before they evaluate the later arguments. The argument was evaluated first, so its effect stayed when `x` was not iterable or its iterator threw. A spread into fewer parameters than it has elements runs the getters of the surplus elements.
