@@ -32,8 +32,9 @@ A collection can take one of three paths:
 reclaims an arena block without entering it when the block's in-band mark
 bitmap is clear (the trace reached no object in it) and its block word says no
 object in it owes per-object sweep work: no type with a finalize hook was born
-into it, and nothing in it was pinned or became a forwarding stub. The
-address-keyed side-table entries of a dead object are already dropped by the
+into it, and nothing in it was pinned or became a forwarding stub. A
+byte view has no finalize hook: only its owner holds native bytes or a finalizer.
+The address-keyed side-table entries of a dead object are already dropped by the
 full trace's dead-owner prune. The block cleanup then resets
 or releases the block exactly as it would after walking it. Budgeted fulls,
 minors, the recent general-block window and the longlived arena keep the
