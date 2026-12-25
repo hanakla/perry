@@ -538,3 +538,33 @@ fn an_asked_loops_bindings_have_no_trusted_type() {
         assert_eq!(format!("{proven:?}"), before, "{src}");
     }
 }
+
+/// `new Map()` infers no type. A loop over a `const` it initializes still asks
+/// the value whether its entries may be read by index. The iterator protocol
+/// gives the same output, so only this test shows a loop that does not ask.
+#[test]
+fn a_loop_over_a_const_new_map_asks_the_value() {
+    let asks = |src: &str| {
+        let hir = [src.to_string(), format!("function f() {{ {src} }} f();")]
+            .map(|src| format!("{:?}", lower(&src)).contains("\"collectionWalkIterator\""));
+        assert_eq!(hir[0], hir[1], "{src}");
+        hir[0]
+    };
+    for source in [
+        "[k, v] of m",
+        "e of m",
+        "v of m.values()",
+        "k of m.keys()",
+        "[k, v] of m.entries()",
+    ] {
+        let body = format!("for (const {source}) {{ console.log(m); }}");
+        let constant = format!("const m = new Map(); {body}");
+        assert!(asks(&constant), "{constant}");
+        // The binding may hold another value by the time the loop runs.
+        let variable = format!("let m = new Map(); m = [] as any; {body}");
+        assert!(!asks(&variable), "{variable}");
+    }
+    let user_class =
+        "class Map {} const m: any = new Map(); for (const e of m) { console.log(e); }";
+    assert!(!asks(user_class), "{user_class}");
+}

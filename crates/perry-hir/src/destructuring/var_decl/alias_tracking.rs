@@ -143,6 +143,11 @@ pub(crate) fn track_decl_aliases(
     if matches!(init, Some(Expr::ProxyNew { .. })) {
         ctx.register_proxy_local(id);
     }
+    if ctx.is_local_immutable(id) {
+        if let Some(ty) = constructed_map_type(ctx, decl, init) {
+            ctx.constructed_maps.insert(id, ty);
+        }
+    }
     if let Some(Expr::NativeMethodCall { module, method, .. }) = &init {
         if module == "fetch"
             && matches!(
@@ -307,4 +312,39 @@ pub(crate) fn track_decl_aliases(
             _ => {}
         }
     }
+}
+
+/// The type `new Map<K, V>(…)` names, for an initializer that lowered to the
+/// construction of the live global `Map`.
+fn constructed_map_type(
+    ctx: &LoweringContext,
+    decl: &ast::VarDeclarator,
+    init: &Option<Expr>,
+) -> Option<Type> {
+    let Some(Expr::NewDynamic { callee, .. }) = init else {
+        return None;
+    };
+    let Expr::PropertyGet {
+        object, property, ..
+    } = callee.as_ref()
+    else {
+        return None;
+    };
+    if property != "Map" || !matches!(object.as_ref(), Expr::GlobalGet(_)) {
+        return None;
+    }
+    let named = match decl.init.as_deref() {
+        Some(ast::Expr::New(new_expr)) => new_expr.type_args.as_deref(),
+        _ => None,
+    };
+    let type_args = named.map_or_else(Vec::new, |args| {
+        args.params
+            .iter()
+            .map(|t| crate::lower_types::extract_ts_type_with_ctx(t, Some(ctx)))
+            .collect()
+    });
+    Some(Type::Generic {
+        base: "Map".to_string(),
+        type_args,
+    })
 }
