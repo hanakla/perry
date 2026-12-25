@@ -104,6 +104,10 @@ pub(crate) fn lower_truthy(ctx: &mut FnCtx<'_>, cond_val: &str, cond_expr: &Expr
         let bits = blk.bitcast_double_to_i64(cond_val);
         return blk.icmp_eq(I64, &bits, crate::nanbox::TAG_TRUE_I64);
     }
+    // `while (stack.length)`: the length tier just converted an integer.
+    if ctx.block().ends_with_int_conversion(cond_val) {
+        return ctx.block().fcmp("one", cond_val, "0.0");
+    }
     // Dynamic value: decide the bit-decidable shapes inline and keep the
     // runtime predicate for the rest. A plain (non-NaN, untagged) double is
     // truthy iff it is non-zero; `true`/`false`/`undefined`/`null` are single

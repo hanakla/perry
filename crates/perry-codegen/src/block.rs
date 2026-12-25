@@ -1048,6 +1048,16 @@ impl LlBlock {
         r
     }
 
+    /// Is `val` the integer-to-double conversion this block ends with? Such a
+    /// double is a plain Number, whatever the expression it was lowered from.
+    pub(crate) fn ends_with_int_conversion(&self, val: &str) -> bool {
+        matches!(
+            self.instructions.last(),
+            Some(crate::inst::LlInst::Cast { dst, op, to, .. })
+                if dst == val && *to == crate::types::DOUBLE && matches!(*op, "uitofp" | "sitofp")
+        )
+    }
+
     pub fn fpext(&mut self, from_ty: LlvmType, val: &str, to_ty: LlvmType) -> String {
         let r = self.reg();
         self.push_inst(crate::inst::LlInst::Cast {
