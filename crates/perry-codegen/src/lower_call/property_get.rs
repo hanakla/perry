@@ -406,6 +406,25 @@ pub fn try_lower_property_get_method_call(
         return own_override_guard::emit_dispatcher(ctx, object, property, args, call_byte_offset)
             .map(Some);
     }
+    // `Uint8Array` and `Uint8ClampedArray` reach no array arm. Where the facts
+    // prove a typed array, `subarray` still has one entry for every kind, which
+    // reads the member itself. It does so after the arguments, and JavaScript
+    // before them, so no argument may run code that could write the member.
+    if property == "subarray"
+        && args.len() <= 2
+        && crate::type_analysis::is_typed_array_expr(ctx, object)
+        && !is_array_expr(ctx, object)
+        && crate::method_site::typed_array_receiver_proven(
+            ctx,
+            perry_hir::folded_call::callee_site(callee),
+            property,
+        )
+        && args
+            .iter()
+            .all(|arg| crate::expr::runs_no_user_code(ctx, arg, &Expr::Undefined))
+    {
+        return lower_array_method(ctx, object, property, args).map(Some);
+    }
     if property == "apply"
         && args.len() == 2
         && matches!(crate::type_analysis::static_type_of(ctx, &args[1]),
