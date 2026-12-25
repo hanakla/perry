@@ -1,0 +1,1 @@
+A `pop` that runs inline logs the value it removes while a garbage collection marks, by leaving that pop to the runtime. An object moved out of a long-lived array by `pop` into an object the collection had already scanned could be freed while still in use.
