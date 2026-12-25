@@ -936,3 +936,18 @@ fn the_symbol_and_conversion_calls_are_never_on_the_straight_line() {
         }
     }
 }
+
+#[test]
+fn string_of_a_declared_number_converts_before_the_chain_is_built() {
+    // An erased `number` annotation may hold an object, whose `toString` runs
+    // at the operand's place, or a Symbol, which `String()` accepts.
+    let ir = literal_chain(
+        Expr::StringCoerce(Box::new(Expr::LocalGet(1))),
+        vec![param(1, "n", Type::Number)],
+    );
+    assert_eq!(
+        ir.matches("call double @js_string_coerce_box(").count(),
+        1,
+        "{ir}"
+    );
+}
