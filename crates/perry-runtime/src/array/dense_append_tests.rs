@@ -1,6 +1,9 @@
 //! The bulk append states what element-by-element pushes state.
 
-use super::dense_append::{append_dense_run, dense_spread_birth, js_array_literal_push};
+use super::dense_append::{
+    append_dense_run, dense_spread_birth, js_array_literal_push, js_array_push_spread,
+    push_run_if_plain,
+};
 use super::*;
 use crate::gc::{
     GC_ARRAY_RAW_F64_LAYOUT, GC_LAYOUT_ALL_POINTERS, GC_LAYOUT_POINTER_FREE, GC_LAYOUT_STATE_MASK,
@@ -142,5 +145,50 @@ fn a_run_of_numbers_or_objects_notes_no_slot() {
         let numbers = GC_LAYOUT_POINTER_FREE | GC_ARRAY_RAW_F64_LAYOUT;
         assert_eq!(claims == numbers, run[0] == 1.0);
         assert_eq!(claims & GC_LAYOUT_ALL_POINTERS != 0, run[0] != 1.0);
+    }
+}
+
+#[test]
+fn a_pushed_spread_that_grows_the_list_leaves_the_state_of_as_many_pushes() {
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let kinds = kinds();
+    for start in &kinds {
+        for run in &kinds {
+            unsafe {
+                let source = crate::value::js_nanbox_pointer(build(run, 0) as i64);
+                let bulk = js_array_push_spread(build(start, 0), source);
+                let mut pushed = build(start, 0);
+                for &value in run {
+                    let hole = value.to_bits() == TAG_HOLE;
+                    let value = if hole {
+                        f64::from_bits(TAG_UNDEFINED)
+                    } else {
+                        value
+                    };
+                    pushed = js_array_push_f64(pushed, value);
+                }
+                assert_eq!(state(bulk), state(pushed), "{start:?} then {run:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_receiver_that_can_tell_declines_the_run() {
+    let _no_move = crate::gc::GcSuppressScope::new();
+    unsafe {
+        let source = build(&[1.0, 2.0], 0);
+        assert!(push_run_if_plain(source, source).is_none());
+        for flag in [
+            crate::gc::OBJ_FLAG_FROZEN,
+            crate::gc::OBJ_FLAG_SEALED,
+            crate::gc::OBJ_FLAG_NO_EXTEND,
+        ] {
+            let list = build(&[7.0], 4);
+            let header = list.cast::<u8>().sub(crate::gc::GC_HEADER_SIZE);
+            (*header.cast::<crate::gc::GcHeader>())._reserved |= flag;
+            assert!(push_run_if_plain(list, source).is_none());
+            assert_eq!(words(list), [7.0f64.to_bits()]);
+        }
     }
 }

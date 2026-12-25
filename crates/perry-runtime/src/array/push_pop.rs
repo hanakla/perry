@@ -1090,7 +1090,7 @@ pub(super) unsafe fn js_array_push_f64_resolved(
 /// lazy/external receivers, Proxies, subclasses, typed arrays — returns `None`
 /// and keeps its complete route.
 #[inline(always)]
-fn direct_plain_push_receiver(arr: *mut ArrayHeader) -> Option<*mut ArrayHeader> {
+pub(super) fn direct_plain_push_receiver(arr: *mut ArrayHeader) -> Option<*mut ArrayHeader> {
     unsafe { value::addr_class::try_read_gc_header(arr as usize) }
         .filter(|header| {
             crate::gc_type_is_array!(header.obj_type)
@@ -1310,6 +1310,10 @@ pub extern "C" fn js_array_push_list(
     let list = clean_arr_ptr(list);
     if list.is_null() {
         return js_array_push_variadic(arr, ptr::null(), 0);
+    }
+    // SAFETY: the resolved list is dense and holds what the call collected.
+    if let Some(head) = unsafe { super::dense_append::push_run_if_plain(arr, list) } {
+        return head;
     }
     let (items, count) = unsafe {
         (
