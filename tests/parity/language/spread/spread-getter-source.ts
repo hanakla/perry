@@ -6,6 +6,7 @@ const source: any = [1, 2, 3];
 source.__defineGetter__(1, () => `read ${++reads}`);
 const plain: any[] = [1, 2, 3];
 show("literal", [...source], [...source, 9], [...plain, ...source], reads);
+show("around", [0, ...source, 9], reads);
 // `push` ends the iteration before it writes, so the getter sees the old length.
 const list: any[] = [0];
 const readsList: any = [1, 2, 3];

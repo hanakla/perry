@@ -3037,10 +3037,14 @@ pub(crate) fn invalidate_method_change(class_id: u32) {
 /// eagerly while their runtime guards still catch any representation mismatch.
 const REPRESENTATION_INVALIDATION_SCAN_BUDGET: u64 = 50_000_000;
 
+#[inline(always)]
 pub(crate) fn invalidate_representation_change(obj_addr: usize) {
-    invalidate_representation_change_when(obj_addr, typed_feedback_enabled());
+    if typed_feedback_enabled() {
+        invalidate_representation_change_when(obj_addr, true);
+    }
 }
 
+#[inline(never)]
 fn invalidate_representation_change_when(obj_addr: usize, feedback_on: bool) {
     // Both counters this bumps are read only by the typed-feedback trace, and
     // every site this could credit is recorded only while feedback is on. Off

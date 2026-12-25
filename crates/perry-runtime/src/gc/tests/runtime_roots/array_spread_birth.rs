@@ -25,9 +25,9 @@ fn mixed_source() -> *mut ArrayHeader {
     array
 }
 
-#[test]
-fn a_spread_birth_that_moves_its_source_reads_it_at_its_new_address() {
-    let _guard = CopyingNurseryTestGuard::new(1);
+/// The birth of `[lead, ...source, trail]` when `around`, else of `[...source]`.
+fn birth_that_moves_its_operands(around: bool) {
+    let _guard = CopyingNurseryTestGuard::new(3);
     let _pacing = crate::gc::policy::force_alloc_point_minor_pacing();
     let _scan = ConservativeScanDisabledGuard::new();
     let _protection =
@@ -36,10 +36,19 @@ fn a_spread_birth_that_moves_its_source_reads_it_at_its_new_address() {
     register_runtime_handle_root_scanner_for_tests();
     let source = mixed_source();
     let before = words(source);
+    let values = [(); 2].map(|()| string_bits(young_leaf()));
     js_shadow_slot_set(0, ptr_bits(source as usize));
+    js_shadow_slot_set(1, values[0]);
+    js_shadow_slot_set(2, values[1]);
     force_next_general_arena_alloc_slow();
     triggers.make_arena_trigger_due();
-    let born = crate::array::js_array_clone_for_spread(f64::from_bits(ptr_bits(source as usize)));
+    let operand = f64::from_bits(ptr_bits(source as usize));
+    let born = if around {
+        let staged = values.map(f64::from_bits);
+        unsafe { crate::array::js_array_spread_literal(staged.as_ptr(), 1, 1, operand, 0) }
+    } else {
+        crate::array::js_array_clone_for_spread(operand)
+    };
     let moved = (js_shadow_slot_get(0) & POINTER_MASK) as *const ArrayHeader;
     assert_ne!(
         moved, source as *const _,
@@ -48,5 +57,25 @@ fn a_spread_birth_that_moves_its_source_reads_it_at_its_new_address() {
     let after = words(moved);
     assert_ne!(after[100..], before[100..], "the strings must move too");
     assert_eq!(after[..100], before[..100]);
-    assert_eq!(words(born), after);
+    let (lead, trail) = (js_shadow_slot_get(1), js_shadow_slot_get(2));
+    assert!(
+        lead != values[0] && trail != values[1],
+        "the values must move"
+    );
+    let expected = if around {
+        [&[lead][..], &after, &[trail]].concat()
+    } else {
+        after
+    };
+    assert_eq!(words(born), expected);
+}
+
+#[test]
+fn a_spread_birth_that_moves_its_source_reads_it_at_its_new_address() {
+    birth_that_moves_its_operands(false);
+}
+
+#[test]
+fn a_literal_birth_that_moves_its_values_reads_them_at_their_new_addresses() {
+    birth_that_moves_its_operands(true);
 }

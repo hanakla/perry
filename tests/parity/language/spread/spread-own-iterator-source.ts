@@ -8,5 +8,6 @@ own[Symbol.iterator] = function* () {
 const plain: any[] = [1, 2, 3];
 show("literal", [...own], [...own, 9], [...plain, 9], [...plain, ...own]);
 const list: any[] = [0];
+show("around", [0, ...own, 9], [0, ...plain, 9]);
 show("push", list.push(...own), list.push(...plain), list);
 export {};

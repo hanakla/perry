@@ -564,31 +564,53 @@ fn c262_array_spread_uses_strict_iterator_append_and_preserves_holes() {
 }
 
 #[test]
-fn a_leading_spread_is_the_birth_of_the_array_literal() {
-    let list = |value| Stmt::Let {
+fn the_first_spread_of_an_array_literal_is_its_birth() {
+    let list = Stmt::Let {
         lexical: false,
         byte_offset: 0,
         id: 1,
         name: "iter".to_string(),
         ty: Type::Any,
         mutable: false,
-        init: Some(Expr::Array(vec![Expr::Number(value)], None)),
+        init: Some(Expr::Array(vec![Expr::Number(2.0)], None)),
     };
-    let literal = Expr::ArraySpread(vec![
-        ArrayElement::Spread(Expr::LocalGet(1)),
-        ArrayElement::Expr(Expr::Number(1.0)),
-        ArrayElement::Spread(Expr::LocalGet(1)),
-    ]);
-    let module = base_module(
-        "leading_spread.ts",
-        vec![list(2.0), Stmt::Return(Some(literal), 0)],
-        Vec::new(),
+    let spread = || ArrayElement::Spread(Expr::LocalGet(1));
+    let number = || ArrayElement::Expr(Expr::Number(1.0));
+    let births = |elements| {
+        let literal = Stmt::Return(Some(Expr::ArraySpread(elements)), 0);
+        let ir = ir_for(base_module(
+            "spread.ts",
+            vec![list.clone(), literal],
+            vec![],
+        ));
+        let calls = |callee: &str| ir.matches(&format!("call i64 @{callee}(")).count();
+        let birth = ir
+            .lines()
+            .find(|l| l.contains("call i64 @js_array_spread_literal("))
+            .unwrap_or_else(|| panic!("no birth: {ir}"));
+        let counts: Vec<&str> = birth
+            .split(['(', ',', ')'])
+            .filter_map(|arg| arg.trim().strip_prefix("i32 "))
+            .collect();
+        let appends = (
+            calls("js_array_literal_push"),
+            calls("js_array_spread_append"),
+        );
+        (counts.join(" "), appends)
+    };
+    // The values before the spread, those after it, and the room for the rest.
+    assert_eq!(births(vec![spread(), number()]), ("0 1 0".into(), (0, 0)));
+    assert_eq!(births(vec![number(), spread()]), ("1 0 0".into(), (0, 0)));
+    assert_eq!(
+        births(vec![number(), spread(), number(), spread(), number()]),
+        ("1 1 5".into(), (1, 1))
     );
-    let ir = ir_for(module);
-    let count = |callee: &str| ir.matches(&format!("call i64 @{callee}(")).count();
-    assert_eq!(count("js_array_spread_first"), 1, "{ir}");
-    assert_eq!(count("js_array_spread_append"), 1, "{ir}");
-    assert_eq!(count("js_array_literal_push"), 1, "{ir}");
+    // A value that runs code is evaluated after the iteration.
+    let now = ArrayElement::Expr(Expr::DateNow);
+    assert_eq!(
+        births(vec![spread(), now, number()]),
+        ("0 0 2".into(), (2, 0))
+    );
 }
 
 #[test]

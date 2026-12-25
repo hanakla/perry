@@ -2,7 +2,7 @@
 
 use super::dense_append::{
     append_dense_run, dense_spread_birth, js_array_literal_push, js_array_push_spread,
-    push_run_if_plain,
+    js_array_spread_literal, push_run_if_plain,
 };
 use super::*;
 use crate::gc::{
@@ -82,25 +82,6 @@ fn a_run_leaves_the_state_of_as_many_pushes() {
 }
 
 #[test]
-fn a_birth_from_a_spread_is_the_append_to_an_empty_array() {
-    let _no_move = crate::gc::GcSuppressScope::new();
-    for run in &kinds() {
-        unsafe {
-            let source = build(run, 0);
-            let born = dense_spread_birth(source, 3);
-            let twin = js_array_alloc((*source).length + 3);
-            append_dense_run(twin, source, (*source).length);
-            assert_eq!(state(born), state(twin), "{run:?}");
-            assert!((*born).capacity >= (*born).length + 3);
-            let slack = array_elements_ptr(born) as *const u64;
-            for i in (*born).length..(*born).capacity {
-                assert_eq!(*slack.add(i as usize), TAG_HOLE);
-            }
-        }
-    }
-}
-
-#[test]
 fn a_birth_copies_every_length() {
     let _no_move = crate::gc::GcSuppressScope::new();
     for n in 0..20 {
@@ -126,6 +107,43 @@ fn a_literal_push_leaves_the_state_of_a_push() {
                     let literal = js_array_literal_push(build(start, room), value);
                     let pushed = js_array_push_f64(build(start, room), value);
                     assert_eq!(state(literal), state(pushed), "{start:?} then {value:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_literal_birth_is_its_pushes() {
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let (runs, values) = (
+        kinds(),
+        [vec![], vec![4.5], vec![object()], vec![2.0, object()]],
+    );
+    for run in &runs {
+        for lead in &values {
+            for trail in &values {
+                unsafe {
+                    let mut pushed = js_array_alloc(0);
+                    for &value in lead.iter().chain(run).chain(trail) {
+                        let hole = value.to_bits() == TAG_HOLE;
+                        let value = if hole {
+                            f64::from_bits(TAG_UNDEFINED)
+                        } else {
+                            value
+                        };
+                        pushed = js_array_push_f64(pushed, value);
+                    }
+                    let all: Vec<f64> = lead.iter().chain(trail).copied().collect();
+                    let source = crate::value::js_nanbox_pointer(build(run, 0) as i64);
+                    let (leads, trails) = (lead.len() as u32, trail.len() as u32);
+                    let born = js_array_spread_literal(all.as_ptr(), leads, trails, source, 2);
+                    assert_eq!(state(born), state(pushed), "{lead:?} {run:?} {trail:?}");
+                    assert!((*born).capacity >= (*born).length + 2);
+                    let slots = array_elements_ptr(born) as *const u64;
+                    for i in (*born).length..(*born).capacity {
+                        assert_eq!(*slots.add(i as usize), TAG_HOLE);
+                    }
                 }
             }
         }
