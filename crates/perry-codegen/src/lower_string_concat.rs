@@ -1001,6 +1001,8 @@ pub(crate) struct LiteralPart {
     /// The literal's header would pass the concat memo's admission test: it is
     /// created at run time, not placed in the program image.
     memo_eligible: bool,
+    /// The text as a little-endian word, when it is at most eight ASCII bytes.
+    short_word: Option<u64>,
 }
 
 /// One operand of `js_string_concat_parts`.
@@ -1039,7 +1041,41 @@ pub(crate) fn chain_literal_part(ctx: &mut FnCtx<'_>, part: &Expr) -> Option<Lit
         byte_len: entry.byte_len,
         utf16_len,
         memo_eligible: !ctx.strings.image_literals(),
+        short_word: short_ascii_word(text),
     })
+}
+
+fn short_ascii_word(text: &str) -> Option<u64> {
+    if !text.is_ascii() || text.len() > 8 {
+        return None;
+    }
+    let mut bytes = [0; 8];
+    bytes[..text.len()].copy_from_slice(text.as_bytes());
+    Some(u64::from_le_bytes(bytes))
+}
+
+/// The arguments of `js_string_concat_parts_short_{2,3}`: two words per
+/// operand, `{bits, -1}` for a value and `{text, length}` for a literal. `None`
+/// when the entries do not take this many operands or a literal this long.
+fn short_parts_args(ctx: &mut FnCtx<'_>, parts: &[ConcatPartArg]) -> Option<Vec<String>> {
+    let long_literal = |part: &ConcatPartArg| matches!(part, ConcatPartArg::Literal(literal) if literal.short_word.is_none());
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(long_literal) {
+        return None;
+    }
+    let mut args = Vec::with_capacity(2 * parts.len());
+    for part in parts {
+        match part {
+            ConcatPartArg::Value(value) => {
+                args.push(ctx.block().bitcast_double_to_i64(value));
+                args.push("-1".to_string());
+            }
+            ConcatPartArg::Literal(literal) => {
+                args.push((literal.short_word? as i64).to_string());
+                args.push(literal.byte_len.to_string());
+            }
+        }
+    }
+    Some(args)
 }
 
 /// Whether `part` is a source string literal `chain_literal_part` accepts.
@@ -1244,14 +1280,21 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
     })
 }
 
-/// Emit the parts buffer for `js_string_concat_parts`: two words per operand,
-/// `{bits, -1}` for a value and `{rodata address, byte_len | utf16_len << 32}`
-/// for a literal. The buffer is hoisted to the entry block like the chain's
-/// (issue #167).
+/// Emit the N-way concatenation of `parts`. Two or three operands whose
+/// literals are short travel in registers. Any others go through a buffer of
+/// two words per operand, `{bits, -1}` for a value and
+/// `{rodata address, byte_len | utf16_len << 32}` for a literal, hoisted to the
+/// entry block like the chain's (issue #167).
 pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartArg]) -> String {
     debug_assert!(parts.len() >= 2);
     debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
     let n = parts.len();
+    if let Some(args) = short_parts_args(ctx, parts) {
+        let args: Vec<_> = args.iter().map(|arg| (I64, arg.as_str())).collect();
+        return ctx
+            .block()
+            .call(DOUBLE, &format!("js_string_concat_parts_short_{n}"), &args);
+    }
     let buf_reg = ctx.func.alloca_entry_array(I64, 2 * CONCAT_CHAIN_MAX_PARTS);
     let blk = ctx.block();
     for (i, part) in parts.iter().enumerate() {

@@ -4216,6 +4216,8 @@ js_string_concat_parts_2	f64	ptr
 js_string_concat_parts_3	f64	ptr
 js_string_concat_parts_4	f64	ptr
 js_string_concat_parts_5	f64	ptr
+js_string_concat_parts_short_2	f64	i64,i64,i64,i64
+js_string_concat_parts_short_3	f64	i64,i64,i64,i64,i64,i64
 js_string_concat_site_value	f64	ptr,ptr,f64
 js_string_concat_value	ptr	ptr,f64
 js_string_concat_value_box	f64	ptr,f64

@@ -67,6 +67,9 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     for n in 2..=5 {
         module.declare_function(&format!("js_string_concat_parts_{n}"), DOUBLE, &[I64]);
     }
+    // Two or three operands in registers, each a word and its kind or length.
+    module.declare_function("js_string_concat_parts_short_2", DOUBLE, &[I64; 4]);
+    module.declare_function("js_string_concat_parts_short_3", DOUBLE, &[I64; 6]);
     module.declare_function(
         "js_string_concat_lit_value_box",
         DOUBLE,
