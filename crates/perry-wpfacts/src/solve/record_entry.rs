@@ -37,8 +37,9 @@
 //! (perry-hir `collection_walk`): `collectionWalkIterator(c, ..)` answers
 //! `undefined`, and the loop reads the entries itself, for a genuine
 //! collection of that kind whose own and inherited `@@iterator` is the
-//! intrinsic one (`js_collection_walk_iterator`). A token born by the builtin
-//! constructor with `born_iteration` is one. No other condition is needed:
+//! intrinsic one (`js_collection_walk_iterator`), and which owns none of the
+//! methods whose result such a loop may name (`owns_no_view`). A token born by
+//! the builtin constructor with `born_iteration` is one. No other condition is needed:
 //! the runtime refuses every write that would change the `@@iterator` of
 //! `%Map.prototype%` / `%Set.prototype%`, or `next` / `return` on the
 //! chain of their iterators (a write of an unknown key can only add another
@@ -77,7 +78,22 @@ impl Model {
             RecordOf::Set => is("Set"),
             RecordOf::Spreadable => false,
         };
-        born && self.born_iteration(t)
+        born && self.born_iteration(t) && self.owns_no_view(t)
+    }
+
+    /// `t` has no own `entries`, `keys` or `values`: a loop over the result of
+    /// one of them (`collectionWalkIterator`'s view) calls the builtin.
+    fn owns_no_view(&self, t: Tok) -> bool {
+        ["entries", "keys", "values"].iter().all(|name| {
+            let Some(a) = self.atom_index.get(*name) else {
+                return true;
+            };
+            !self
+                .fields
+                .get(&(t, *a))
+                .is_some_and(|&f| self.node_held(f))
+                && !self.accessor_keys.get(&t).is_some_and(|ks| ks.contains(a))
+        })
     }
 
     /// `born_iteration`, and no write may change the `@@iterator` a builtin

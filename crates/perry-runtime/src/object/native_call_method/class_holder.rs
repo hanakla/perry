@@ -462,6 +462,43 @@ unsafe fn chain_method_admitting(
     ChainMethod::unresolved(start)
 }
 
+/// Is `end` on the chain that starts at `start`, with no object before it that
+/// owns `key`? `false` also when a shape before `end` does not answer.
+/// Allocation-free, never calls user code.
+///
+/// # Safety
+/// `end` is a live object, and `start` is one or null.
+pub(crate) unsafe fn chain_lacks_before(
+    start: *const ObjectHeader,
+    key: &[u8],
+    end: *const ObjectHeader,
+) -> bool {
+    let found = chain_method_admitting(start, &MethodKey::bytes(key), |holder| holder != end);
+    matches!(found, ChainMethod::Get { holder, .. } if holder == end)
+}
+
+/// The prototype a class instance reads `key` through, built when it does not
+/// exist yet. Null when the instance owns `key` or is not an ordinary one. No
+/// collection runs, so the caller's values stay where they are.
+///
+/// # Safety
+/// `object` is a live value.
+pub(crate) unsafe fn class_instance_prototype_past_own(
+    object: f64,
+    key: &[u8],
+) -> *const ObjectHeader {
+    let Some(recv) = super::class_receiver_fast_guard(object, key) else {
+        return std::ptr::null();
+    };
+    let instance = recv.addr as *const ObjectHeader;
+    let prototype = class_instance_prototype(instance);
+    if !prototype.is_null() {
+        return prototype;
+    }
+    let _no_move = crate::gc::GcSuppressScope::new();
+    class_instance_prototype_built(instance)
+}
+
 /// The data-only answer for non-collecting callers such as JSON.
 ///
 /// # Safety
