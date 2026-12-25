@@ -344,12 +344,23 @@ pub(crate) fn guard_for_in_body(
 /// treatment to plain object property access (`obj.m` where `obj` is a local
 /// with an inferred `Type::Object` shape), which had the identical
 /// silently-zero-iterations symptom from a different missing arm.
+///
+/// A `const` that `new Map(…)` initializes has no type, but the loop asks the
+/// value whether it is a Map (`collection_walk`), so what the call names is
+/// enough here.
 pub(crate) fn resolve_for_of_iterable_type(
     ctx: &LoweringContext,
     subject: &ast::Expr,
 ) -> Option<Type> {
     match subject {
-        ast::Expr::Ident(ident) => ctx.lookup_local_type(ident.sym.as_ref()).cloned(),
+        ast::Expr::Ident(ident) => {
+            let declared = ctx.lookup_local_type(ident.sym.as_ref())?;
+            let constructed = ctx
+                .lookup_local(ident.sym.as_ref())
+                .and_then(|id| ctx.constructed_maps.get(&id))
+                .filter(|_| matches!(declared, Type::Any));
+            Some(constructed.unwrap_or(declared).clone())
+        }
         ast::Expr::Member(m) => {
             if matches!(m.obj.as_ref(), ast::Expr::This(_)) {
                 if let (Some(cls), ast::MemberProp::Ident(p)) = (ctx.current_class.clone(), &m.prop)

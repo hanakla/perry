@@ -964,6 +964,11 @@ pub struct LoweringContext {
     /// Date intrinsics (which would read the object pointer's bits as a
     /// timestamp and print `1970-01-01T00:00:00.000Z`).
     pub(crate) plain_object_locals: HashSet<String>,
+    /// `const` bindings whose initializer is `new Map(…)`, with the type the
+    /// call names. The live global may construct anything, so the bindings stay
+    /// `Any`, and only a loop that asks the value may use this type
+    /// (`for_head::resolve_for_of_iterable_type`).
+    pub(crate) constructed_maps: HashMap<LocalId, Type>,
     pub(crate) proxy_revoke_locals: HashMap<String, String>,
     /// Alias map for class expressions: `const MyClass = class { ... }`
     /// binds the local `MyClass` to the synthetic class name created
