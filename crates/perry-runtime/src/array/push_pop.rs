@@ -1068,12 +1068,57 @@ unsafe fn js_array_push_f64_resolved(arr: *mut ArrayHeader, value: f64) -> *mut 
         return super::append::grow(arr, length, value);
     }
 
-    // GC_STORE_AUDIT(BARRIERED): the resolved store performs the layout
-    // note and write barrier as part of the slot write.
-    store_array_slot_resolved(arr, length as usize, value, flags);
-    (*arr).length = length + 1;
-    crate::array::ek_note_published(arr, length as usize);
+    super::append::append_in_capacity(arr, length, value, flags);
     arr
+}
+
+/// [`js_array_push_variadic`] for a plain extensible array that has room, or
+/// gets it without collecting: `None`, with nothing changed, otherwise. No
+/// step can collect or run program code, so `items` needs no roots.
+#[inline]
+unsafe fn push_items_if_plain(arr: *mut ArrayHeader, items: &[f64]) -> Option<*mut ArrayHeader> {
+    let mut arr = direct_plain_push_receiver(arr)?;
+    let integrity = gc::OBJ_FLAG_FROZEN | gc::OBJ_FLAG_SEALED | gc::OBJ_FLAG_NO_EXTEND;
+    if array_object_flags_resolved(arr) & integrity != 0 {
+        return None;
+    }
+    let length = (*arr).length;
+    let new_length = u32::try_from(items.len())
+        .ok()
+        .and_then(|count| length.checked_add(count))?;
+    if new_length > (*arr).capacity {
+        arr = grow_backing::<false>(arr, new_length);
+        if arr.is_null() {
+            return None;
+        }
+    }
+    use gc::{
+        GC_ARRAY_ELEMENT_SHAPE, GC_LAYOUT_ALL_POINTERS, GC_LAYOUT_POINTER_FREE,
+        GC_LAYOUT_STATE_MASK,
+    };
+    let state = array_object_flags_resolved(arr)
+        & (GC_LAYOUT_STATE_MASK | GC_LAYOUT_ALL_POINTERS | GC_ARRAY_ELEMENT_SHAPE);
+    if (state == 0 || state == GC_LAYOUT_POINTER_FREE)
+        && (*arr).ek_prefix == length
+        && items
+            .iter()
+            .all(|v| !v.is_nan() && !gc::layout_pointer_bearing_bits(v.to_bits()))
+    {
+        // Plain Numbers into an array whose declarations they keep: no note
+        // and no barrier, so one copy and one length.
+        // GC_STORE_AUDIT(POINTER_FREE): no item is a heap word.
+        let slots = crate::array::array_elements_ptr(arr).add(length as usize);
+        ptr::copy_nonoverlapping(items.as_ptr(), slots.cast::<f64>(), items.len());
+        (*arr).length = new_length;
+        (*arr).ek_prefix = new_length;
+        return Some(arr);
+    }
+    for (index, &value) in (length..new_length).zip(items) {
+        // The store before may have changed what the header declares.
+        let flags = array_object_flags_resolved(arr);
+        super::append::append_in_capacity(arr, index, value, flags);
+    }
+    Some(arr)
 }
 
 /// A receiver an append can store into through [`js_array_push_f64_resolved`]
@@ -1269,6 +1314,14 @@ pub extern "C" fn js_array_push_variadic(
     items: *const f64,
     count: u32,
 ) -> *mut ArrayHeader {
+    if count != 0 {
+        // SAFETY: the caller passes `count` initialized values.
+        let plain =
+            unsafe { push_items_if_plain(arr, std::slice::from_raw_parts(items, count as usize)) };
+        if let Some(head) = plain {
+            return head;
+        }
+    }
     let arr = clean_arr_ptr_mut(arr);
     if arr.is_null() {
         crate::collection_iter::throw_type_error("Array.prototype.push called on no Array");
