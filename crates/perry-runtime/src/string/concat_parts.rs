@@ -39,12 +39,12 @@ pub const CONCAT_PART_VALUE: u64 = u64::MAX;
 const MAX_PARTS: usize = 32;
 
 #[inline(always)]
-fn lit_blen(meta: u64) -> u32 {
+pub(super) fn lit_blen(meta: u64) -> u32 {
     meta as u32
 }
 
 #[inline(always)]
-fn lit_units(meta: u64) -> u32 {
+pub(super) fn lit_units(meta: u64) -> u32 {
     ((meta >> 32) & 0x7FFF_FFFF) as u32
 }
 
@@ -58,41 +58,40 @@ pub const CONCAT_LIT_MEMO_ELIGIBLE: u64 = 1 << 63;
 
 /// N-way concatenation whose literal operands are constant data.
 ///
-/// Returns a fresh shared (`refcount == 0`) heap string, like
-/// `js_string_concat_chain`. Value operands that are heap strings, inline
-/// strings or numbers stay on the fast path; any other kind (a class id,
-/// `undefined`, a BigInt, ...) takes the general arm, which converts it the way
-/// the chain's general arm does.
+/// Returns the string VALUE: the inline form for at most five ASCII bytes, a
+/// fresh shared (`refcount == 0`) heap string otherwise. Short results are
+/// built in one pass ([`concat_window`](super::concat_window)); a long one, or
+/// one the open nursery block has no room for, is measured first and allocated
+/// once. An operand that is neither a string, a number nor one of `true`,
+/// `false`, `null` and `undefined` (a class id, a BigInt, ...) takes the general
+/// arm, which converts it the way the chain's general arm does.
 #[unsafe(no_mangle)]
-pub extern "C" fn js_string_concat_parts(
-    parts: *const ConcatPartSlot,
-    n: i32,
-) -> *mut StringHeader {
+pub extern "C" fn js_string_concat_parts(parts: *const ConcatPartSlot, n: i32) -> f64 {
     let n = (n.max(0) as usize).min(MAX_PARTS);
     if n == 0 || parts.is_null() {
-        return crate::string::js_string_from_bytes(b"".as_ptr(), 0);
+        return f64::from_bits(crate::value::JSValue::short_string_unchecked(b"").bits());
     }
-    match n {
-        2 => js_string_concat_parts_2(parts),
-        3 => js_string_concat_parts_3(parts),
-        4 => js_string_concat_parts_4(parts),
-        5 => js_string_concat_parts_5(parts),
-        _ if n <= 8 => concat_parts_sized::<8>(parts, n),
-        _ => concat_parts_sized::<MAX_PARTS>(parts, n),
+    // SAFETY: codegen passes `n` initialized slots.
+    if let Some(value) = unsafe { super::concat_window::concat_in_window(parts, n) } {
+        return value;
+    }
+    if n <= 8 {
+        concat_parts_measured::<8, false>(parts, n)
+    } else {
+        concat_parts_measured::<MAX_PARTS, false>(parts, n)
     }
 }
 
 /// Count-specialized form of [`js_string_concat_parts`] for a part count the
-/// compiler knows (JST slice 4). `N` is a constant here, so the classification
-/// loop, the scratch arrays and the copy loop are fully unrolled and sized
-/// exactly, and the entry skips the count dispatch. The body is the one the
-/// generic entry runs for that count; nothing is recorded per program.
+/// compiler knows (JST slice 4). `N` is a constant here, so both passes are
+/// unrolled and sized exactly.
 #[inline(always)]
-fn concat_parts_fixed<const N: usize>(parts: *const ConcatPartSlot) -> *mut StringHeader {
-    if let Some(result) = concat_parts_simple::<N, true>(parts, N) {
-        return result;
+fn concat_parts_fixed<const N: usize>(parts: *const ConcatPartSlot) -> f64 {
+    // SAFETY: codegen passes `N` initialized slots.
+    if let Some(value) = unsafe { super::concat_window::concat_in_window(parts, N) } {
+        return value;
     }
-    concat_parts_general::<N>(parts, N)
+    concat_parts_measured::<N, true>(parts, N)
 }
 
 macro_rules! concat_parts_fixed_entry {
@@ -100,13 +99,13 @@ macro_rules! concat_parts_fixed_entry {
         /// `js_string_concat_parts` for exactly this many operands.
         #[unsafe(no_mangle)]
         #[inline(never)]
-        pub extern "C" fn $name(parts: *const ConcatPartSlot) -> *mut StringHeader {
+        pub extern "C" fn $name(parts: *const ConcatPartSlot) -> f64 {
             concat_parts_fixed::<$n>(parts)
         }
     )*};
 }
 
-crate::cteval!(pure: js_string_concat_parts_3, js_string_concat_parts_4);
+crate::cteval!(pure: js_string_concat_parts_2, js_string_concat_parts_3, js_string_concat_parts_4);
 concat_parts_fixed_entry! {
     js_string_concat_parts_2 = 2,
     js_string_concat_parts_3 = 3,
@@ -114,12 +113,18 @@ concat_parts_fixed_entry! {
     js_string_concat_parts_5 = 5,
 }
 
+/// The two-pass form: measure every operand, allocate once, then copy. It takes
+/// what the window does not.
 #[inline(never)]
-fn concat_parts_sized<const M: usize>(parts: *const ConcatPartSlot, n: usize) -> *mut StringHeader {
-    if let Some(result) = concat_parts_simple::<M, false>(parts, n) {
-        return result;
-    }
-    concat_parts_general::<M>(parts, n)
+fn concat_parts_measured<const M: usize, const UNROLL: bool>(
+    parts: *const ConcatPartSlot,
+    n: usize,
+) -> f64 {
+    let result = match concat_parts_simple::<M, UNROLL>(parts, n) {
+        Some(result) => result,
+        None => concat_parts_general::<M>(parts, n),
+    };
+    f64::from_bits(crate::value::JSValue::string_value(result).bits())
 }
 
 /// A value operand that is an exact `u32` is formatted straight into the
@@ -512,17 +517,35 @@ fn concat_parts_general<const M: usize>(
 }
 
 /// NaN-box-returning `"literal" + value` for a non-empty ASCII source literal,
-/// the literal-operand twin of `js_string_concat_value_box`: the same answers
-/// (SSO immediate for an exact-u32 result of at most five ASCII bytes, heap
-/// `STRING_TAG` otherwise), the same memo consultation, minus the per-call
+/// the literal-operand twin of `js_string_concat_value_box`: the same text
+/// (SSO immediate for a result of at most five bytes, heap `STRING_TAG`
+/// otherwise), the same memo consultation, minus the per-call
 /// validation of a prefix codegen already knows. The literal is ASCII, so
 /// `meta`'s UTF-16 length equals its byte length; bit 63 is
 /// [`CONCAT_LIT_MEMO_ELIGIBLE`].
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_concat_lit_value_box(lit: *const u8, meta: u64, value: f64) -> f64 {
+    // A longer literal is copied by a call, which would give this path a frame.
+    if meta & CONCAT_LIT_MEMO_ELIGIBLE == 0 && lit_blen(meta) <= 32 {
+        if let Some(joined) = super::concat_window::join_literal_integer(lit, meta, value) {
+            return joined;
+        }
+    }
+    concat_literal_value(lit, meta, value)
+}
+
+// Out of line, and with the entry's own signature, so that the entry ends in a
+// tail call and keeps no frame.
+#[inline(never)]
+extern "C" fn concat_literal_value(lit: *const u8, meta: u64, value: f64) -> f64 {
     let prefix_blen = lit_blen(meta) as usize;
     let bits = value.to_bits();
     if crate::value::JSValue::from_bits(bits).is_number() {
+        if meta & CONCAT_LIT_MEMO_ELIGIBLE == 0 {
+            if let Some(joined) = super::concat_window::join_literal_number(lit, meta, value) {
+                return joined;
+            }
+        }
         let mut num_buf = [0u8; 32];
         let exact_u32 = (0.0..=u32::MAX as f64).contains(&value) && (value as u32) as f64 == value;
         let num_len = if exact_u32 {
@@ -530,10 +553,7 @@ pub extern "C" fn js_string_concat_lit_value_box(lit: *const u8, meta: u64, valu
         } else {
             format_number_into(value, &mut num_buf)
         };
-        // Same admission as `js_string_concat_value_box`: only an exact u32
-        // can become an inline string.
-        if exact_u32
-            && prefix_blen < crate::value::SHORT_STRING_MAX_LEN
+        if prefix_blen < crate::value::SHORT_STRING_MAX_LEN
             && prefix_blen + num_len <= crate::value::SHORT_STRING_MAX_LEN
         {
             let mut sso = [0u8; crate::value::SHORT_STRING_MAX_LEN];
