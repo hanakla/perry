@@ -1,0 +1,1 @@
+An array literal whose first element is a spread (`[...a]`, `[...a, x]`) is born with the operand's elements in one bulk copy, and every other spread of a dense array (`[x, ...a]`, and the argument list a spread call such as `list.push(...a)` builds) appends them in one run, with one layout decision and one barrier pass instead of one per element.
