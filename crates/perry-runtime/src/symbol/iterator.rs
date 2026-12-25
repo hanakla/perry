@@ -241,7 +241,8 @@ pub extern "C" fn js_get_iterator(val_f64: f64) -> f64 {
 ///
 /// `view` names what the loop iterates: 0 the collection, 1 / 2 / 3 the result
 /// of its `entries()` / `keys()` / `values()` (`rewrite_collection_view_for_of`).
-/// Those do not read `@@iterator`: any collection of the kind is walked.
+/// Those read that method and not `@@iterator`: a collection on which it is not
+/// the builtin one is not walked, and its method is called.
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn js_collection_walk_iterator(value: f64, is_set: i32, view: i32) -> f64 {
     use crate::object::map_set_subclass::{walked_by_index, CollectionKind};
@@ -250,19 +251,19 @@ pub extern "C-unwind" fn js_collection_walk_iterator(value: f64, is_set: i32, vi
     } else {
         CollectionKind::Map
     };
-    if walked_by_index(value, kind, view != 0) {
+    let view = match view {
+        0 => None,
+        1 => Some("entries"),
+        2 => Some("keys"),
+        _ => Some("values"),
+    };
+    if walked_by_index(value, kind, view) {
         return f64::from_bits(crate::value::TAG_UNDEFINED);
     }
-    let source = match view {
-        0 => value,
-        1 => call_view(value, b"entries"),
-        2 => call_view(value, b"keys"),
-        _ => call_view(value, b"values"),
-    };
-    js_get_iterator(source)
+    js_get_iterator(view.map_or(value, |name| call_view(value, name)))
 }
 
-fn call_view(value: f64, name: &'static [u8]) -> f64 {
+fn call_view(value: f64, name: &'static str) -> f64 {
     unsafe {
         crate::object::js_native_call_method(
             value,
