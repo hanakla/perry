@@ -17,6 +17,7 @@
 
 use crate::map::MapHeader;
 use crate::object::descriptor_state::KeyTarget;
+use crate::object::native_call_method::class_holder;
 use crate::object::{js_object_set_field_by_name, ObjectHeader};
 use crate::set::SetHeader;
 use crate::value::{JSValue, POINTER_MASK};
@@ -319,17 +320,15 @@ pub(crate) fn subclass_backing_for_default_iteration(value: f64) -> Option<Colle
 /// May a loop over `value`, annotated as a collection of `kind`, read the
 /// entries of that collection by index? The value must be one (a genuine
 /// `Map` / `Set`, or an instance of a subclass, whose entries are its hidden
-/// backing's) and, unless the loop calls one of its views (`view`), its
-/// `@@iterator` must be the intrinsic one.
-pub(crate) fn walked_by_index(value: f64, kind: CollectionKind, view: bool) -> bool {
+/// backing's) and its `@@iterator` must be the intrinsic one. A loop over the
+/// result of `value.<view>()` reads that method and not `@@iterator`: there the
+/// method must be the builtin one.
+pub(crate) fn walked_by_index(value: f64, kind: CollectionKind, view: Option<&str>) -> bool {
     let is_kind = |backing: Option<CollectionBacking>| match backing {
         Some(CollectionBacking::Map(_)) => kind == CollectionKind::Map,
         Some(CollectionBacking::Set(_)) => kind == CollectionKind::Set,
         None => false,
     };
-    if is_kind(plain_collection_default_iteration(value)) {
-        return true;
-    }
     let jsv = JSValue::from_bits(value.to_bits());
     if !jsv.is_pointer() {
         return false;
@@ -341,16 +340,62 @@ pub(crate) fn walked_by_index(value: f64, kind: CollectionKind, view: bool) -> b
         CollectionKind::Set => crate::set::is_registered_set(raw)
             .then_some(CollectionBacking::Set(raw as *mut SetHeader)),
     };
-    if let Some(collection) = genuine {
-        // Some collection of the program had its `@@iterator` written: this
-        // one keeps the intrinsic member unless it owns one.
-        return view || collection_reads_intrinsic_iterator(collection);
+    if let Some(view) = view.map(str::as_bytes) {
+        return match genuine {
+            Some(collection) => collection_reads_builtin_view(collection, kind, view),
+            None => {
+                is_kind(subclass_backing_of(value)) && {
+                    let start =
+                        unsafe { class_holder::class_instance_prototype_past_own(value, view) };
+                    chain_reads_builtin_view(start, kind, view)
+                }
+            }
+        };
     }
-    is_kind(if view {
-        subclass_backing_of(value)
-    } else {
-        subclass_backing_for_default_iteration(value)
-    })
+    if let Some(collection) = genuine {
+        return collection_reads_intrinsic_iterator(collection);
+    }
+    is_kind(subclass_backing_for_default_iteration(value))
+}
+
+/// Is `collection.<view>` the builtin method? The collection owns no such key,
+/// and nothing between it and the intrinsic prototype does. Runs no user code.
+fn collection_reads_builtin_view(
+    collection: CollectionBacking,
+    kind: CollectionKind,
+    view: &[u8],
+) -> bool {
+    let past_own = prototype_past_own_key(collection, |bag| unsafe {
+        let keys = super::object_keys(bag);
+        super::keys_find_property_slot_by_bytes(keys, keys.count(), view).is_some()
+    });
+    match past_own {
+        None => false,
+        Some(None) => true,
+        Some(Some(prototype)) => {
+            let prototype = JSValue::from_bits(prototype);
+            prototype.is_pointer() && chain_reads_builtin_view(prototype.as_pointer(), kind, view)
+        }
+    }
+}
+
+/// Is `view`, read from the prototype chain that starts at `start`, the method
+/// of `%Map.prototype%` / `%Set.prototype%`? That prototype refuses to have the
+/// method replaced (`perry_abi::lock`), so no object before it may own the
+/// name. A Set that `new` built from a constructor value records the prototype
+/// itself: there the chain starts at its end. `false` when the shapes on the
+/// chain do not answer.
+fn chain_reads_builtin_view(start: *const ObjectHeader, kind: CollectionKind, view: &[u8]) -> bool {
+    use super::BuiltinConstructorIdentity as Identity;
+    let intrinsic = crate::array::intrinsic_prototype_addr_if_bound(match kind {
+        CollectionKind::Map => Identity::Map,
+        CollectionKind::Set => Identity::Set,
+    });
+    intrinsic != 0
+        && (start as usize == intrinsic
+            || unsafe {
+                class_holder::chain_lacks_before(start, view, intrinsic as *const ObjectHeader)
+            })
 }
 
 /// `super()` for a `class X extends Map | Set`. `kind`: 0 = Map, 1 = Set.
@@ -717,5 +762,127 @@ mod plain_collection_lane_tests {
             "and the lane must still claim a plain Map afterwards"
         );
         ITERATOR_PROTOCOL_TOUCHED.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// A parity case sees the same output from a loop that reads the entries by
+/// index and from one that calls the builtin method, so only these tests show a
+/// loop that calls it without need.
+#[cfg(test)]
+mod view_method_tests {
+    use super::*;
+
+    const ALL: [bool; 3] = [true; 3];
+    const NOT_VALUES: [bool; 3] = [true, true, false];
+
+    fn boxed<T>(ptr: *const T) -> f64 {
+        crate::value::js_nanbox_pointer(ptr as i64)
+    }
+
+    fn walks(value: f64, kind: CollectionKind) -> [bool; 3] {
+        ["entries", "keys", "values"].map(|view| walked_by_index(value, kind, Some(view)))
+    }
+
+    fn set_field(object: *mut ObjectHeader, name: &str) {
+        let key = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);
+        js_object_set_field_by_name(object, key, 1.0);
+    }
+
+    fn collection(kind: CollectionKind) -> f64 {
+        match kind {
+            CollectionKind::Map => boxed(crate::map::js_map_alloc(0)),
+            CollectionKind::Set => boxed(crate::set::js_set_alloc(0)),
+        }
+    }
+
+    fn own_key(collection: f64, name: &str) {
+        let (addr, exotic) =
+            crate::object::exotic_expando::exotic_expando_kind_of_value(collection).unwrap();
+        crate::object::exotic_expando::value_store(exotic, addr, name, 1.0_f64.to_bits());
+    }
+
+    /// The kind, its name, the constructor's class id, and the kind number of
+    /// `js_map_set_subclass_init`.
+    const KINDS: [(CollectionKind, &str, u32, i32); 2] = [
+        (CollectionKind::Map, "Map", 0xFFFF_0022, 0),
+        (CollectionKind::Set, "Set", 0xFFFF_0023, 1),
+    ];
+
+    #[test]
+    fn only_an_own_key_of_the_views_name_is_asked() {
+        let _no_move = crate::gc::GcSuppressScope::new();
+        for (kind, ..) in KINDS {
+            let value = collection(kind);
+            assert_eq!(walks(value, kind), ALL);
+            own_key(value, "note");
+            assert_eq!(walks(value, kind), ALL);
+            own_key(value, "values");
+            assert_eq!(walks(value, kind), NOT_VALUES);
+            assert!(
+                walked_by_index(value, kind, None),
+                "`@@iterator` is not `values`"
+            );
+        }
+    }
+
+    /// `new C()` with `C` holding `Set` records `%Set.prototype%` on the Set.
+    #[test]
+    fn a_collection_that_records_the_builtin_prototype_is_walked() {
+        let _no_move = crate::gc::GcSuppressScope::new();
+        for (kind, name, ..) in KINDS {
+            let value = collection(kind);
+            let prototype = crate::object::builtin_prototype_value(name).to_bits();
+            let addr = (value.to_bits() & POINTER_MASK) as usize;
+            crate::object::prototype_chain::object_set_static_prototype(addr, prototype);
+            assert!(!walked_by_index(value, kind, None), "it is recorded");
+            assert_eq!(walks(value, kind), ALL);
+            own_key(value, "values");
+            assert_eq!(walks(value, kind), NOT_VALUES);
+        }
+    }
+
+    #[test]
+    fn a_relinked_collection_reads_its_chain_up_to_the_builtin_prototype() {
+        let _no_move = crate::gc::GcSuppressScope::new();
+        for (kind, name, ..) in KINDS {
+            // Born first: an unborn prototype is on no chain.
+            let builtin = crate::object::builtin_prototype_value(name);
+            let value = collection(kind);
+            let middle = crate::object::js_object_alloc(0, 0);
+            crate::object::js_object_set_prototype_of(value, boxed(middle));
+            assert_eq!(walks(value, kind), [false; 3], "no builtin on the chain");
+            crate::object::js_object_set_prototype_of(boxed(middle), builtin);
+            assert_eq!(walks(value, kind), ALL);
+            set_field(middle, "values");
+            assert_eq!(walks(value, kind), NOT_VALUES);
+        }
+    }
+
+    #[test]
+    fn a_subclass_instance_is_walked_unless_its_class_or_it_has_the_method() {
+        let _no_move = crate::gc::GcSuppressScope::new();
+        for (kind, name, parent, init) in KINDS {
+            let class_id = 9101 + init as u32;
+            unsafe {
+                crate::object::js_register_class_name(class_id, name.as_ptr(), name.len() as u32)
+            };
+            crate::object::js_register_class_parent(class_id, parent);
+            let instance = || {
+                let object = crate::object::js_object_alloc(class_id, 2);
+                let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+                js_map_set_subclass_init(boxed(object), init, undefined);
+                object
+            };
+            let object = instance();
+            set_field(object, "note");
+            assert_eq!(walks(boxed(object), kind), ALL);
+            let shadowed = instance();
+            set_field(shadowed, "values");
+            assert_eq!(walks(boxed(shadowed), kind), NOT_VALUES);
+            let prototype = crate::object::class_decl_prototype_value(class_id);
+            let prototype = (prototype.to_bits() & POINTER_MASK) as *mut ObjectHeader;
+            set_field(prototype, "values");
+            assert_eq!(walks(boxed(object), kind), NOT_VALUES);
+        }
     }
 }
