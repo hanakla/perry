@@ -1,0 +1,1 @@
+A loop that writes numbers into the fields of many objects through a table of keys (`o[keys[r % 2]] = n`) keeps to the ordinary stores while a garbage collection marks. Its fast form overwrote references without telling the collection, so an object moved out of such a field just before could be freed while still in use.
