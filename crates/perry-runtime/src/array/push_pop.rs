@@ -1042,7 +1042,10 @@ fn object_backed_push_fast(arr: *mut ArrayHeader, value: f64) -> bool {
 /// guarded u31 entry reuse the resolved header instead of classifying it a
 /// second time through `js_array_push_f64`.
 #[inline]
-unsafe fn js_array_push_f64_resolved(arr: *mut ArrayHeader, value: f64) -> *mut ArrayHeader {
+pub(super) unsafe fn js_array_push_f64_resolved(
+    arr: *mut ArrayHeader,
+    value: f64,
+) -> *mut ArrayHeader {
     // One resolved header word answers every policy/layout question below.
     // Re-entering the public helpers here would run `clean_arr_ptr` (and its
     // allocator-ownership proof) once for each individual bit test.

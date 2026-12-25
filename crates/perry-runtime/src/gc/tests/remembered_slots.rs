@@ -365,6 +365,39 @@ fn sabotaged_range_replay_loses_the_sparse_arrays_children() {
     assert_eq!(lost, (0, 0));
 }
 
+/// (b) A spread appended to an old array with room for it.
+#[test]
+fn a_spread_into_an_old_array_records_each_young_element() {
+    let counts = isolated_minor_fixture(move || unsafe {
+        const N: usize = 4;
+        let (arr, elements) = alloc_old_test_array(N as u32 + 1);
+        let arr = arr as *mut crate::array::ArrayHeader;
+        (*arr).length = 1;
+        *elements = 1.0f64.to_bits();
+        let mut source = crate::array::js_array_alloc(N as u32);
+        let mut expected = Vec::new();
+        for _ in 0..N {
+            let child = young_leaf();
+            expected.push((string_bits(child), string_bytes(child)));
+            source = crate::array::js_array_push_f64(source, f64::from_bits(string_bits(child)));
+        }
+        let source = crate::value::js_nanbox_pointer(source as i64);
+        assert_eq!(crate::array::js_array_spread_append(arr, source), arr);
+        let recorded = (1..=N)
+            .filter(|&i| crate::arena::remembered_slot_is_set(elements.add(i) as usize))
+            .count();
+        let _ = gc_collect_minor();
+        let kept = expected
+            .iter()
+            .enumerate()
+            .filter(|(i, (old, bytes))| rewritten_to_copy(elements.add(i + 1), *old, bytes))
+            .count();
+        (kept, recorded)
+    })
+    .expect("spread fixture must not panic");
+    assert_eq!(counts, (4, 4));
+}
+
 /// (b) Array growth copies the old store verbatim into a new old store; the
 /// recorded slots move with the bytes (`remembered_range_copy`). The source
 /// then stops naming the child, as the grown-from store does.
