@@ -42,7 +42,7 @@ use crate::lower_conditional::lower_logical;
 use crate::nanbox::{double_literal, TAG_UNDEFINED};
 use crate::rooting::{self, Arg, Repr};
 use crate::type_analysis::string_value_is_runtime_guaranteed;
-use crate::types::{DOUBLE, I32, I64, PTR};
+use crate::types::{DOUBLE, I1, I32, I64, PTR};
 
 #[path = "array_callback_loop.rs"]
 pub(super) mod array_callback_loop;
@@ -119,7 +119,14 @@ fn finish_spread_site(ctx: &mut FnCtx<'_>, acc: &rooting::RootedAcc, site: Optio
     ctx.current_block = done_idx;
 }
 
-/// `key: value` in the run of definitions of a site.
+/// `ANY_LANE` of a definition's memo word (`spread_site.rs`), bit 31.
+const ANY_LANE: &str = "2147483648";
+
+/// `key: value` in the run of definitions of a site. Each word of the
+/// definition's memo names a layout that has `key` and the slot's byte offset
+/// in it, with [`ANY_LANE`] when the slot holds any value; a finite number is
+/// valid in every slot the runtime memoizes. A literal that no collection has
+/// tenured owes no barrier (`emit_parent_may_need_remembering_check`).
 fn define_in_spread_site(
     ctx: &mut FnCtx<'_>,
     acc: &rooting::RootedAcc,
@@ -128,6 +135,73 @@ fn define_in_spread_site(
     value: &str,
 ) {
     let memo = emit_private_site_cache(ctx, SPREAD_SITE_WAYS);
+    let found_idx = ctx.new_block("spread.found");
+    let store_idx = ctx.new_block("spread.store");
+    let call_idx = ctx.new_block("spread.define");
+    let done_idx = ctx.new_block("spread.defined");
+    let found_label = ctx.block_label(found_idx);
+    let store_label = ctx.block_label(store_idx);
+    let call_label = ctx.block_label(call_idx);
+    let done_label = ctx.block_label(done_idx);
+
+    let literal = acc.read(ctx);
+    let blk = ctx.block();
+    let bits = blk.bitcast_double_to_i64(&literal);
+    let biased = crate::expr::receiver_range::emit_fused_receiver_test(blk, &bits).biased;
+    let word_ptr = crate::expr::receiver_range::emit_field_ptr(blk, &biased, 4);
+    let word = blk.load(I32, &word_ptr);
+    let mut found = Vec::with_capacity(SPREAD_SITE_WAYS);
+    for way in 0..SPREAD_SITE_WAYS {
+        let last = way + 1 == SPREAD_SITE_WAYS;
+        let next_idx = if last {
+            call_idx
+        } else {
+            ctx.new_block("spread.way")
+        };
+        let next_label = ctx.block_label(next_idx);
+        let blk = ctx.block();
+        let way_ptr = blk.gep(I64, &memo, &[(I64, &way.to_string())]);
+        let known = blk.load_atomic_monotonic(I64, &way_ptr, 8);
+        let known_word = blk.lshr(I64, &known, "32");
+        let known_word = blk.trunc(I64, &known_word, I32);
+        let same = blk.icmp_eq(I32, &known_word, &word);
+        blk.cond_br(&same, &found_label, &next_label);
+        found.push((known, blk.label.clone()));
+        ctx.current_block = next_idx;
+    }
+
+    ctx.current_block = found_idx;
+    let blk = ctx.block();
+    let incoming: Vec<(&str, &str)> = found
+        .iter()
+        .map(|(known, label)| (known.as_str(), label.as_str()))
+        .collect();
+    let known = blk.phi(I64, &incoming);
+    let primed = blk.icmp_ne(I64, &known, "0");
+    let handle = crate::expr::receiver_range::emit_handle(blk, &biased);
+    let tenured = super::write_barrier::emit_parent_may_need_remembering_check(blk, &handle);
+    let young = blk.xor(I1, &tenured, "true");
+    let value_bits = blk.bitcast_double_to_i64(value);
+    let exponent = blk.and(I64, &value_bits, "9218868437227405312");
+    let finite = blk.icmp_ne(I64, &exponent, "9218868437227405312");
+    let any_lane = blk.and(I64, &known, ANY_LANE);
+    let any_lane = blk.icmp_ne(I64, &any_lane, "0");
+    let present = blk.icmp_ne(I64, &value_bits, crate::nanbox::POINTER_TAG_I64);
+    let any_value = blk.and(I1, &any_lane, &present);
+    let valid = blk.or(I1, &finite, &any_value);
+    let ready = blk.and(I1, &primed, &young);
+    let hit = blk.and(I1, &ready, &valid);
+    blk.cond_br(&hit, &store_label, &call_label);
+
+    ctx.current_block = store_idx;
+    let blk = ctx.block();
+    let offset = blk.and(I64, &known, "2147483647");
+    let object = crate::expr::receiver_range::emit_field_ptr(blk, &biased, 0);
+    let slot = blk.gep(crate::types::I8, &object, &[(I64, &offset)]);
+    blk.store(DOUBLE, value, &slot);
+    blk.br(&done_label);
+
+    ctx.current_block = call_idx;
     let key = ctx.block().load(DOUBLE, key_global);
     acc.call(
         ctx,
@@ -140,6 +214,8 @@ fn define_in_spread_site(
             Arg::Plain(PTR, &site.learn),
         ],
     );
+    ctx.block().br(&done_label);
+    ctx.current_block = done_idx;
 }
 
 /// `i1`: no fresh ClassDefinitionEvaluation of private-class template

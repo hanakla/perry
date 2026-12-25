@@ -475,7 +475,8 @@ unsafe fn same_key(a: u64, b: u64) -> bool {
 crate::cteval!(pure);
 /// [`js_object_literal_define`] on the unfinished literal of a spread site.
 /// `memo` is the definition's own words, each a layout word above the byte
-/// offset `key`'s slot has in it. `learn` is the word the literal's spread
+/// offset `key`'s slot has in it. Compiled code stores through them into a
+/// literal no collection has tenured. `learn` is the word the literal's spread
 /// wrote: only a birth on a remembered layout has the slots of later keys.
 ///
 /// # Safety
