@@ -21,9 +21,12 @@
 //! above, unchanged. A source that the facts prove such an Array needs no
 //! test, and the statements above are not lowered.
 //!
-//! The names are bound after the two arms join. The protocol arm runs user
-//! code (`next`, `return`) that could see a name between two pulls, so a
-//! name that other code can reach declines the pattern.
+//! A name that the pattern declares is bound after the two arms join. The
+//! protocol arm runs user code (`next`, `return`) that could see a name
+//! between two pulls, so a name that other code can reach declines the
+//! pattern. A `var` has its slot since the function's entry and outlives a
+//! throw of the protocol, which leaves the names of the pulls before it bound
+//! (ECMA-262 8.6.3), so each arm writes it right after its pull.
 
 use perry_hir::{CompareOp, Expr, Stmt};
 
@@ -271,6 +274,17 @@ pub(super) fn try_lower(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) -> Result<Option<us
         crate::expr::invalidate_local_write_facts(ctx, value_id);
         crate::expr::bind_lowered_value_to_local(ctx, value_id, element, read)?;
     }
+    let (bound, declared): (Vec<_>, Vec<_>) =
+        names().partition(|s| let_init(s).is_some_and(|(id, _)| ctx.locals.contains_key(&id)));
+    let write_bound = |ctx: &mut FnCtx<'_>, name: &Stmt| -> Result<()> {
+        if let Some((id, value)) = let_init(name) {
+            crate::expr::lower_expr(ctx, &Expr::LocalSet(id, Box::new(value.clone())))?;
+        }
+        Ok(())
+    };
+    for name in &bound {
+        write_bound(ctx, name)?;
+    }
     crate::expr::lower_expr(ctx, &Expr::LocalSet(p.source, Box::new(Expr::Undefined)))?;
 
     if let Some(miss_idx) = protocol {
@@ -278,15 +292,26 @@ pub(super) fn try_lower(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) -> Result<Option<us
         let join = ctx.block_label(join_idx);
         ctx.block().br(&join);
         ctx.current_block = miss_idx;
-        let steps = p.pulls.iter().map(|pull| pull.step);
-        for stmt in p.head.iter().chain(steps).chain(p.tail) {
+        for stmt in p.head {
+            lower_stmt(ctx, stmt)?;
+        }
+        for pull in &p.pulls {
+            lower_stmt(ctx, pull.step)?;
+            if let Some(name) = pull
+                .name
+                .filter(|s| bound.iter().any(|b| std::ptr::eq(*b, *s)))
+            {
+                write_bound(ctx, name)?;
+            }
+        }
+        for stmt in p.tail {
             lower_stmt(ctx, stmt)?;
         }
         ctx.block().br(&join);
         ctx.current_block = join_idx;
     }
     let numbers = proven.is_some_and(|rep| rep.elem != crate::codegen::FactsElemRep::Boxed);
-    for name in names() {
+    for name in declared {
         lower_stmt(ctx, name)?;
         if let (true, Some((id, _))) = (numbers, let_init(name)) {
             ctx.proven_local_types
