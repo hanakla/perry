@@ -1368,6 +1368,12 @@ fn object_array_numeric_write_slots(
 /// `object_array_numeric_write_slots` — spill lanes included. On success,
 /// writes each resolved lane into `out_lanes` in the emitter's encoding
 /// (`(slot + 1) | spill_flag`) and returns 1.
+///
+/// Refuses while a cycle marks: the licensed stores write no snapshot log, and
+/// a key that depends on the outer counter may be written for the first time
+/// inside the raw loop, over a reference. The raw loop holds no call, so no
+/// cycle starts inside it. The guards for fixed keys need no such test: the
+/// peeled first round has replaced every target by a Number.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_object_array_keytable_write_guard(
     array: f64,
@@ -1412,6 +1418,10 @@ pub extern "C" fn js_object_array_keytable_write_guard(
         }
         let boxed = f64::from_bits(crate::value::js_nanbox_string(heap_ptr).to_bits());
         key_handles.push(scope.root_nanbox_f64(boxed));
+    }
+    // After the last allocation, which could itself start a cycle.
+    if crate::gc::satb_marking() {
+        return 0;
     }
     let keys: Vec<f64> = key_handles.iter().map(|h| h.get_nanbox_f64()).collect();
     let Some(slots) =
