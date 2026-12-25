@@ -16,6 +16,10 @@
 //! as absent here, so the pairs are weak: they root nothing, and a hit reads
 //! the result's record through the checked lookup.
 //!
+//! A literal that starts with static keys has a site as well, whose only pair
+//! has [`NO_SOURCE`] for its source word: `{ k: v, ...src }` is born with the
+//! slots of `k`. `spread_merge_site` serves the spreads after the first part.
+//!
 //! The source's word stands for the facts its record had when the pair was
 //! learned. A record changes in place only under an object that carries
 //! `OBJ_FLAG_STABLE_TOMBSTONES`, and such an object never hits.
@@ -27,33 +31,39 @@ use crate::codegen_abi::{LayoutWord, LAYOUT_ROW_MASK, LAYOUT_TAG};
 use crate::tls_hot::{hot_without_call, HotTls};
 
 /// Pairs per site, matched by `perry-codegen`'s `ObjectSpread` lowering.
-const WAYS: usize = 4;
+pub(super) const WAYS: usize = 4;
 /// The pairs a site learns before it stops.
-const MAX_LEARNS: u64 = 32;
+pub(super) const MAX_LEARNS: u64 = 32;
 /// `learn` after a birth on the remembered layout.
-const BORN: u64 = 0;
+pub(super) const BORN: u64 = 0;
 /// `learn` after a full copy that teaches the site nothing.
-const NOT_LEARNED: u64 = 1;
+pub(super) const NOT_LEARNED: u64 = 1;
 /// The widest result a site remembers.
 const MAX_SLOTS: u32 = 128;
+/// The source word of a literal without a leading spread. No layout word has
+/// this value: every one carries `LAYOUT_TAG`. It differs from
+/// [`NOT_LEARNED`], which takes its place in `learn`.
+const NO_SOURCE: u32 = 2;
 /// The most source keys a pair counts.
-const MAX_SOURCE_KEYS: u32 = 63;
+pub(super) const MAX_SOURCE_KEYS: u32 = 63;
 /// A define memo's slot lies in a lane that holds any value.
 const ANY_LANE: u64 = 1 << 31;
 
 /// The pairs, then the number learned.
-type Site = [AtomicU64; WAYS + 1];
+pub(super) type Site = [AtomicU64; WAYS + 1];
 /// The layouts one definition has met.
-type Memo = [AtomicU64; WAYS];
+pub(super) type Memo = [AtomicU64; WAYS];
 
-fn is_plain_word(word: u32) -> bool {
+pub(super) fn is_plain_word(word: u32) -> bool {
     word & !LAYOUT_ROW_MASK == LAYOUT_TAG
 }
 
 /// The source's word, the row of the result's and the source's key count.
 /// `None` when a word is not a plain ordinary one, whose other bits are fixed.
 fn pack(source: u32, result: u32, keys: u32) -> Option<u64> {
-    (is_plain_word(source) && is_plain_word(result) && keys <= MAX_SOURCE_KEYS)
+    ((is_plain_word(source) || source == NO_SOURCE)
+        && is_plain_word(result)
+        && keys <= MAX_SOURCE_KEYS)
         .then(|| source as u64 | ((result & LAYOUT_ROW_MASK) as u64) << 32 | (keys as u64) << 58)
 }
 
@@ -62,7 +72,9 @@ const NOT_PLAIN: u16 = crate::gc::OBJ_FLAG_STABLE_TOMBSTONES | crate::gc::OBJ_FL
 /// The source when its slots `0..count` are exactly the properties a spread
 /// copies, in key order.
 #[inline(always)]
-unsafe fn plain_source(source: f64) -> Option<(*const ObjectHeader, u32, shapes::ShapeRecordRef)> {
+pub(super) unsafe fn plain_source(
+    source: f64,
+) -> Option<(*const ObjectHeader, u32, shapes::ShapeRecordRef)> {
     let (src, word) = ordinary_shape(source)?;
     if !has_plain_flags(src) {
         return None;
@@ -82,7 +94,7 @@ unsafe fn is_plain(object: *const ObjectHeader, record: shapes::ShapeRecordRef) 
 /// The heap cell a value names. Only an object carries a plain layout word at
 /// the word's place, so a caller compares that word before it trusts the cell.
 #[inline(always)]
-fn heap_cell(value: f64) -> Option<*const ObjectHeader> {
+pub(super) fn heap_cell(value: f64) -> Option<*const ObjectHeader> {
     let bits = value.to_bits();
     let addr = (bits & crate::value::POINTER_MASK) as usize;
     (bits & crate::value::TAG_MASK == crate::value::POINTER_TAG
@@ -91,7 +103,7 @@ fn heap_cell(value: f64) -> Option<*const ObjectHeader> {
 }
 
 #[inline(always)]
-unsafe fn has_plain_flags(object: *const ObjectHeader) -> bool {
+pub(super) unsafe fn has_plain_flags(object: *const ObjectHeader) -> bool {
     (*crate::gc::header_from_trusted_user_ptr(object.cast()))._reserved & NOT_PLAIN == 0
 }
 
@@ -129,12 +141,12 @@ unsafe fn born_of_pair<const MARKING: bool>(
 }
 
 #[inline(always)]
-fn slots(object: *const ObjectHeader) -> *const u64 {
+pub(super) fn slots(object: *const ObjectHeader) -> *const u64 {
     object.wrapping_add(1).cast()
 }
 
 #[inline(always)]
-unsafe fn copy_run<const MARKING: bool>(
+pub(super) unsafe fn copy_run<const MARKING: bool>(
     from: *const ObjectHeader,
     count: usize,
     object: *mut ObjectHeader,
@@ -145,7 +157,11 @@ unsafe fn copy_run<const MARKING: bool>(
 }
 
 #[inline(always)]
-unsafe fn copy_slot<const MARKING: bool>(object: *mut ObjectHeader, slot: usize, bits: u64) {
+pub(super) unsafe fn copy_slot<const MARKING: bool>(
+    object: *mut ObjectHeader,
+    slot: usize,
+    bits: u64,
+) {
     if MARKING {
         copy_value(object, slot, bits);
     } else {
@@ -158,7 +174,7 @@ unsafe fn copy_slot<const MARKING: bool>(object: *mut ObjectHeader, slot: usize,
 /// An unfinished literal on layout `word`: `copy` fills its slots `0..copied`.
 /// `None` where the full path has to allocate or to find the layout.
 #[inline(always)]
-unsafe fn born<const MARKING: bool>(
+pub(super) unsafe fn born<const MARKING: bool>(
     hot: &HotTls,
     word: LayoutWord,
     copied: usize,
@@ -259,6 +275,9 @@ unsafe fn known_while_marking(
 /// source that no key follows is copied on its own layout here.
 #[inline(never)]
 unsafe fn unknown(prefix: f64, source: f64, tail: u32, site: *const Site, learn: *mut u64) -> f64 {
+    if owns_no_keys(source) {
+        return literal_unknown(tail, keyless_pair(&*site), site, learn);
+    }
     let learns = still_learns(&*site);
     let plain = if learns || tail == 0 {
         plain_source(source)
@@ -310,7 +329,7 @@ unsafe fn not_born(
     super::spread::js_object_spread_fresh_leading(prefix, source, tail)
 }
 
-fn still_learns(site: &Site) -> bool {
+pub(super) fn still_learns(site: &Site) -> bool {
     site[WAYS].load(Ordering::Relaxed) < MAX_LEARNS
 }
 
@@ -323,6 +342,66 @@ fn relearns(site: &Site, pair: u64) -> bool {
         Some(record) => field_rep::has_deprecated_lane(record.rep()),
         None => still_learns(site),
     }
+}
+
+/// The start of a literal whose first part is a static key: an object of the
+/// layout its static keys up to the first spread or computed key produce.
+/// `count` is the number of keys the whole literal defines; `learn` as in
+/// [`js_object_spread_site`].
+///
+/// # Safety
+/// `site` is the site's zero-initialized pairs, `learn` a writable word.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js_object_literal_site(
+    count: u32,
+    site: *const Site,
+    learn: *mut u64,
+) -> f64 {
+    let pair = (*site)[0].load(Ordering::Relaxed);
+    if pair == 0 || crate::gc::satb_marking() {
+        return literal_unknown(count, pair, site, learn);
+    }
+    match hot_without_call().and_then(|hot| born_of_pair::<false>(hot, std::ptr::null(), pair)) {
+        Some(result) => {
+            // GC_STORE_AUDIT(STACK): an integer in the caller's frame.
+            learn.write(BORN);
+            result
+        }
+        None => literal_unknown(count, pair, site, learn),
+    }
+}
+
+/// A spread of `undefined`, `null`, a boolean or a number copies nothing and
+/// runs no code (CopyDataProperties step 1, and ToObject's keyless wrappers).
+pub(super) fn owns_no_keys(source: f64) -> bool {
+    let value = crate::JSValue::from_bits(source.to_bits());
+    value.is_undefined() || value.is_null() || value.is_bool() || value.is_number()
+}
+
+fn keyless_pair(site: &Site) -> u64 {
+    site[..WAYS]
+        .iter()
+        .map(|way| way.load(Ordering::Relaxed))
+        .find(|pair| *pair as u32 == NO_SOURCE)
+        .unwrap_or(0)
+}
+
+#[cold]
+#[inline(never)]
+unsafe fn literal_unknown(count: u32, pair: u64, site: *const Site, learn: *mut u64) -> f64 {
+    let born = (pair != 0)
+        .then(|| born_of_pair::<true>(crate::tls_hot::hot(), std::ptr::null(), pair))
+        .flatten();
+    let report = if born.is_some() {
+        BORN
+    } else if pair == 0 && still_learns(&*site) || pair != 0 && relearns(&*site, pair) {
+        NO_SOURCE as u64
+    } else {
+        NOT_LEARNED
+    };
+    // GC_STORE_AUDIT(STACK): an integer in the caller's frame.
+    learn.write(report);
+    born.unwrap_or_else(|| crate::value::js_nanbox_pointer(js_object_alloc_plain(count) as i64))
 }
 
 crate::cteval!(pure);
@@ -358,6 +437,10 @@ pub unsafe extern "C" fn js_object_spread_site_learn(result: f64, source: u64, s
 
 unsafe fn pair_of(result: f64, source: u32) -> Option<u64> {
     let (word, to) = finished(result)?;
+    if source == NO_SOURCE {
+        let result = accepting_layout(word, to, |slot| takes_number(to.lane(slot)));
+        return pack(source, result, 0);
+    }
     let from = shapes::shape_record_for_word(LayoutWord(source))?;
     let count = from.logical_key_count();
     if source == word && !field_rep::has_deprecated_lane(from.rep()) {
@@ -382,7 +465,7 @@ unsafe fn pair_of(result: f64, source: u32) -> Option<u64> {
 }
 
 /// Put `entry` first, in the place of the one it replaces or of the oldest.
-fn remember(ways: &[AtomicU64], entry: u64, replaces: impl Fn(u64) -> bool) {
+pub(super) fn remember(ways: &[AtomicU64], entry: u64, replaces: impl Fn(u64) -> bool) {
     let way = ways[..WAYS]
         .iter()
         .position(|way| replaces(way.load(Ordering::Acquire)))
@@ -396,7 +479,7 @@ fn remember(ways: &[AtomicU64], entry: u64, replaces: impl Fn(u64) -> bool) {
 }
 
 /// The layout of a finished literal a site can give birth to.
-unsafe fn finished(result: f64) -> Option<(u32, shapes::ShapeRecordRef)> {
+pub(super) unsafe fn finished(result: f64) -> Option<(u32, shapes::ShapeRecordRef)> {
     let (object, word, record) = plain_source(result)?;
     ((*object).class_id == 0 && record.live_inline_slot_count() <= MAX_SLOTS)
         .then_some((word, record))
@@ -406,7 +489,7 @@ unsafe fn finished(result: f64) -> Option<(u32, shapes::ShapeRecordRef)> {
 /// `accepts` refuses a slot: a constant function's lane admits no other
 /// closure, and the site's next evaluation makes one. A deprecated lane
 /// accepts nothing here, and the layout found may have one of its own.
-unsafe fn accepting_layout(
+pub(super) unsafe fn accepting_layout(
     word: u32,
     record: shapes::ShapeRecordRef,
     accepts: impl Fn(u32) -> bool,
@@ -430,19 +513,19 @@ unsafe fn accepting_layout(
     field_rep_store::normalized_shape(LayoutWord(accepting)).0
 }
 
-fn takes_number(lane: u64) -> bool {
+pub(super) fn takes_number(lane: u64) -> bool {
     lane == field_rep::REP_ANY || lane == field_rep::REP_F64
 }
 
 /// Whether the bits of `from`'s `slot` are valid in a lane of kind `lane`.
-fn takes_lane(lane: u64, from: shapes::ShapeRecordRef, slot: u32) -> bool {
+pub(super) fn takes_lane(lane: u64, from: shapes::ShapeRecordRef, slot: u32) -> bool {
     let source = from.lane(slot);
     lane == field_rep::REP_ANY
         || lane == field_rep::REP_F64
             && (source == field_rep::REP_F64 || source == field_rep::REP_F64_DEPRECATED)
 }
 
-unsafe fn is_positional(record: shapes::ShapeRecordRef) -> bool {
+pub(super) unsafe fn is_positional(record: shapes::ShapeRecordRef) -> bool {
     !key_attrs::keys_have_slots(
         record.keys() as usize as *const ArrayHeader,
         record.logical_key_count(),
@@ -451,19 +534,19 @@ unsafe fn is_positional(record: shapes::ShapeRecordRef) -> bool {
 
 /// Whether slot `i` holds key `i`'s value as a lane of any value would. An
 /// integer lane does not: its bits are no JavaScript value.
-unsafe fn copyable(record: shapes::ShapeRecordRef) -> bool {
+pub(super) unsafe fn copyable(record: shapes::ShapeRecordRef) -> bool {
     is_positional(record)
         && (0..record.logical_key_count())
             .all(|slot| record.lane(slot) != field_rep::REP_SPECIAL || record.lane_is_constfn(slot))
 }
 
 /// Key `position` of a record that has more keys than that.
-unsafe fn key(record: shapes::ShapeRecordRef, position: u32) -> u64 {
+pub(super) unsafe fn key(record: shapes::ShapeRecordRef, position: u32) -> u64 {
     *crate::array::array_elements_ptr(record.keys() as usize as *const ArrayHeader)
         .add(position as usize)
 }
 
-unsafe fn same_key(a: u64, b: u64) -> bool {
+pub(super) unsafe fn same_key(a: u64, b: u64) -> bool {
     let mut scratch = [0; crate::value::SHORT_STRING_MAX_LEN];
     a == b
         || crate::string::js_string_key_bytes(crate::JSValue::from_bits(a), &mut scratch)
