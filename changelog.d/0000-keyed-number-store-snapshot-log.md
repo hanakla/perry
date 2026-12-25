@@ -1,0 +1,1 @@
+Writing a number through a computed key (`o[k] = 1`) over a field that holds an object now tells a garbage collection that is marking which object the field held. So does writing a number, a boolean or `null` over a property that was added after the object was created. Without that, an object moved out of the property just before could be freed while still in use.
