@@ -34,7 +34,8 @@
 //! `f(...args)` on a module function is the same producer with one arm
 //! ([`emit_function`]): a fixed-arity body takes the stack or vector form; a
 //! rest or `arguments` body takes the vector form, so its arrays are the
-//! drain's fresh copy and never the caller's source.
+//! drain's fresh copy and never the caller's source. A local that holds
+//! exactly one known plain body is called the same way ([`emit_value`]).
 
 use anyhow::Result;
 use perry_hir::{CallArg, Expr};
@@ -537,6 +538,48 @@ pub(crate) fn emit_function(
             }
             Ok(call(ctx, &values))
         })?;
+    roots.release(ctx);
+    Ok(result)
+}
+
+/// `f(...args)` where the local `f` holds the one plain body `body`: the call
+/// of that body with the same argument producer. The function object is read
+/// before the arguments.
+pub(crate) fn emit_value(
+    ctx: &mut FnCtx<'_>,
+    callee: &Expr,
+    body: &crate::lower_call::proven_call::SoleBody,
+    args: &[CallArg],
+) -> Result<String> {
+    let undefined = double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
+    let fixed = body.params;
+    let stack_at = stack_position(ctx, args);
+    let need = stack_at.map_or(0, |k| needed_slots(fixed.saturating_sub(k)));
+    let mut roots = rooting::open_rooted_group(1 + args.len());
+    let collects =
+        stack_at.is_none() || rooting::any_operand_may_collect(ctx, args.iter().map(arg_expr));
+    let callee_idx = roots.lower(ctx, callee, collects)?;
+    let result = produce(
+        ctx,
+        &mut roots,
+        &[Held::Root(callee_idx)],
+        args,
+        stack_at,
+        need,
+        |ctx, held, parts, _, merge_l| {
+            let values = params(ctx, parts, fixed, &undefined);
+            let v = body.emit_call(ctx, &held[0], &values);
+            let after = ctx.block().label.clone();
+            ctx.block().br(merge_l);
+            Ok(vec![(v, after)])
+        },
+        |ctx, held, vector| {
+            let mut words = Default::default();
+            let parts = vector_parts(ctx, vector, &mut words);
+            let values = params(ctx, &parts, fixed, &undefined);
+            Ok(body.emit_call(ctx, &held[0], &values))
+        },
+    )?;
     roots.release(ctx);
     Ok(result)
 }

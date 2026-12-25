@@ -8,6 +8,7 @@ function first(a?: any): any {
 function none(): string {
   return "none";
 }
+const one = (a?: any): any => a;
 class C {
   m(a?: any): any {
     return a;
@@ -26,11 +27,16 @@ const report = (label: string, value: any): void => {
 for (const index of [0, 1]) {
   const source = list(index) as [any];
   const c = new C();
+  const alias = first;
+  const nothing: any = none;
   report(`${index} declaration`, first(...source));
   report(`${index} declaration, prefix`, (first as any)(0, ...source));
   report(`${index} no parameter`, (none as any)(...source));
   report(`${index} method`, c.m(...source));
+  report(`${index} alias`, alias(...source));
+  report(`${index} alias, no parameter`, nothing(...source));
+  report(`${index} arrow`, one(...source));
 }
 const plain = [7, 8] as unknown as [any];
-report("no getter", `${first(...plain)} ${new C().m(...plain)}`);
+report("no getter", `${first(...plain)} ${new C().m(...plain)} ${one(...plain)}`);
 export {};
