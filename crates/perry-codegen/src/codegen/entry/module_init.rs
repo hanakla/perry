@@ -416,6 +416,8 @@ pub(super) fn compile_module_init(
         confined_arrays: &cross_module.definite_init.confined,
         var_proof_scopes: &cross_module.var_proof_scopes,
         confined_array_read: false,
+        element_holds: Default::default(),
+        in_ordinary_element_tree: false,
         guarded_discriminant_aliases: HashMap::new(),
         module_global_proven_types: &cross_module.module_global_proven_types,
         module_global_transfers: &cross_module.module_global_transfers,

@@ -564,6 +564,11 @@ pub(crate) struct FnCtx<'a> {
     /// Set only while the guarded element tier lowers a read whose receiver
     /// is a confined array (`index_get::with_confined_read`).
     pub confined_array_read: bool,
+    /// The arrays the loops being lowered hold (`expr/element_hold.rs`).
+    pub element_holds: element_hold::ElementHolds,
+    /// Set while an element tree's ordinary arm lowers the tree again
+    /// (`expr/element_tree.rs`): its subtrees get no arm of their own.
+    pub in_ordinary_element_tree: bool,
     /// Immutable CSE/local aliases of a property read from another local,
     /// recorded as `alias_id -> (owner_id, property)`. Guarded discriminant
     /// narrowing uses this only after proving the owner at runtime; the alias
@@ -3676,8 +3681,12 @@ mod typed_array_update;
 pub(crate) use instance_misc1::builtin_parent_reserved_class_id;
 pub(crate) mod class_family_read;
 pub(crate) mod class_field_inline_guard;
+pub(crate) mod element_hold;
+#[cfg(test)]
+mod element_reads_tests;
 pub(crate) mod element_shape_guard;
 pub(crate) mod element_shape_reads;
+mod element_tree;
 mod generator_control_slots;
 pub(crate) mod ic_fast_split;
 mod js_runtime;

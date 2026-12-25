@@ -465,6 +465,23 @@ fn lower_property_site(
     if global_reference.is_some() {
         return lower_global_site(ctx, object, property, byte_offset, global_reference);
     }
+    if property == "length" {
+        let unheld = |ctx: &mut FnCtx<'_>| lower_receiver_site(ctx, object, property, byte_offset);
+        if let Some(value) = crate::expr::element_hold::try_lower_length(ctx, object, unheld)? {
+            return Ok(value);
+        }
+    }
+    lower_receiver_site(ctx, object, property, byte_offset)
+}
+
+/// The site of a read whose receiver is an expression.
+fn lower_receiver_site(
+    ctx: &mut FnCtx<'_>,
+    object: &Expr,
+    property: &str,
+    byte_offset: u32,
+) -> Result<String> {
+    let global_reference: Option<bool> = None;
     let obj_box = lower_expr(ctx, object)?;
     // #5247: record this access's source location right after the receiver is
     // evaluated and before the nullish-receiver throw path (the inline diamond
