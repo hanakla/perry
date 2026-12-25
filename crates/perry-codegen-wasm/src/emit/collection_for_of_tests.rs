@@ -225,3 +225,35 @@ console.log(r + " " + g.closeLog);
         "123 23"
     );
 }
+
+// A loop over a view calls the collection's own method, or its subclass's, and walks the
+// entries where the method is the builtin one.
+#[test]
+fn a_for_of_over_a_view_calls_a_method_that_is_not_the_builtin_one() {
+    let collections = format!(
+        "{STUB_DOM}{}",
+        r#"
+globalThis.ownMap = new Map([["a", 1], ["b", 2]]);
+ownMap.values = function () { return [this.size, "own"]; };
+globalThis.ownSet = new Set([1, 2]);
+ownSet.values = () => ["own"];
+globalThis.SubMap = class extends Map { keys() { return ["sub"]; } };
+"#
+    );
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+const g = globalThis as any;
+function values(m: Map<string, any>) { let r = ""; for (const v of m.values()) r += v; return r; }
+function keys(m: Map<string, any>) { let r = ""; for (const k of m.keys()) r += k; return r; }
+function setValues(s: Set<any>) { let r = ""; for (const v of s.values()) r += v; return r; }
+const sub: Map<string, any> = new g.SubMap([["c", 3]]);
+console.log(values(g.ownMap) + " " + keys(g.ownMap) + " " + setValues(g.ownSet));
+console.log(keys(sub) + " " + values(sub) + " " + values(new Map([["d", 4]])) + " " + setValues(new Set([5])));
+"#,
+            &collections,
+            "",
+        ),
+        "2own ab own\nsub 3 4 5"
+    );
+}
