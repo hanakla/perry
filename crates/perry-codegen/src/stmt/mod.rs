@@ -43,6 +43,9 @@ mod element_shape_loop;
 #[cfg(test)]
 mod element_shape_loop_tests;
 mod element_shape_native;
+mod element_shape_pattern;
+#[cfg(test)]
+mod element_shape_pattern_tests;
 pub(crate) mod field_base;
 #[cfg(test)]
 mod field_base_tests;

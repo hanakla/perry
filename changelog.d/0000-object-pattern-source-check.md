@@ -1,0 +1,1 @@
+`const { x, y } = rows[i]` in a loop costs what `rows[i].x` and `rows[i].y` cost. The test for a `null` or `undefined` source is two compares and calls the runtime only to throw, and a loop that adds up the names of a pattern reads its records through the element-shape loop clone.
