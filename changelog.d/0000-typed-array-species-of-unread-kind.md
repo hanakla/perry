@@ -1,0 +1,1 @@
+A replaced `%TypedArray%[Symbol.species]` now also counts for a kind of typed array that the program has not read before. `Object.setPrototypeOf` on a built-in constructor that the program has not read before is no longer undone at the first read.
