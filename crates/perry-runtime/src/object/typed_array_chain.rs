@@ -109,11 +109,20 @@ fn typed_array_prototype() -> Option<usize> {
 /// Whether both prototypes behind an instance of element `kind` are the
 /// runtime's: each is unborn, or on its declared layout and unwritten. Then a
 /// `%TypedArray%.prototype` method the kind prototype does not declare is the
-/// builtin for every such instance without a key of its own. `proto` is the
-/// kind prototype's address, 0 while unborn.
+/// builtin for every such instance without a key of its own.
 ///
 /// # Safety
 /// The realm's intrinsic prototypes, when bound, are live.
+#[inline]
+unsafe fn declared_chain_unwritten(kind: u8) -> bool {
+    prototypes_unwritten(kind, kind_prototype(kind).unwrap_or(0))
+}
+
+/// [`declared_chain_unwritten`] for a caller that read the kind prototype's
+/// address `proto` (0 while unborn).
+///
+/// # Safety
+/// As [`declared_chain_unwritten`].
 #[inline]
 unsafe fn prototypes_unwritten(kind: u8, proto: usize) -> bool {
     use crate::object::runtime_layouts::{typed_array_kind_prototype_word, TYPED_ARRAY_PROTOTYPE};
@@ -131,7 +140,7 @@ unsafe fn prototypes_unwritten(kind: u8, proto: usize) -> bool {
 /// has no program write to its `constructor` either.
 ///
 /// # Safety
-/// As [`prototypes_unwritten`].
+/// As [`declared_chain_unwritten`].
 #[inline]
 unsafe fn realm_unwritten(kind: u8) -> bool {
     use crate::typedarray::species;
@@ -145,8 +154,11 @@ unsafe fn realm_unwritten(kind: u8) -> bool {
 /// The typed array `recv` when `Get(recv, "set")` is `%TypedArray%.prototype.set`,
 /// read from structure. Link by link:
 ///
-/// * `recv` is on its default chain ([`default_chain`]), so it has no own
-///   `set` and its prototype is its kind's intrinsic prototype;
+/// * `recv` holds neither an own `set` nor a `[[Prototype]]` of its own, so its
+///   prototype is its kind's intrinsic prototype. With both prototypes behind
+///   it unwritten ([`declared_chain_unwritten`]) that settles the answer; else
+///   `recv` is on its default chain ([`default_chain`]) and each prototype is
+///   read;
 /// * that prototype has no own `set` and links to `%TypedArray%.prototype`;
 /// * `%TypedArray%.prototype` holds `set` as own data, and the value is the
 ///   realm's `%TypedArray%.prototype.set` function.
@@ -161,6 +173,17 @@ pub(crate) unsafe fn builtin_set_receiver(recv: f64) -> Option<*mut TypedArrayHe
         return None;
     }
     let addr = (bits & POINTER_MASK) as usize;
+    let kind = crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
+    let bag = crate::buffer::store::bag(addr);
+    if (bag.is_null()
+        || crate::buffer::store::bag_lacks_each(
+            bag,
+            [b"set", crate::buffer::store::PROTOTYPE_KEY.as_bytes()],
+        ))
+        && declared_chain_unwritten(kind)
+    {
+        return Some(addr as *mut TypedArrayHeader);
+    }
     let (_, kind_proto) = default_chain(addr)?;
     let ta_proto = typed_array_prototype()?;
     let key = b"set";
