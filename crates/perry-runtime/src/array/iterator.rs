@@ -1325,17 +1325,9 @@ pub extern "C-unwind" fn js_array_spread_append(
 
 fn js_array_spread_append_impl(dest: *mut ArrayHeader, source: f64) -> *mut ArrayHeader {
     if let Some(source) = crate::array::dense_spread_source(source) {
-        let live = clean_arr_ptr_mut(dest);
-        // SAFETY: both are live resolved heads and nothing allocates here.
-        unsafe {
-            if !live.is_null()
-                && !std::ptr::eq(live, source)
-                && (*live).length <= (*live).capacity
-                && (*source).length <= (*live).capacity - (*live).length
-            {
-                super::dense_append::append_dense_run(live, source, (*source).length);
-                return live;
-            }
+        // SAFETY: `source` is a live head whose elements are its iteration.
+        if let Some(head) = unsafe { super::dense_append::append_if_plain(dest, source) } {
+            return head;
         }
     }
     // Materializing an intercepted iterator can allocate and move the
