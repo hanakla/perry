@@ -12,6 +12,8 @@
 //! is `pub(crate)` rather than private because three of the dispatch arms above
 //! call it.
 
+pub(crate) mod concat_operand;
+
 use anyhow::{Result, anyhow};
 use perry_hir::Expr;
 
@@ -280,7 +282,7 @@ pub(crate) fn lower_string_self_append_chain(
             let mut value = lower_expr(ctx, part)?;
             // Each `+` converts its operand before the next one is evaluated.
             if converts {
-                value = emit_to_primitive_for_add_tested(ctx, &value, true);
+                value = emit_convert_tested(ctx, &value, "js_to_primitive_default_for_add", true);
             }
             let protect = later_collects || length.is_some();
             let first = index == 0 && converts_lhs;
@@ -292,7 +294,7 @@ pub(crate) fn lower_string_self_append_chain(
                     lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
                 }
                 let lhs = group.reread_emitted(ctx, lhs_root);
-                let lhs = emit_to_primitive_for_add_tested(ctx, &lhs, true);
+                let lhs = emit_convert_tested(ctx, &lhs, "js_to_primitive_default_for_add", true);
                 lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, protect);
                 length = length.map(|_| heap_string_length(ctx, &lhs));
             }
@@ -949,26 +951,18 @@ pub(crate) fn flatten_string_add_chain<'a>(
 /// One per-function buffer is shared across all chain call sites — fine
 /// because each chain call writes its parts and immediately calls into
 /// the runtime helper before any other call site can clobber the slots.
-/// Drop a `StringCoerce` wrapper the chain helper's own formatting makes
-/// redundant.
+/// Drop a `ToString` wrapper the parts entry's own formatting makes redundant.
 ///
 /// The template desugaring wraps every substitution in `TemplateStringCoerce` so it is
-/// toString-first rather than `+`'s valueOf-first (#6078). But
-/// `js_string_concat_chain` formats each part itself, and for two kinds of part
-/// its formatting IS `ToString`: a value already proven a string (the coercion
-/// is the identity) and a number that cannot be a heap pointer — the helper
-/// runs `format_number_into`, which `stack_number_formatting_matches_js_format_f64`
-/// pins to `js_format_f64`, i.e. `Number::toString` including the ryu-js
-/// tie-break and the exponent thresholds (#3987).
-///
-/// For those, the wrapper only mints an intermediate heap string for the helper
-/// to copy and immediately drop: `` `${s}:${n}` `` spent 338 instructions per
-/// call in `js_number_to_string` -> `js_string_from_bytes_with_capacity` ->
-/// `string_storage_alloc` doing exactly that.
+/// toString-first rather than `+`'s valueOf-first (#6078). For a value already
+/// proven a string the coercion is the identity, and for a number that cannot
+/// be a heap pointer the parts entry writes `Number::toString` itself
+/// (`stack_number_formatting_matches_js_format_f64` pins the text).
 ///
 /// Only a proof drops the wrapper. An erased `number` annotation may hold an
 /// object, whose `toString` has to run before the next operand is evaluated,
-/// or a Symbol, which only `String()` accepts.
+/// or a Symbol; such an operand is tested where it is evaluated instead
+/// (`concat_operand.rs`).
 fn chain_part_without_redundant_coerce<'a>(ctx: &FnCtx<'_>, part: &'a Expr) -> &'a Expr {
     let (Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner)) = part else {
         return part;
@@ -1072,35 +1066,33 @@ pub(crate) fn literal_value_meta_operand(literal: &LiteralPart) -> String {
     (meta as i64).to_string()
 }
 
-/// True when `bits` may need ToPrimitive / may be a Symbol: everything except
-/// a plain number, a heap string and an inline string. Those three are
-/// primitive and never a Symbol. INT32-tagged values stay on the call because
-/// a class reference is an INT32 class id (#9087), and so do pointers, BigInts,
-/// undefined/null/booleans and handles.
+/// Whether `bits` is neither a number nor a string. Those two are their own
+/// primitives, are never a Symbol, and the parts entry writes their text. The
+/// tags of all other values are the ones between the two string tags, and that
+/// of a native handle.
 fn emit_value_needs_conversion(ctx: &mut FnCtx<'_>, bits: &str) -> String {
-    use crate::nanbox::{SHORT_STRING_TAG_TOP16_I64, STRING_TAG_TOP16_I64};
+    use crate::nanbox::{BIGINT_TAG, HANDLE_TAG, STRING_TAG};
+    let (first, end) = (BIGINT_TAG >> 48, STRING_TAG >> 48);
     let blk = ctx.block();
-    let plain = crate::codegen::emit_plain_number_bits_test(blk, bits);
     let top16 = blk.lshr(I64, bits, "48");
-    let is_string = blk.icmp_eq(I64, &top16, STRING_TAG_TOP16_I64);
-    let is_inline = blk.icmp_eq(I64, &top16, SHORT_STRING_TAG_TOP16_I64);
-    let skip = blk.or(crate::types::I1, &plain, &is_string);
-    let skip = blk.or(crate::types::I1, &skip, &is_inline);
-    blk.xor(crate::types::I1, &skip, "true")
+    let from_first = blk.sub(I64, &top16, &first.to_string());
+    let is_between = blk.icmp_ult(I64, &from_first, &(end - first).to_string());
+    let is_handle = blk.icmp_eq(I64, &top16, &(HANDLE_TAG >> 48).to_string());
+    blk.or(I1, &is_between, &is_handle)
 }
 
-/// `js_to_primitive_default_for_add(raw)` behind one inline test of the live
-/// bits: a plain number, heap string or inline string is its own primitive, and
-/// never a Symbol. `throw_if_symbol`: the `+` ends with this conversion, so a
-/// Symbol throws here.
-fn emit_to_primitive_for_add_tested(
+/// `convert(raw)` behind one inline test of the live bits: a number or a string
+/// goes to the parts entry as it is. `throw_if_symbol`: the `+` ends with this
+/// conversion, so a Symbol throws here.
+pub(crate) fn emit_convert_tested(
     ctx: &mut FnCtx<'_>,
     raw: &str,
+    convert: &str,
     throw_if_symbol: bool,
 ) -> String {
     let bits = ctx.block().bitcast_double_to_i64(raw);
     let needs = emit_value_needs_conversion(ctx, &bits);
-    let call_idx = ctx.new_block("cat.prim.call");
+    let call_idx = ctx.new_cold_block("cat.prim.call");
     let merge_idx = ctx.new_block("cat.prim.merge");
     let call_label = ctx.block_label(call_idx);
     let merge_label = ctx.block_label(merge_idx);
@@ -1108,9 +1100,7 @@ fn emit_to_primitive_for_add_tested(
     ctx.block().cond_br(&needs, &call_label, &merge_label);
 
     ctx.current_block = call_idx;
-    let converted = ctx
-        .block()
-        .call(DOUBLE, "js_to_primitive_default_for_add", &[(DOUBLE, raw)]);
+    let converted = ctx.block().call(DOUBLE, convert, &[(DOUBLE, raw)]);
     if throw_if_symbol {
         ctx.block()
             .call_void("js_add_throw_if_symbol", &[(DOUBLE, &converted)]);
@@ -1149,6 +1139,10 @@ fn chain_part_cannot_be_symbol(ctx: &FnCtx<'_>, part: &Expr, literal: bool) -> b
 }
 
 pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
+    concat_operand::with_chain_operands(parts, || lower_chain_parts(ctx, parts))
+}
+
+fn lower_chain_parts(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
     debug_assert!(parts.len() >= 2);
     debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
     let needs_primitive: Vec<bool> = parts
@@ -1196,7 +1190,7 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
                         lower_expr(ctx, parts[i])?
                     };
                     let value = if needs_primitive[i] {
-                        emit_to_primitive_for_add_tested(ctx, &raw, false)
+                        emit_convert_tested(ctx, &raw, "js_to_primitive_default_for_add", false)
                     } else {
                         raw
                     };
