@@ -1,0 +1,1 @@
+Object destructuring tests its source for `null` and `undefined` with two compares and calls the runtime only to throw. A sum over array elements that the loop has already tested, such as `t += a[i & 7]`, no longer tests each result for NaN.
