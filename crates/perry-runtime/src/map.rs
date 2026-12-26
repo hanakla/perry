@@ -3348,6 +3348,7 @@ fn js_map_foreach_impl(
     if !map_foreach_is_active(map) {
         unsafe { compact_if_holey(map as *mut MapHeader) };
     }
+    let direct_callback = crate::closure::DirectCall3::resolve_value(callback, this_arg);
     let scope = crate::gc::RuntimeHandleScope::new();
     let map_handle = scope.root_raw_const_ptr(map);
     let callback_handle = scope.root_nanbox_f64(callback);
@@ -3392,18 +3393,15 @@ fn js_map_foreach_impl(
             if key.to_bits() == MAP_HOLE_KEY_BITS {
                 continue;
             }
-            let args = [value, key, map_value];
             let cb = callback_handle.get_nanbox_f64();
             let this_v = crate::closure::JsThis::from_f64(this_handle.get_nanbox_f64());
-            // `thisArg` is the callback's receiver; the value-call path
-            // dispatches the NaN-boxed callback with the full arg vector.
             #[cfg(feature = "native-host-objects")]
             if host_callbacks {
                 if let Err(reason) =
                     crate::object::global_this::host_collection_intrinsics::invoke_callback(
                         cb,
                         this_v.as_f64(),
-                        &args,
+                        &[value, key, map_value],
                     )
                 {
                     let reason = scope.root_nanbox_f64(reason);
@@ -3415,6 +3413,12 @@ fn js_map_foreach_impl(
                 }
                 continue;
             }
+            if let Some(direct) = &direct_callback {
+                let closure = crate::value::JSValue::from_bits(cb.to_bits()).as_pointer();
+                direct.call(closure, this_v, value, key, map_value);
+                continue;
+            }
+            let args = [value, key, map_value];
             let _ = crate::closure::native_call_value_this(cb, this_v, args.as_ptr(), args.len());
         }
     }
