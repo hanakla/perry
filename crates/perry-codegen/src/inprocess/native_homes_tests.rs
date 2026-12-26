@@ -667,3 +667,35 @@ fn unconditional_collecting_calls_below_the_span_stay_ssa() {
     assert!(!text.contains("gc.homes"));
     assert!(text.contains("@llvm.experimental.gc.relocate"));
 }
+
+/// The home of a generator that one array pattern steps (`iteratorStep`): the
+/// only home of its function, and no call takes its address.
+#[test]
+fn a_single_private_home_is_published() {
+    let ir = r#"declare void @collect()
+define double @single_home(double %generator) gc "statepoint-example" {
+entry:
+  %home = alloca [1 x ptr addrspace(1)], align 8, !perry.native.home !{}
+  %field = getelementptr double, ptr %home, i64 0
+  store double 0.0, ptr %field
+  store volatile double %generator, ptr %field
+  call void @collect()
+  %after = load volatile double, ptr %field
+  ret double %after
+}
+"#;
+    let pieces = compile_ll_to_object_inprocess(
+        ir,
+        "x86_64-unknown-linux-gnu",
+        &["-S".into(), "-Os".into()],
+        "single_home",
+        true,
+    )
+    .expect("a single home emits");
+    let asm = String::from_utf8(pieces.concat()).unwrap();
+    let maps = crate::gc_map::decode_stack_map_roots(&asm, "x86_64-unknown-linux-gnu").unwrap();
+    let roots = maps.iter().find(|(name, _)| name == "single_home");
+    let roots = &roots.expect("the call has a map").1;
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].len(), 1, "a moving collection rewrites the home");
+}
