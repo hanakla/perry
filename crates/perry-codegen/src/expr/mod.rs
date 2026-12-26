@@ -1467,6 +1467,9 @@ pub(crate) struct FnCtx<'a> {
     /// The loops that hold an Array local's length by the facts
     /// (`expr::held_len`), innermost last.
     pub held_lens: Vec<held_len::HeldLen>,
+    /// The entry a collection walk's test already read, for the bindings at
+    /// the head of its body (`expr::collection_walk`).
+    pub(crate) walk_entry: Option<collection_walk::WalkEntry>,
     /// The loops being lowered and the polls each may take back
     /// (`stmt::loops::bounded_poll`).
     pub loop_polls: crate::stmt::bounded_poll::Scopes,
