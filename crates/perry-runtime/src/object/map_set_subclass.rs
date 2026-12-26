@@ -140,15 +140,34 @@ pub(crate) fn plain_collection_default_iteration(value: f64) -> Option<Collectio
     if raw < crate::gc::GC_HEADER_SIZE + 0x1000 {
         return None;
     }
-    if crate::map::is_registered_map(raw) {
-        return collection_has_intrinsic_prototype(raw)
-            .then_some(CollectionBacking::Map(raw as *mut MapHeader));
+    let collection = if crate::map::is_registered_map(raw) {
+        CollectionBacking::Map(raw as *mut MapHeader)
+    } else if crate::set::is_registered_set(raw) {
+        CollectionBacking::Set(raw as *mut SetHeader)
+    } else {
+        return None;
+    };
+    collection_reads_intrinsic_iterator(collection).then_some(collection)
+}
+
+/// Whether a registered collection reads `@@iterator` from `%Map.prototype%` /
+/// `%Set.prototype%`: it has no prototype of its own and owns no such key, which
+/// `Object.defineProperty` adds without passing [`note_iterator_symbol_write`].
+/// Runs no user code.
+fn collection_reads_intrinsic_iterator(collection: CollectionBacking) -> bool {
+    let (raw, obj_type) = match collection {
+        CollectionBacking::Map(map) => (map as usize, crate::gc::GC_TYPE_MAP),
+        CollectionBacking::Set(set) => (set as usize, crate::gc::GC_TYPE_SET),
+    };
+    if !unsafe { super::cell_meta::builtin_cell_has_own_key_or_proto(raw, obj_type) } {
+        return true;
     }
-    if crate::set::is_registered_set(raw) {
-        return collection_has_intrinsic_prototype(raw)
-            .then_some(CollectionBacking::Set(raw as *mut SetHeader));
+    collection_has_intrinsic_prototype(raw) && {
+        let value = f64::from_bits(JSValue::pointer(raw as *const u8).bits());
+        let key = crate::symbol::well_known_symbol("iterator");
+        let key = f64::from_bits(JSValue::pointer(key as *const u8).bits());
+        !unsafe { crate::symbol::js_object_has_own_symbol_property(value, key) }
     }
-    None
 }
 
 /// A registered collection inherits `%Map.prototype%` / `%Set.prototype%`
@@ -313,18 +332,15 @@ pub(crate) fn walked_by_index(value: f64, kind: CollectionKind, view: bool) -> b
     }
     let raw = (value.to_bits() & POINTER_MASK) as usize;
     let genuine = match kind {
-        CollectionKind::Map => crate::map::is_registered_map(raw),
-        CollectionKind::Set => crate::set::is_registered_set(raw),
+        CollectionKind::Map => crate::map::is_registered_map(raw)
+            .then_some(CollectionBacking::Map(raw as *mut MapHeader)),
+        CollectionKind::Set => crate::set::is_registered_set(raw)
+            .then_some(CollectionBacking::Set(raw as *mut SetHeader)),
     };
-    if genuine {
+    if let Some(collection) = genuine {
         // Some collection of the program had its `@@iterator` written: this
         // one keeps the intrinsic member unless it owns one.
-        return view
-            || (collection_has_intrinsic_prototype(raw) && {
-                let key = crate::symbol::well_known_symbol("iterator");
-                let key = f64::from_bits(JSValue::pointer(key as *const u8).bits());
-                !unsafe { crate::symbol::js_object_has_own_symbol_property(value, key) }
-            });
+        return view || collection_reads_intrinsic_iterator(collection);
     }
     is_kind(if view {
         subclass_backing_of(value)
@@ -605,6 +621,42 @@ mod plain_collection_lane_tests {
             "an ordinary object is not a plain collection"
         );
         assert!(plain_collection_default_iteration(37.0).is_none());
+    }
+
+    /// The lane is what copies the entries of `[...m]` and `Array.from(m)`: a
+    /// key other than `@@iterator` must not close it. The keys are defined
+    /// without a write, so the latch does not answer for the lane.
+    #[test]
+    fn lane_declines_an_own_iterator_and_no_other_key() {
+        use crate::object::{exotic_expando, shaped_symbols};
+        ITERATOR_PROTOCOL_TOUCHED.store(false, std::sync::atomic::Ordering::Relaxed);
+        let _no_move = crate::gc::GcSuppressScope::new();
+        let define = |value: f64, symbol: &str, getter: bool| {
+            let addr = (value.to_bits() & POINTER_MASK) as usize;
+            let symbol = crate::symbol::well_known_symbol(symbol) as usize;
+            let defined = unsafe {
+                if getter {
+                    shaped_symbols::define_accessor(addr, symbol, 0, 0)
+                } else {
+                    shaped_symbols::define(addr, symbol, 1.0_f64.to_bits(), 0)
+                }
+            };
+            assert!(defined, "the collection has a holder for its own keys");
+        };
+        for getter in [false, true] {
+            for value in [
+                crate::value::js_nanbox_pointer(crate::map::js_map_alloc(0) as i64),
+                crate::value::js_nanbox_pointer(crate::set::js_set_alloc(0) as i64),
+            ] {
+                let (addr, kind) = exotic_expando::exotic_expando_kind_of_value(value).unwrap();
+                exotic_expando::value_store(kind, addr, "note", 1.0_f64.to_bits());
+                assert!(plain_collection_default_iteration(value).is_some());
+                define(value, "asyncIterator", getter);
+                assert!(plain_collection_default_iteration(value).is_some());
+                define(value, "iterator", getter);
+                assert!(plain_collection_default_iteration(value).is_none());
+            }
+        }
     }
 
     /// The whole safety argument: once any `@@iterator` write is observed the
