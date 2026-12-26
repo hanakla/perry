@@ -1369,9 +1369,17 @@ fn lower_inline_append(
     let stored_length = if value_discarded {
         double_literal(0.0)
     } else {
-        let blk = ctx.block();
-        let new_length = blk.add(I32, &length, "1");
-        blk.uitofp(I32, &new_length, DOUBLE)
+        match home {
+            PushReceiverHome::Shared(id) | PushReceiverHome::IfStillBound { array_id: id, .. } => {
+                let now = lower_expr(ctx, &Expr::LocalGet(*id))?;
+                emit_array_box_length(ctx, &now, false)
+            }
+            _ => {
+                let blk = ctx.block();
+                let new_length = blk.add(I32, &length, "1");
+                blk.uitofp(I32, &new_length, DOUBLE)
+            }
+        }
     };
     let stored_end = ctx.block().label.clone();
     ctx.block().br(&merge_label);
