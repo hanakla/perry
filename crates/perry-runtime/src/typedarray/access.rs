@@ -439,24 +439,22 @@ pub(crate) fn typed_array_set_element(cell: TypedArrayCell, index: i64, value: f
     }
 }
 
-/// Classified source for `TypedArray.prototype.set`. A typed-array / Buffer
-/// source is coercion-free and is read into a `Vec` up front so an overlapping
-/// source copies correctly (#2879). An array-like source is left unmaterialized
-/// so the caller can interleave Get + ToNumber/ToBigInt + Set per element
-/// (§23.2.3.24.1 SetTypedArrayFromArrayLike), which is observable: a throwing
-/// element coercion must leave earlier elements written.
+/// Classified source for `TypedArray.prototype.set`. An array-like source is
+/// left unmaterialized so the caller can interleave Get + ToNumber/ToBigInt +
+/// Set per element (§23.2.3.24.1 SetTypedArrayFromArrayLike), which is
+/// observable: a throwing element coercion must leave earlier elements written.
 enum SetSource {
-    /// Numeric source already read into f64 element values (Buffer).
-    Buffered(Vec<f64>),
     /// Primitive string source: one single-unit string per element.
     CodeUnits(Vec<u16>),
-    /// Another typed array: coercion-free, copied by [`copy_typed_array`].
+    /// A typed array or a Node `Buffer`: coercion-free, copied by
+    /// [`copy_typed_array`].
     TypedArray(*const TypedArrayHeader),
     /// Plain JS `Array` source — read+coerce each slot lazily.
     Array(*const ArrayHeader, usize),
     /// Array-like object source — `length` already coerced; read keys lazily.
     ArrayLike(*const crate::object::ObjectHeader, usize),
-    /// Recognized but contributes no elements (ArrayBuffer / primitive → len 0).
+    /// Recognized but contributes no elements (ArrayBuffer / DataView /
+    /// primitive → len 0).
     Empty,
 }
 
@@ -470,9 +468,8 @@ fn to_length_usize(n: f64) -> usize {
 }
 
 /// Classify a `TypedArray.prototype.set` source. Returns `None` only for
-/// null/undefined (caller throws TypeError). `dst_kind` validates BigInt/Number
-/// copy rules up front for typed-array / Buffer sources.
-unsafe fn classify_set_source(source_value: f64, dst_kind: u8) -> Option<SetSource> {
+/// null/undefined (caller throws TypeError).
+unsafe fn classify_set_source(source_value: f64) -> Option<SetSource> {
     let v = crate::value::JSValue::from_bits(source_value.to_bits());
     if v.is_null() || v.is_undefined() {
         return None;
@@ -499,29 +496,13 @@ unsafe fn classify_set_source(source_value: f64, dst_kind: u8) -> Option<SetSour
         return Some(SetSource::Empty);
     };
 
-    // Source is another typed array (coercion-free).
-    if lookup_typed_array_kind(addr).is_some() {
-        let src = addr as *const TypedArrayHeader;
-        bigint::validate_copy_kinds(dst_kind, crate::typedarray::element_kind(src));
-        return Some(SetSource::TypedArray(src));
-    }
-
-    // Perry's Uint8Array is Buffer-backed; treat it as a numeric typed-array
-    // source instead of reading its bytes as f64 array slots.
-    if crate::buffer::is_registered_buffer(addr) {
-        if crate::buffer::is_any_array_buffer(addr) {
+    if let Some(ty) = crate::buffer::header::byte_cell_type(addr) {
+        if !crate::gc::is_typed_array_type(ty)
+            && ty & !crate::codegen_abi::BYTES_TYPE_VIEW != crate::gc::GC_TYPE_BUFFER
+        {
             return Some(SetSource::Empty);
         }
-        if bigint::is_bigint_kind(dst_kind) {
-            bigint::throw_bigint_number_mix();
-        }
-        let src = addr as *const crate::buffer::BufferHeader;
-        let len = crate::buffer::store::validated_length(src as usize);
-        let mut out = Vec::with_capacity(len);
-        for i in 0..len {
-            out.push(crate::buffer::js_buffer_get(src, i as i32) as f64);
-        }
-        return Some(SetSource::Buffered(out));
+        return Some(SetSource::TypedArray(addr as *const TypedArrayHeader));
     }
 
     if addr >= crate::gc::GC_HEADER_SIZE + 0x1000
@@ -561,11 +542,7 @@ unsafe fn resolved_destination(
     ta: *mut TypedArrayHeader,
     base: usize,
 ) -> Option<(u8, usize, *mut u8)> {
-    // `typed_array_has_shared_backing` without its typed-array lookup: the
-    // caller resolved `ta` as one.
-    if (*crate::buffer::store::header(crate::buffer::store::owner(ta as usize))).obj_type & !0x20
-        == crate::gc::GC_TYPE_BUFFER_SHARED_ARRAY_BUFFER
-    {
+    if bytes_are_shared(ta as usize) {
         return None;
     }
     let kind = crate::typedarray::element_kind(ta);
@@ -659,7 +636,7 @@ unsafe fn copy_typed_array(
         return;
     }
     let skind = crate::typedarray::element_kind(src);
-    if !typed_array_has_shared_backing(src) {
+    if !bytes_are_shared(src as usize) {
         if let Some((dkind, dsize, dst)) = resolved_destination(ta, base) {
             let ssize = crate::typedarray::elem_size_for_kind(skind);
             let sp = data_ptr(src);
@@ -701,8 +678,8 @@ unsafe fn copy_typed_array(
 /// `TypedArray.prototype.set(source, offset?)` — bulk-copy/coerce the source
 /// elements into the receiver starting at `offset`. Validates the range
 /// (throws `RangeError` when `offset + source.length > target.length`) and
-/// returns `undefined`. Source reads are buffered into a `Vec` first so an
-/// overlapping typed-array source copies correctly (#2879).
+/// returns `undefined`. `ta` is null, a typed array or a Node `Buffer` that
+/// the caller admitted.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_typed_array_set_from(
     ta: *mut TypedArrayHeader,
@@ -732,15 +709,21 @@ pub extern "C" fn js_typed_array_set_from(
         if offset < 0.0 {
             throw_range_error(b"offset is out of bounds");
         }
-        let target_len = crate::buffer::store::validated_length(ta as usize) as f64;
-        let source = match classify_set_source(source_root.get_nanbox_f64(), kind) {
+        let live_length = |addr: usize| {
+            crate::buffer::store::live_length(addr).unwrap_or_else(|| {
+                throw_type_error(
+                    b"Cannot perform %TypedArray%.prototype.set on a detached or out-of-bounds ArrayBuffer",
+                )
+            })
+        };
+        let target_len = live_length(ta as usize) as f64;
+        let source = match classify_set_source(source_root.get_nanbox_f64()) {
             Some(s) => s,
             None => throw_type_error(b"Cannot convert undefined or null to object"),
         };
         let src_len = match &source {
-            SetSource::Buffered(v) => v.len(),
             SetSource::CodeUnits(v) => v.len(),
-            SetSource::TypedArray(src) => crate::buffer::store::validated_length(*src as usize),
+            SetSource::TypedArray(src) => live_length(*src as usize),
             SetSource::Array(_, n) | SetSource::ArrayLike(_, n) => *n,
             SetSource::Empty => 0,
         };
@@ -760,16 +743,13 @@ pub extern "C" fn js_typed_array_set_from(
             }
         };
         match source {
-            // Coercion-free numeric source: bulk store (already overlap-buffered).
-            SetSource::Buffered(elems) => {
-                for (i, v) in elems.into_iter().enumerate() {
-                    store_at(ta, base + i, v);
-                }
+            SetSource::TypedArray(src) => {
+                bigint::validate_copy_kinds(kind, crate::typedarray::element_kind(src));
+                copy_typed_array(ta, base, src, src_len)
             }
             // SetTypedArrayFromArrayLike: interleave Get + ToNumber/ToBigInt + Set
             // per element so a throwing element coercion leaves earlier elements
             // written ("values are set until exception").
-            SetSource::TypedArray(src) => copy_typed_array(ta, base, src, src_len),
             SetSource::CodeUnits(units) => {
                 for (k, unit) in units.into_iter().enumerate() {
                     let hdr = crate::string::string_from_code_unit(unit);
