@@ -1,0 +1,1 @@
+A value defined after an object spread, as in `{ ...source, key: value }`, is stored by the compiled code itself when the site knows the layout. A literal that a collection has tenured in the meantime still takes the runtime's store with its write barrier.
