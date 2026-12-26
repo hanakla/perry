@@ -64,6 +64,9 @@ mod let_stmt;
 mod let_stmt_facts;
 #[cfg(test)]
 mod let_stmt_var_redeclare_tests;
+mod literal_pattern;
+#[cfg(test)]
+mod literal_pattern_tests;
 mod loops;
 pub(crate) use crate::expr::index_get::descriptor_read;
 pub(crate) use crate::expr::index_get::descriptor_read::scoped as cold_scoped;
@@ -398,13 +401,20 @@ fn lower_stmts_list(
         // top, like a loop region does per loop.
 
         if !born {
-            if let Some(len) = array_pattern::try_lower(ctx, &stmts[i..limit])? {
+            let len = match array_pattern::try_lower(ctx, &stmts[i..limit])? {
+                None => literal_pattern::try_lower(ctx, &stmts[i..limit])?,
+                found => found,
+            };
+            if let Some(len) = len {
                 if emit_shadow_clears && !ctx.block().is_terminated() {
                     for lowered in i..i + len {
                         emit_shadow_clears_after_stmt(ctx, lowered);
                     }
                 }
                 i += len;
+                if ctx.block().is_terminated() {
+                    break;
+                }
                 continue;
             }
         }

@@ -1,0 +1,1 @@
+**codegen: a pattern over an array literal needs no iterator and no exception handler.** `[a, b] = [b, a]`, and every other pattern whose source is an array literal without a spread, asked the runtime whether array iteration was replaced and ran in a `try` that closes the iterator. When the whole-program facts say that nothing replaces it, both go away, whatever the targets are.
