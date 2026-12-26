@@ -1,0 +1,1 @@
+`subarray` of a typed array takes a short path when nothing it reads is observable: numeric or absent arguments, no own key or prototype on the receiver, and the realm's prototypes and constructors unwritten. It no longer materializes the receiver's `ArrayBuffer` object, and untyped receivers take the same path.

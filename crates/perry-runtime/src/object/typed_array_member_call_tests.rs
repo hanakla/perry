@@ -3,7 +3,9 @@
 //! structure read behind `js_typed_array_subarray_call`, one check per link
 //! against its declared layout) and the by-name
 //! dispatcher's relinked-view arm (`relinked_byte_view_call`).
-use super::{declared_method_receiver, js_typed_array_subarray_call, subarray_method};
+use super::{
+    declared_method_receiver, js_typed_array_subarray_call, plain_subarray, subarray_method,
+};
 use crate::typedarray::{js_typed_array_new, KIND_INT16, KIND_INT32};
 use crate::value::JSValue;
 
@@ -88,6 +90,113 @@ fn the_checked_subarray_entry_builds_the_view() {
     let all = unsafe { js_typed_array_subarray_call(boxed(ta), undef, undef, 0) };
     let addr = (all.to_bits() & crate::value::POINTER_MASK) as *const _;
     assert_eq!(crate::typedarray::js_typed_array_length(addr), 5);
+}
+
+/// `plain_subarray` builds a view that names the flattened owner, and leaves
+/// that owner without a materialized `ArrayBuffer`.
+#[test]
+fn a_plain_subarray_links_the_owner_and_materializes_nothing() {
+    use crate::buffer::store;
+    let undef = f64::from_bits(crate::value::TAG_UNDEFINED);
+    for kind in [
+        crate::typedarray::KIND_UINT8,
+        KIND_INT16,
+        crate::typedarray::KIND_FLOAT64,
+    ] {
+        let ta = js_typed_array_new(kind as i32, 10.0);
+        let size = crate::typedarray::elem_size_for_kind(kind) as u32;
+        let addr = |v: f64| (v.to_bits() & crate::value::POINTER_MASK) as usize;
+        unsafe {
+            let outer = plain_subarray(boxed(ta), 2.9, undef).unwrap();
+            let inner = plain_subarray(outer, -5.0, -1.0).unwrap();
+            assert_eq!(store::length(addr(outer)), 8);
+            assert_eq!(store::length(addr(inner)), 4);
+            assert_eq!(store::capacity(addr(inner)), 5 * size);
+            assert_eq!(store::raw_link(addr(inner)), ta as usize);
+            assert!(store::bag(ta as usize).is_null());
+            for (begin, end, len) in [
+                (f64::NAN, f64::INFINITY, 10),
+                (f64::NEG_INFINITY, 3.0, 3),
+                (7.0, 2.0, 0),
+                (f64::INFINITY, undef, 0),
+            ] {
+                let view = plain_subarray(boxed(ta), begin, end).unwrap();
+                assert_eq!(store::length(addr(view)), len, "{begin} {end}");
+            }
+        }
+    }
+}
+
+/// Each condition of `plain_subarray` on the receiver and the arguments sends
+/// the call to the complete path: a wrong admission would skip a program's own
+/// key or a conversion, and no output would name the cause.
+#[test]
+fn an_observable_subarray_is_not_plain() {
+    use crate::buffer::store;
+    let undef = f64::from_bits(crate::value::TAG_UNDEFINED);
+    let plain = |recv: f64, begin: f64| unsafe { plain_subarray(recv, begin, undef) }.is_some();
+    let ta = js_typed_array_new(KIND_INT16 as i32, 4.0);
+    assert!(plain(boxed(ta), 1.0));
+    assert!(!plain(boxed(ta), f64::from_bits(crate::value::TAG_NULL)));
+    assert!(!plain(
+        boxed(ta),
+        boxed(crate::object::js_object_alloc(0, 0))
+    ));
+    assert!(!plain(3.0, 1.0));
+    assert!(!plain(boxed(crate::buffer::buffer_alloc(8)), 1.0));
+    for key in ["subarray", "constructor", store::PROTOTYPE_KEY] {
+        let own = js_typed_array_new(KIND_INT16 as i32, 4.0);
+        unsafe { store::bag_set(own as usize, key, 1.0, false) };
+        assert!(!plain(boxed(own), 1.0), "{key}");
+    }
+}
+
+/// A kind whose family is unborn has a plain `subarray` although the realm
+/// already binds its constructor. A program link on that constructor, which
+/// births the family, or a new `%TypedArray%[@@species]` made through another kind
+/// ends it: `@@species` is inherited through both. No step reads a string key of
+/// `%TypedArray%`, so writing one need not end it.
+#[test]
+fn an_unborn_kind_sees_its_written_constructors() {
+    use crate::object::BuiltinConstructorIdentity as I;
+    use crate::typedarray::{species::realm_default, KIND_FLOAT32, KIND_FLOAT64};
+    let _lock = crate::gc::global_side_table_test_lock();
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| unsafe {
+            crate::object::global_this::fetch_globals::core_realm_for_test();
+            crate::object::ensure_typed_array_intrinsic();
+            let unborn = |kind| super::kind_prototype(kind).is_none();
+            let undef = f64::from_bits(crate::value::TAG_UNDEFINED);
+            let plain = |kind: u8| {
+                let ta = boxed(js_typed_array_new(kind.into(), 4.0));
+                assert_eq!(super::realm_unwritten(kind), realm_default(kind));
+                plain_subarray(ta, 1.0, undef).is_some()
+            };
+            let ctor = crate::array::intrinsic_constructor_addr_if_bound(I::Float64Array);
+            assert_ne!(ctor, 0, "the realm binds the constructor of an unborn kind");
+            assert!(plain(KIND_FLOAT32) && plain(KIND_FLOAT64));
+            assert!(unborn(KIND_FLOAT64));
+            crate::object::js_object_set_prototype_of(
+                crate::value::js_nanbox_pointer(ctor as i64),
+                f64::from_bits(crate::value::TAG_NULL),
+            );
+            assert!(!plain(KIND_FLOAT64));
+            assert!(plain(KIND_FLOAT32));
+            let descriptor = crate::object::js_object_alloc(0, 0);
+            crate::object::js_object_set_field_by_name(descriptor, key("value"), 1.0);
+            let (typed_array, _) = crate::object::ensure_typed_array_intrinsic();
+            crate::object::js_object_define_property(
+                crate::value::js_nanbox_pointer(typed_array as i64),
+                crate::value::js_nanbox_pointer(crate::symbol::well_known_symbol("species") as i64),
+                crate::value::js_nanbox_pointer(descriptor as i64),
+            );
+            assert!(unborn(KIND_FLOAT32), "the write birthed Float32Array");
+            assert!(!plain(KIND_FLOAT32), "the write left the short path open");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
 
 fn key(name: &str) -> *const crate::StringHeader {

@@ -294,6 +294,16 @@ pub(crate) unsafe fn validated_length(addr: usize) -> usize {
     checked_length(addr).unwrap_or_else(|_| invalid_view())
 }
 
+/// The element count of a typed array that is neither detached nor out of
+/// bounds and whose bytes a byte cell owns (not a native arena).
+#[inline]
+pub(crate) unsafe fn byte_owned_length(addr: usize) -> Option<i64> {
+    if !crate::gc::is_byte_family_type((*header(owner(addr))).obj_type) {
+        return None;
+    }
+    checked_length(addr).ok().map(|len| len as i64)
+}
+
 /// Subarray constructs a view at the original byte offset. A fixed-length
 /// view that no longer fits can still produce a valid empty subarray there.
 pub(super) unsafe fn subarray_length(addr: usize) -> usize {
@@ -382,6 +392,20 @@ pub(crate) unsafe fn data(addr: usize) -> *mut u8 {
     }
 }
 
+/// Whether the first store of `owning` into a view born by this call owes no
+/// barrier. A byte cell is never young ([`super::header::alloc_cell`]), so the
+/// edge is no old-to-young one, and a birth during a marking cycle owes the
+/// snapshot no log (`gc_note_cycle_birth`). A host collector keeps its own
+/// rules, and a native arena owner is no byte cell.
+#[inline(always)]
+unsafe fn newborn_link_is_quiet(owning: usize) -> bool {
+    #[cfg(feature = "external-gc")]
+    if crate::gc::host_active() {
+        return false;
+    }
+    crate::gc::is_byte_family_type((*header(owning)).obj_type)
+}
+
 pub(crate) fn new_view(
     brand: u8,
     source: usize,
@@ -412,11 +436,13 @@ pub(crate) fn new_view(
         if tracking && (brand & 0x1f == 14 || super::is_resizable_buffer(owning)) {
             (*header(cell as usize))._reserved |= crate::codegen_abi::BYTES_LENGTH_TRACKING;
         }
-        crate::gc::runtime_write_barrier_slot(
-            cell as usize,
-            std::ptr::addr_of!((*cell).link) as usize,
-            owning as u64,
-        );
+        if !newborn_link_is_quiet(owning) {
+            crate::gc::runtime_write_barrier_slot(
+                cell as usize,
+                std::ptr::addr_of!((*cell).link) as usize,
+                owning as u64,
+            );
+        }
         cell
     }
 }

@@ -69,30 +69,44 @@ pub(crate) unsafe fn cell_plain(addr: usize) -> bool {
 /// intrinsic entry for it: the objects its birth sealed.
 #[inline]
 pub(crate) unsafe fn realm_default(kind: u8) -> bool {
-    use crate::object::builtin_proto::runtime_object_unwritten;
     let Some(identity) = kind_identity(kind) else {
         return false;
     };
     let (ctor, proto) = crate::array::intrinsic_pair_addr_if_bound(identity);
-    if ctor == 0 && proto == 0 {
-        // The family is unborn: no program code has reached any of its
-        // objects, so none can have been written. Answering from here also
-        // keeps the first call from building the realm (a startup and
-        // `OWN_NAMED_PROP_EVER` cost the typed-array paths never paid).
-        return true;
-    }
+    (proto == 0 || crate::object::builtin_proto::runtime_object_unwritten(proto as *const _))
+        && constructors_unwritten(ctor, proto)
+}
+
+/// The constructors' part of [`realm_default`], for the pair the realm binds
+/// to the kind (0 for each it has not bound).
+///
+/// While the family is unborn (`proto == 0`), the realm may already bind its
+/// constructor. Reading, writing or relinking that constructor births the
+/// family first, so it is the runtime's. `%TypedArray%`, where the birth links
+/// it and `@@species` lives, is reachable through any other kind and answers
+/// for itself. Answering for an unborn family also keeps the first call from
+/// building the realm.
+///
+/// # Safety
+/// `ctor` and `proto` are the realm's live intrinsics of one kind, or 0.
+#[inline]
+pub(crate) unsafe fn constructors_unwritten(ctor: usize, proto: usize) -> bool {
+    use crate::closure::props::bag_of;
+    use crate::object::builtin_proto::runtime_object_unwritten;
     let typed_array = crate::object::TYPED_ARRAY_INTRINSIC_PTR
         .load(std::sync::atomic::Ordering::Acquire) as usize;
+    if proto == 0 {
+        return typed_array == 0 || runtime_object_unwritten(bag_of(typed_array));
+    }
     ctor != 0
         && typed_array != 0
-        && runtime_object_unwritten(proto as *const _)
-        && runtime_object_unwritten(crate::closure::props::bag_of(ctor))
-        && runtime_object_unwritten(crate::closure::props::bag_of(typed_array))
+        && runtime_object_unwritten(bag_of(ctor))
+        && runtime_object_unwritten(bag_of(typed_array))
 }
 
 /// The realm family of element `kind`: `%Int8Array%` ... `%BigUint64Array%`.
 #[inline]
-fn kind_identity(kind: u8) -> Option<crate::object::BuiltinConstructorIdentity> {
+pub(crate) fn kind_identity(kind: u8) -> Option<crate::object::BuiltinConstructorIdentity> {
     use super::{
         KIND_BIGINT64, KIND_BIGUINT64, KIND_FLOAT16, KIND_FLOAT32, KIND_FLOAT64, KIND_INT16,
         KIND_INT32, KIND_INT8, KIND_UINT16, KIND_UINT32, KIND_UINT8, KIND_UINT8_CLAMPED,

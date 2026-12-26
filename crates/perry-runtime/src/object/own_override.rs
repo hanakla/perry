@@ -291,14 +291,6 @@ pub(crate) unsafe fn array_site_object_receiver(recv: f64) -> bool {
     let Some(header) = crate::value::addr_class::pointer_value_header(bits) else {
         return false;
     };
-    // A typed array or buffer has no GC header (its registries answer): it
-    // has methods of its own (`%TypedArray%.prototype.at`, ...).
-    let raw = (bits & crate::value::POINTER_MASK) as usize;
-    if crate::buffer::is_registered_buffer(raw)
-        || crate::typedarray_hook_slots::lookup_typed_array_kind(raw).is_some()
-    {
-        return true;
-    }
     if crate::gc_type_is_array!(header.obj_type)
         || header.obj_type == crate::gc::GC_TYPE_LAZY_ARRAY
         || header.obj_type == crate::gc::GC_TYPE_PROXY
@@ -309,7 +301,7 @@ pub(crate) unsafe fn array_site_object_receiver(recv: f64) -> bool {
         return header.gc_flags & crate::gc::GC_FLAG_FORWARDED == 0
             && !crate::array::is_array_subclass_instance(recv);
     }
-    // Any other cell (a Map, a Set, a Date, a closure, a Symbol, ...) reads
+    // Any other cell (a typed array, a Map, a Set, a Date, a closure, ...) reads
     // its methods from its own prototype: `Get` decides.
     true
 }

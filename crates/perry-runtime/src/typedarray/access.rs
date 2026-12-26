@@ -698,6 +698,44 @@ unsafe fn copy_typed_array(
     }
 }
 
+/// `ta.set(source, offset)` for a typed-array source of the same kind and a
+/// numeric offset, both in bounds and neither over shared memory: one memmove.
+/// Nothing here converts, allocates or throws, so no operand needs a root.
+/// `false` has no effect; the complete path then decides, errors included.
+///
+/// # Safety
+/// `ta` is a live typed-array cell.
+unsafe fn set_same_kind(ta: *mut TypedArrayHeader, source: f64, offset: f64) -> bool {
+    use crate::buffer::store;
+    let value = crate::value::JSValue::from_bits(source.to_bits());
+    if !value.is_pointer() || !crate::value::JSValue::from_bits(offset.to_bits()).is_number() {
+        return false;
+    }
+    let Some(src) = TypedArrayCell::admit(value.as_pointer::<u8>() as usize) else {
+        return false;
+    };
+    let kind = crate::typedarray::element_kind(ta);
+    if src.kind() != kind || src.has_shared_backing() {
+        return false;
+    }
+    let (Some(len), Some(room)) = (
+        store::byte_owned_length(src.addr()),
+        store::byte_owned_length(ta as usize),
+    ) else {
+        return false;
+    };
+    // The cast truncates and takes NaN to 0, as ToIntegerOrInfinity does.
+    let base = offset as i64;
+    if base < 0 || base.saturating_add(len) > room {
+        return false;
+    }
+    let Some((_, size, dst)) = resolved_destination(ta, base as usize) else {
+        return false;
+    };
+    std::ptr::copy(data_ptr(src.ptr()), dst, len as usize * size);
+    true
+}
+
 /// `TypedArray.prototype.set(source, offset?)` — bulk-copy/coerce the source
 /// elements into the receiver starting at `offset`. Validates the range
 /// (throws `RangeError` when `offset + source.length > target.length`) and
@@ -711,6 +749,9 @@ pub extern "C" fn js_typed_array_set_from(
 ) -> f64 {
     let ta = clean_ta_ptr(ta) as *mut TypedArrayHeader;
     if ta.is_null() {
+        return f64::from_bits(crate::value::TAG_UNDEFINED);
+    }
+    if unsafe { set_same_kind(ta, source_value, offset_value) } {
         return f64::from_bits(crate::value::TAG_UNDEFINED);
     }
     // The conversions below run user code that can collect: the source can move,
@@ -1050,3 +1091,55 @@ pub extern "C" fn js_ta_read_receiver_is_kind(boxed: f64, kind: i32) -> i32 {
 #[used(compiler)]
 static KEEP_JS_TA_READ_RECEIVER_IS_KIND: extern "C" fn(f64, i32) -> i32 =
     js_ta_read_receiver_is_kind;
+
+#[cfg(test)]
+mod same_kind_set_tests {
+    use super::*;
+
+    fn boxed(ta: *mut TypedArrayHeader) -> f64 {
+        f64::from_bits(crate::value::JSValue::pointer(ta as *mut u8).bits())
+    }
+
+    fn numbers(kind: u8, len: i32) -> *mut TypedArrayHeader {
+        let ta = js_typed_array_new(kind.into(), len.into());
+        for i in 0..len {
+            js_typed_array_set(ta, i, i.into());
+        }
+        ta
+    }
+
+    fn elements(ta: *const TypedArrayHeader) -> Vec<f64> {
+        (0..js_typed_array_length(ta))
+            .map(|i| js_typed_array_get(ta, i))
+            .collect()
+    }
+
+    /// Both paths of `set` give one result, so only the answer of
+    /// `set_same_kind` tells that the memmove ran. The operands overlap.
+    #[test]
+    fn a_plain_set_is_one_memmove() {
+        let ta = numbers(KIND_INT32, 8);
+        let part = js_typed_array_subarray(ta, 1, 0.0, 1, 5.0);
+        assert!(unsafe { set_same_kind(ta, boxed(part), 2.9) });
+        assert_eq!(elements(ta), [0.0, 1.0, 0.0, 1.0, 2.0, 3.0, 4.0, 7.0]);
+    }
+
+    /// A refused call has written nothing: the complete path starts afresh.
+    #[test]
+    fn a_set_that_converts_or_throws_is_refused_untouched() {
+        let ta = numbers(KIND_INT32, 4);
+        let same = boxed(numbers(KIND_INT32, 2));
+        let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+        for (source, offset) in [
+            (boxed(numbers(KIND_INT16, 2)), 0.0),
+            (1.0, 0.0),
+            (same, undefined),
+            (same, -1.0),
+            (same, 3.0),
+            (same, f64::INFINITY),
+        ] {
+            assert!(!unsafe { set_same_kind(ta, source, offset) }, "{offset}");
+        }
+        assert_eq!(elements(ta), [0.0, 1.0, 2.0, 3.0]);
+    }
+}

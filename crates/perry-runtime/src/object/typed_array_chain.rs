@@ -12,23 +12,7 @@ use crate::value::{POINTER_MASK, POINTER_TAG};
 /// The intrinsic prototype of typed-array element kind `kind`, if the realm
 /// has bound it.
 pub(crate) fn kind_prototype(kind: u8) -> Option<usize> {
-    use super::BuiltinConstructorIdentity as I;
-    use crate::typedarray as k;
-    let identity = match kind {
-        k::KIND_INT8 => I::Int8Array,
-        k::KIND_UINT8 => I::Uint8Array,
-        k::KIND_UINT8_CLAMPED => I::Uint8ClampedArray,
-        k::KIND_INT16 => I::Int16Array,
-        k::KIND_UINT16 => I::Uint16Array,
-        k::KIND_INT32 => I::Int32Array,
-        k::KIND_UINT32 => I::Uint32Array,
-        k::KIND_FLOAT16 => I::Float16Array,
-        k::KIND_FLOAT32 => I::Float32Array,
-        k::KIND_FLOAT64 => I::Float64Array,
-        k::KIND_BIGINT64 => I::BigInt64Array,
-        k::KIND_BIGUINT64 => I::BigUint64Array,
-        _ => return None,
-    };
+    let identity = crate::typedarray::species::kind_identity(kind)?;
     let addr = crate::array::intrinsic_prototype_addr_if_bound(identity);
     (addr != 0).then_some(addr)
 }
@@ -122,11 +106,59 @@ fn typed_array_prototype() -> Option<usize> {
     (addr != 0).then_some(addr)
 }
 
+/// Whether both prototypes behind an instance of element `kind` are the
+/// runtime's: each is unborn, or on its declared layout and unwritten. Then a
+/// `%TypedArray%.prototype` method the kind prototype does not declare is the
+/// builtin for every such instance without a key of its own.
+///
+/// # Safety
+/// The realm's intrinsic prototypes, when bound, are live.
+#[inline]
+unsafe fn declared_chain_unwritten(kind: u8) -> bool {
+    prototypes_unwritten(kind, kind_prototype(kind).unwrap_or(0))
+}
+
+/// [`declared_chain_unwritten`] for a caller that read the kind prototype's
+/// address `proto` (0 while unborn).
+///
+/// # Safety
+/// As [`declared_chain_unwritten`].
+#[inline]
+unsafe fn prototypes_unwritten(kind: u8, proto: usize) -> bool {
+    use crate::object::runtime_layouts::{typed_array_kind_prototype_word, TYPED_ARRAY_PROTOTYPE};
+    (proto == 0
+        || typed_array_kind_prototype_word(kind)
+            .is_some_and(|word| on_declared_layout(proto, word)))
+        && typed_array_prototype()
+            .is_none_or(|proto| on_declared_layout(proto, TYPED_ARRAY_PROTOTYPE::WORD))
+}
+
+/// Whether the realm's four objects behind an instance of element `kind` are
+/// the runtime's, unwritten: `%Kind.prototype%`, `%TypedArray%.prototype`,
+/// `%Kind%` and `%TypedArray%`. Then every inherited `subarray`, `constructor`
+/// and `@@species` is the builtin one. A kind prototype on its declared layout
+/// has no program write to its `constructor` either.
+///
+/// # Safety
+/// As [`declared_chain_unwritten`].
+#[inline]
+unsafe fn realm_unwritten(kind: u8) -> bool {
+    use crate::typedarray::species;
+    let Some(identity) = species::kind_identity(kind) else {
+        return false;
+    };
+    let (ctor, proto) = crate::array::intrinsic_pair_addr_if_bound(identity);
+    prototypes_unwritten(kind, proto) && species::constructors_unwritten(ctor, proto)
+}
+
 /// The typed array `recv` when `Get(recv, "set")` is `%TypedArray%.prototype.set`,
 /// read from structure. Link by link:
 ///
-/// * `recv` is on its default chain ([`default_chain`]), so it has no own
-///   `set` and its prototype is its kind's intrinsic prototype;
+/// * `recv` holds neither an own `set` nor a `[[Prototype]]` of its own, so its
+///   prototype is its kind's intrinsic prototype. With both prototypes behind
+///   it unwritten ([`declared_chain_unwritten`]) that settles the answer; else
+///   `recv` is on its default chain ([`default_chain`]) and each prototype is
+///   read;
 /// * that prototype has no own `set` and links to `%TypedArray%.prototype`;
 /// * `%TypedArray%.prototype` holds `set` as own data, and the value is the
 ///   realm's `%TypedArray%.prototype.set` function.
@@ -141,6 +173,17 @@ pub(crate) unsafe fn builtin_set_receiver(recv: f64) -> Option<*mut TypedArrayHe
         return None;
     }
     let addr = (bits & POINTER_MASK) as usize;
+    let kind = crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
+    let bag = crate::buffer::store::bag(addr);
+    if (bag.is_null()
+        || crate::buffer::store::bag_lacks_each(
+            bag,
+            [b"set", crate::buffer::store::PROTOTYPE_KEY.as_bytes()],
+        ))
+        && declared_chain_unwritten(kind)
+    {
+        return Some(addr as *mut TypedArrayHeader);
+    }
     let (_, kind_proto) = default_chain(addr)?;
     let ta_proto = typed_array_prototype()?;
     let key = b"set";
@@ -330,6 +373,18 @@ pub(crate) unsafe fn try_declared_chain_call(
     args_ptr: *const f64,
     args_len: usize,
 ) -> Option<f64> {
+    if name == "subarray" && (args_len == 0 || !args_ptr.is_null()) {
+        let arg = |i: usize| {
+            if i < args_len {
+                *args_ptr.add(i)
+            } else {
+                f64::from_bits(crate::value::TAG_UNDEFINED)
+            }
+        };
+        if let Some(view) = plain_subarray(recv, arg(0), arg(1)) {
+            return Some(view);
+        }
+    }
     let (addr, kind) = bagless_typed_array(recv)?;
     declared_chain_call(recv, addr, kind, name, args_ptr, args_len)
 }
@@ -647,6 +702,78 @@ unsafe fn declared_method_receiver(
     (info.code == method.code).then_some(addr as *mut TypedArrayHeader)
 }
 
+/// `recv.subarray(begin, end)` (an absent argument is `undefined`) when no
+/// step of 23.2.3.30 is observable: each argument is a number or `undefined`,
+/// so its conversion runs no program code; the cell is an in-bounds typed
+/// array that owns none of the keys the operation reads; and the realm's
+/// objects those reads reach (`%Kind.prototype%`, `%TypedArray%.prototype`,
+/// `%Kind%`, `%TypedArray%`) are the runtime's, unwritten. Then the method is
+/// the builtin, the species is `%Kind%`, and the result is a view of the same
+/// owner. The `ArrayBuffer` object the specification passes to the
+/// constructor stays unmaterialized: a view names its owner, and `.buffer`
+/// finds or creates the one `ArrayBuffer` of that owner.
+///
+/// `None` performs no effect. The proofs run nothing and allocate nothing, so
+/// one admission of the cell serves all of them.
+///
+/// # Safety
+/// `recv`, `begin` and `end` are NaN-boxed values.
+#[inline]
+pub(crate) unsafe fn plain_subarray(recv: f64, begin: f64, end: f64) -> Option<f64> {
+    use crate::buffer::store;
+    let bits = recv.to_bits();
+    if bits & !POINTER_MASK != POINTER_TAG {
+        return None;
+    }
+    let [begin, end] = [begin, end].map(|arg| crate::JSValue::from_bits(arg.to_bits()));
+    let convertible = |arg: crate::JSValue| arg.is_number() || arg.is_undefined();
+    if !convertible(begin) || !convertible(end) {
+        return None;
+    }
+    let cell = crate::buffer::header::ByteCell::admit((bits & POINTER_MASK) as usize)?;
+    let (addr, brand) = (cell.addr(), cell.obj_type());
+    let kind = crate::byte_cell_support::TypedArrayCell::of_cell(cell)?.kind();
+    let bag = store::bag(addr);
+    if !bag.is_null()
+        && !store::bag_lacks_each(
+            bag,
+            [b"subarray", b"constructor", store::PROTOTYPE_KEY.as_bytes()],
+        )
+    {
+        return None;
+    }
+    let len = store::byte_owned_length(addr)?;
+    if end.is_undefined() && crate::buffer::view::is_length_tracking(addr) {
+        return None;
+    }
+    if !realm_unwritten(kind) {
+        return None;
+    }
+    // ToIntegerOrInfinity and the relative index: the cast truncates, takes
+    // NaN to 0 and saturates the infinities.
+    let relative = |arg: crate::JSValue, absent: i64| {
+        if arg.is_undefined() {
+            return absent;
+        }
+        let index = f64::from_bits(arg.bits()) as i64;
+        if index < 0 {
+            index.saturating_add(len).max(0)
+        } else {
+            index.min(len)
+        }
+    };
+    let first = relative(begin, 0);
+    let count = (relative(end, len) - first).max(0);
+    let view = store::new_view(
+        brand,
+        addr,
+        first as u32 * store::element_size(addr) as u32,
+        count as u32,
+        false,
+    );
+    Some(crate::value::js_nanbox_pointer(view as i64))
+}
+
 /// `recv.subarray(begin, end)` at a site the compiler folded to the typed-array
 /// view (a TypedArray-typed receiver): the view when `Get(recv, "subarray")`
 /// is `%TypedArray%.prototype.subarray` ([`declared_method_receiver`]), else
@@ -663,6 +790,9 @@ pub unsafe extern "C-unwind" fn js_typed_array_subarray_call(
     end: f64,
     argc: i32,
 ) -> f64 {
+    if let Some(view) = plain_subarray(recv, begin, end) {
+        return view;
+    }
     if let Some(ta) = declared_method_receiver(recv, &subarray_method()) {
         let view = crate::typedarray_hook_slots::js_typed_array_subarray(
             ta,

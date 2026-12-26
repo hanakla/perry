@@ -521,6 +521,34 @@ fn unborn_lazy_child_constructor_reports_its_parent() {
     }
 }
 
+/// A program's `Object.setPrototypeOf` on an unborn lazy constructor stays: the
+/// birth, which links the constructor to its parent, does not run after it.
+#[test]
+fn a_program_link_on_an_unborn_constructor_survives_its_birth() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    js_get_global_this();
+    for name in ["Float64Array", "CustomEvent"] {
+        let id = crate::object::BuiltinConstructorIdentity::for_name(name).unwrap();
+        assert_eq!(
+            crate::array::intrinsic_prototype_addr_if_bound(id),
+            0,
+            "{name} is unborn"
+        );
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let link = crate::object::js_object_alloc(0, 0);
+        let link = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(link as i64));
+        let ctor = js_get_global_this_builtin_value(name.as_ptr(), name.len());
+        crate::object::js_object_set_prototype_of(ctor, link.get_nanbox_f64());
+        builtin_prototype_value(name);
+        let ctor = crate::array::intrinsic_constructor_addr_if_bound(id);
+        assert_eq!(
+            crate::closure::closure_static_prototype(ctor),
+            Some(link.get_nanbox_u64()),
+            "{name}"
+        );
+    }
+}
+
 /// An unborn lazy interface child's `__proto__` and its parent's statics read
 /// through the link its birth makes, as `Object.getPrototypeOf` does.
 #[test]
