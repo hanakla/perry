@@ -3,7 +3,7 @@
 //! Split out of `collect_modules.rs` (2000-line-per-file cap). Pure
 //! relocation of `collect_module_finish`.
 
-use super::inline_pool::InlinePool;
+use super::inline_pool::Imported;
 use super::*;
 
 #[path = "split_size.rs"]
@@ -20,8 +20,9 @@ pub(crate) fn collect_module_finish(
     let PreparedModule {
         canonical,
         module_name,
-        mut hir_module,
+        hir_module,
     } = prepared;
+    let mut hir_module = std::sync::Arc::unwrap_or_clone(hir_module);
     super::super::native_files::collect(&canonical, &mut hir_module, ctx, target)?;
     // A wrapped module's cache key, in finish (evaluation) order.
     if hir_module
@@ -79,13 +80,8 @@ pub(crate) fn collect_module_finish(
                 MAX_CROSS_MODULE_INLINE_PRIOR_MODULES
             );
         }
-        let no_candidates = InlinePool::default();
-        let candidates = if enable_cross_module_inline {
-            ctx.view.inline_pool()
-        } else {
-            &no_candidates
-        };
-        let extra_functions = candidates.surface(ctx);
+        // The candidates are asked for as the inliner looks them up.
+        //
         // Cross-module anon-shape classes. Names are content-addressed
         // (FNV-1a hash of the canonical shape key), so dedup-by-name across
         // modules is correct: any two modules that synthesized a class for
@@ -95,11 +91,7 @@ pub(crate) fn collect_module_finish(
         // `__AnonShape_<hash>` into this module, codegen can resolve the
         // class definition (otherwise the field list is missing and the
         // literal lowers as a bare object with all properties dropped).
-        let extra_anon_classes = if enable_cross_module_inline {
-            ctx.view.anon_classes()
-        } else {
-            Default::default()
-        };
+        let imported = Imported(enable_cross_module_inline.then_some(ctx.view));
         // Interprocedural deforestation. Runs BEFORE inline_functions
         // so the inliner sees deforested signatures (the rewritten
         // function takes an accumulator param; inlined call sites then
@@ -124,17 +116,19 @@ pub(crate) fn collect_module_finish(
             ..Default::default()
         });
         perry_transform::inline::set_frames_named(ctx.config.copied_frames_named);
-        perry_transform::inline::set_program_growth(ctx.view.loop_copy_growth());
+        let growth = ctx.view.loop_copy_growth();
+        perry_transform::inline::set_program_growth(growth.without_refusals());
         perry_transform::inline::inline_functions_with_class_ids(
             &mut hir_module,
-            candidates.methods(),
-            &extra_functions,
-            candidates.class_fields(),
-            &extra_anon_classes,
-            &mut ctx.next_class_id,
+            &imported,
+            &imported,
+            &imported,
+            &ctx.class_ids,
             ctx.config.inline_functions,
         );
-        ctx.out.loop_copy_growth = Some(perry_transform::inline::program_growth());
+        let step = growth.step_to(perry_transform::inline::program_growth());
+        ctx.view.note_growth_step(step);
+        ctx.out.loop_copy_growth = Some(step);
         // Post-inline HIR cleanups, in ONE call because they share their
         // ordering constraint — `perry_transform::post_inline_cleanups`:
         // static-trip-count for-loop unroll, then redundant property-read

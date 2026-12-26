@@ -204,17 +204,17 @@ mod module_strict;
 pub mod module_tdz;
 pub use lower_module_fn::{
     lower_module, lower_module_full, lower_module_full_with_browser_context,
-    lower_module_full_with_platform_globals, lower_module_with_class_id,
-    lower_module_with_class_id_and_types, lower_module_with_class_id_types_and_seed,
-    lower_module_with_class_id_types_seed_and_entry,
+    lower_module_full_with_class_ids, lower_module_full_with_platform_globals,
+    lower_module_with_class_id, lower_module_with_class_id_and_types,
+    lower_module_with_class_id_types_and_seed, lower_module_with_class_id_types_seed_and_entry,
 };
 pub(crate) use module_strict::{module_has_module_goal, module_has_strict_mode};
 
 mod lower_expr;
 pub(crate) use lower_expr::{
-    class_binding_read, lower_expr, lower_expr_assignment, strict_global_assign_existing_or_throw,
+    lower_expr, lower_expr_assignment, strict_global_assign_existing_or_throw,
     throw_reference_error_expr, try_desugar_reactive_text, unresolved_global_get_expr,
-    with_implicit_unset_let, with_set_fallback_for_ident,
+    with_set_fallback_for_ident,
 };
 
 // Re-export extracted module functions
@@ -246,6 +246,8 @@ mod module_lexical_ids_tests;
 #[cfg(test)]
 mod optional_delete_tests;
 #[cfg(test)]
+mod param_prologue_tests;
+#[cfg(test)]
 mod proxy_binding_tests;
 #[cfg(test)]
 mod reflect_metadata_install_tests;
@@ -273,6 +275,7 @@ mod wtf8_key_tests;
 mod class_names_outside;
 pub(crate) mod dynamic_eval;
 mod early_class_use;
+mod type_only_names;
 
 #[cfg(feature = "native-frontend-host")]
 mod native_script_completion;
