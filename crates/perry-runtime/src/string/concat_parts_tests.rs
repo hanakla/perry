@@ -207,12 +207,12 @@ fn operands_survive_a_collecting_allocation() {
         value(inline("é".as_bytes())),
         literal(">"),
     ];
-    let result = js_jsvalue_to_string(concat_collecting(slots.len(), |i| slots[i]));
+    let result = js_jsvalue_to_string(concat_collecting(&slots));
     assert_eq!(bytes(result), "<kept-across-collection5é>".as_bytes());
     assert_eq!(unsafe { (*result).utf16_len }, 26);
     // A short result is inline here too.
     let slots = [literal("<"), value(5.0), literal(">")];
-    let short = concat_collecting(slots.len(), |i| slots[i]);
+    let short = concat_collecting(&slots);
     assert_eq!(short.to_bits(), inline(b"<5>").to_bits());
 }
 

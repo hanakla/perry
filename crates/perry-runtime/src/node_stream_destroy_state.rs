@@ -10,6 +10,15 @@ use super::{
     stream_value_from_handle, this_value, TAG_FALSE, TAG_NULL, TAG_TRUE, TAG_UNDEFINED,
 };
 
+/// The tick that starts the flow is queued, and still hands out the buffer of
+/// this destroyed stream.
+pub(super) fn waits_for_flow(stream: f64) -> bool {
+    super::stream_destroyed(stream)
+        && has_truthy_hidden(stream, super::hidden_readable_resume_scheduled_key())
+        && super::readable_is_flowing(stream)
+        && super::pending_readable_chunk_count(stream) > 0
+}
+
 pub(super) extern "C" fn ns_destroy_error_microtask(
     closure: *const ClosureHeader,
     _this: crate::closure::JsThis,
@@ -21,6 +30,13 @@ pub(super) extern "C" fn ns_destroy_error_microtask(
     let stream = scope.root_nanbox_u64(js_closure_get_capture_ptr(closure, 0) as u64);
     let closure = scope.root_raw_const_ptr(closure);
     super::follow_replaced_state(stream.get_nanbox_f64());
+    if waits_for_flow(stream.get_nanbox_f64()) {
+        // These events are a tick in node, behind that one.
+        closure.with_const_ptr(|c: *const ClosureHeader| {
+            crate::builtins::js_queue_next_tick(c as i64)
+        });
+        return f64::from_bits(TAG_UNDEFINED);
+    }
     let after_end = closure.with_const_ptr(|c| js_closure_get_capture_f64(c, 2));
     let after_end = after_end.to_bits() == TAG_TRUE;
     let scheduled = has_truthy_hidden(stream.get_nanbox_f64(), Slot::CloseScheduled);
@@ -135,7 +151,14 @@ fn queue_destroy_events(stream: f64, err: f64, after_end: bool) {
         );
         return;
     }
-    crate::builtins::js_queue_microtask(closure as i64);
+    if super::read_more::read_failed(stream.get_nanbox_f64())
+        && super::async_iterator::loop_reads(stream.get_nanbox_f64())
+    {
+        // Behind the chunk that the loop got from the same `_read`.
+        crate::builtins::js_queue_next_tick(closure as i64);
+    } else {
+        crate::builtins::js_queue_microtask(closure as i64);
+    }
     // Only what reads such a stream asks for it.
     if super::has_writable_side(stream.get_nanbox_f64())
         && super::js_node_stream_has_readable_side(stream.get_nanbox_f64())
@@ -171,6 +194,24 @@ extern "C" fn ns_close_given_state(
 
 pub(super) fn destroy_stream(stream: f64, err: f64) {
     destroy_stream_with(stream, err, false);
+}
+
+/// [`destroy_stream`] for a reader that gives up, node's `destroyer`.
+pub(super) fn destroy_read_stream(stream: f64, err: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    let err = scope.root_nanbox_f64(err);
+    release_request_socket(&stream);
+    destroy_stream(stream.get_nanbox_f64(), err.get_nanbox_f64());
+}
+
+/// The program can still answer a request that is only read no more, so its
+/// `destroy()` must not find the socket.
+pub(super) fn release_request_socket(stream: &crate::gc::RuntimeHandle<'_>) {
+    let value = stream.get_nanbox_f64();
+    if super::http_incoming::is_incoming_message(value) && !super::stream_destroyed(value) {
+        crate::runtime_state_key!(b"socket").write_value(value, f64::from_bits(TAG_NULL));
+    }
 }
 
 /// `autoDestroy` once 'end' was emitted.

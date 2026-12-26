@@ -228,7 +228,8 @@ pub use concat::{
     js_value_add_string, js_value_concat_string, scan_concat_memo_roots,
     scan_concat_memo_roots_mut,
 };
-pub(crate) use concat_parts::concat_values;
+#[cfg(test)]
+use concat_parts::concat_values;
 pub use concat_parts::{js_string_concat_lit_value_box, js_string_concat_parts};
 pub use concat_site::{js_string_concat_site_value, CONCAT_SITE_SLOTS};
 pub(crate) use format::ascii_char_string;
@@ -728,31 +729,6 @@ pub(crate) fn wtf8_step(bytes: &[u8], i: usize) -> (usize, usize, u32) {
         2,
         ((b as u32 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F),
     )
-}
-
-/// Convert a UTF-16 code unit index to a WTF-8 byte offset.
-/// Returns `bytes.len()` if `utf16_idx` is past the end.
-///
-/// Bounds-driven byte walk (#6085): the previous `s.chars()` loop decoded
-/// through the UTF-8-validity assumption, which over-reads an exact-sized
-/// payload ending in a truncated multi-byte lead. `wtf8_step` reads only
-/// bounds-checked bytes; valid input maps identically.
-#[inline]
-pub(crate) fn utf16_offset_to_byte_offset(bytes: &[u8], utf16_idx: usize) -> usize {
-    if utf16_idx == 0 {
-        return 0;
-    }
-    let mut byte_off = 0usize;
-    let mut u16_count = 0usize;
-    while byte_off < bytes.len() {
-        if u16_count >= utf16_idx {
-            return byte_off;
-        }
-        let (advance, units, _) = wtf8_step(bytes, byte_off);
-        byte_off = (byte_off + advance).min(bytes.len());
-        u16_count += units;
-    }
-    byte_off // past the end → return full byte length
 }
 
 /// Heap storage policy for `StringHeader` strings.

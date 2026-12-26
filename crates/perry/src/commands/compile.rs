@@ -23,6 +23,7 @@ mod bundle_apple;
 mod bundle_ios;
 mod bundle_macos;
 mod cache_files;
+mod class_numbering;
 mod compile_env;
 mod debug_facts_budget;
 mod defines;
@@ -43,6 +44,8 @@ mod collect_modules_helpers;
 mod component_host;
 mod compressed_libs;
 mod cteval;
+mod dev_memory;
+mod dev_session;
 mod dynamic_code;
 mod dynamic_reach;
 mod embed;
@@ -56,11 +59,13 @@ mod gc_effects_sidecar;
 mod geisterhand;
 mod harmonyos_shim;
 mod host_config;
+mod huge_pages;
 mod i18n_emit;
 mod import_consts;
 mod import_cycles;
 mod incr_verify;
 mod init_order;
+mod kept_answers;
 mod layout_bands;
 mod library_search;
 mod link;
@@ -79,6 +84,7 @@ mod optimized_libs;
 mod output_path;
 mod package_wildcard;
 mod parse_cache;
+mod pass_results;
 mod post_link;
 mod precompile_capture;
 mod program_facts;
@@ -128,7 +134,7 @@ use bootstrap::{
     maybe_init_type_checker, rerun_collect_with_class_field_types, run_native_instance_fixups,
     run_post_collect_preflight,
 };
-pub(crate) use bootstrap::{debug_knob_env, remove_debug_knob_env};
+pub(crate) use bootstrap::{debug_knob_env, detach_program};
 // HarmonyOS ArkTS harvest only exists when the arkts backend is compiled in.
 #[cfg(feature = "backend-arkts")]
 use bootstrap::harvest_harmonyos_index_ets;
@@ -216,13 +222,14 @@ pub use types::*;
 mod helpers;
 mod run_pipeline;
 
+pub use dev_session::{compare_units, verify_requested, DevSession};
 #[cfg(windows)]
 pub(crate) use helpers::is_windows_reserved_file_stem;
 pub(crate) use helpers::{
     apply_libc_to_target, canonical_class_source_prefix, native_object_file_stem,
     object_cache_project_root, print_deferred_eval_notice, NativeObjectArtifact,
 };
-pub use run_pipeline::run_with_parse_cache;
+pub use run_pipeline::{run_in_session, run_with_parse_cache};
 
 // `inject_ios_deeplinks`, `inject_google_auth_info_plist`, and
 // `lookup_bundle_id_from_info_plist` moved to `apple_info_plist.rs`.
@@ -258,6 +265,9 @@ pub fn run(
     }
     Ok(result)
 }
+
+#[cfg(test)]
+mod output_type_tests;
 
 #[cfg(test)]
 mod windows_link_tests;

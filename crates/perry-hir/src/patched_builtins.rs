@@ -50,6 +50,10 @@ mod node_ns;
 #[path = "patched_builtins_helpers.rs"]
 mod helpers;
 
+#[path = "patched_builtins_kept.rs"]
+mod kept;
+pub use kept::Kept;
+
 #[path = "patched_builtins_symkey.rs"]
 mod symkey;
 
@@ -73,7 +77,7 @@ pub const ANY_MEMBER: &str = "*";
 /// The set of patched `(namespace, member)` pairs.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PatchedBuiltins {
-    entries: BTreeSet<(String, String)>,
+    entries: Kept<BTreeSet<(String, String)>>,
     pub dynamic_code_reach: crate::dynamic_code::DynamicCodeReach,
     /// MATHB1: lower every direct namespace call as the pair
     /// `NamespacePatched(ns) ? <generic> : <intrinsic>`, so the whole-program
@@ -88,14 +92,14 @@ pub struct PatchedBuiltins {
     /// program turned that guard off ([`crate::builtin_write_flag`]).
     /// Kept apart from the entries, which per-call queries iterate; read
     /// only for a holder handed on as a value ([`STATIC_ESCAPED`]).
-    pub static_unresolved: BTreeSet<String>,
+    pub static_unresolved: Kept<BTreeSet<String>>,
     /// STATICWRITE1: the member names of the `$static:` entries. The compiler
     /// reads such a name at some store, so that store meets no run-time check,
     /// whichever holder an inlined copy of it writes.
-    pub static_named: BTreeSet<String>,
-    /// The functions that store into a module handed to them. Shared: every
-    /// lowered module gets a clone of the set.
-    helpers: Arc<helpers::Helpers>,
+    pub static_named: Kept<BTreeSet<String>>,
+    /// The functions that store into a module handed to them: what each
+    /// scanned source has of them, in the order of the scans.
+    helpers: Vec<Kept<helpers::Helpers>>,
 }
 impl PatchedBuiltins {
     /// The entry count the driver's re-lower test compares, without the
@@ -299,15 +303,18 @@ fn is_global_object(e: &ast::Expr) -> bool {
     matches!(peel(e), ast::Expr::Ident(id) if GLOBAL_OBJECT_NAMES.contains(&id.sym.as_ref()))
 }
 
+/// `N` for `globalThis.N`.
+fn global_member(e: &ast::Expr) -> Option<String> {
+    let m = member_of(e).filter(|m| is_global_object(&m.obj))?;
+    static_member_name(&m.prop)
+}
+
 /// `N` or `globalThis.N` (and the `global`/`window`/`self` spellings) for a
 /// builtin namespace `N`.
 fn namespace_receiver(e: &ast::Expr) -> Option<String> {
     match peel(e) {
         ast::Expr::Ident(id) if is_builtin_namespace(id.sym.as_ref()) => Some(id.sym.to_string()),
-        ast::Expr::Member(m) if is_global_object(&m.obj) => {
-            static_member_name(&m.prop).filter(|n| is_builtin_namespace(n))
-        }
-        _ => None,
+        e => global_member(e).filter(|n| is_builtin_namespace(n)),
     }
 }
 
@@ -315,18 +322,16 @@ fn namespace_receiver(e: &ast::Expr) -> Option<String> {
 /// [`PROTOTYPE_OWNERS`], or an identifier in `aliases` bound to one
 /// (`const AP = Array.prototype; AP.push = f`); answers the owner name.
 fn prototype_receiver(e: &ast::Expr, aliases: &BTreeMap<String, String>) -> Option<String> {
-    let m = match peel(e) {
-        ast::Expr::Ident(id) => return aliases.get(id.sym.as_ref()).cloned(),
-        ast::Expr::Member(m) => m,
-        _ => return None,
-    };
+    if let ast::Expr::Ident(id) = peel(e) {
+        return aliases.get(id.sym.as_ref()).cloned();
+    }
+    let m = member_of(e)?;
     if static_member_name(&m.prop).as_deref() != Some("prototype") {
         return None;
     }
     let owner = match peel(&m.obj) {
         ast::Expr::Ident(id) => id.sym.to_string(),
-        ast::Expr::Member(g) if is_global_object(&g.obj) => static_member_name(&g.prop)?,
-        _ => return None,
+        owner => global_member(owner)?,
     };
     PROTOTYPE_OWNERS.contains(&owner.as_str()).then_some(owner)
 }
@@ -603,8 +608,7 @@ fn free_holder(e: &ast::Expr, bound: &BTreeSet<String>) -> Option<String> {
         ast::Expr::Ident(id) if !bound.contains(id.sym.as_ref()) && !is_global_object(e) => {
             Some(id.sym.to_string())
         }
-        ast::Expr::Member(m) if is_global_object(&m.obj) => static_member_name(&m.prop),
-        _ => None,
+        e => global_member(e),
     }
 }
 
@@ -846,11 +850,13 @@ impl Scanner<'_> {
 
     /// STATICWRITE1: the free holder a store target names, through an alias.
     fn static_holder(&self, target: &ast::Expr) -> Option<String> {
-        match peel(target) {
-            ast::Expr::Ident(id) if self.static_aliases.contains_key(id.sym.as_ref()) => {
-                self.static_aliases.get(id.sym.as_ref()).cloned()
+        if let ast::Expr::Ident(id) = peel(target) {
+            if let Some(holder) = self.static_aliases.get(id.sym.as_ref()) {
+                return Some(holder.clone());
             }
-            ast::Expr::Member(m) if matches!(peel(&m.obj), ast::Expr::Ident(id) if self.global_aliases.contains(id.sym.as_ref())) => {
+        }
+        match member_of(target) {
+            Some(m) if matches!(peel(&m.obj), ast::Expr::Ident(id) if self.global_aliases.contains(id.sym.as_ref())) => {
                 static_member_name(&m.prop)
             }
             _ => free_holder(target, &self.bound),
@@ -1262,9 +1268,11 @@ impl Visit for BindsName {
 
 /// Collect every built-in member write in `module`.
 pub fn scan_module(module: &ast::Module, out: &mut PatchedBuiltins) {
+    let before = out.clone();
     scan_program_code(module, false, out);
-    let writes = out.helpers.writes();
+    let writes = helpers::writes(&out.helpers);
     out.extend(writes);
+    out.share_with(&before);
 }
 
 /// [`scan_module`]; `source`: `module` is the body of a constant
@@ -1293,7 +1301,7 @@ fn scan_program_code(module: &ast::Module, source: bool, out: &mut PatchedBuilti
         static_aliases: &mut static_aliases,
         bound: &bound,
     });
-    Arc::make_mut(&mut out.helpers).scan(module, &node_bindings);
+    helpers::scan(module, &node_bindings, &mut out.helpers);
     let mut const_keys = ConstKeys::default();
     module.visit_with(&mut const_keys);
     let binds_process = {

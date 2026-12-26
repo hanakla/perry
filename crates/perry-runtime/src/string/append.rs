@@ -7,8 +7,8 @@
 use super::concat::{canonicalize_surrogate_pairs, copy_bytes_small};
 use super::concat_boundary::canonicalize_concat_boundary;
 use super::concat_parts::{
-    checked_length, concat_operands, finish, lit_blen, root_texts, rooted_operand, word_text,
-    write_operands, ConcatPartSlot, Written, FITS, MAX_PARTS,
+    checked_length, finish, js_string_concat_parts, lit_blen, word_text, write_operands,
+    ConcatPartSlot, RootedTexts, Written, FITS, MAX_PARTS,
 };
 use super::*;
 use crate::value::JSValue;
@@ -17,8 +17,26 @@ use crate::value::JSValue;
 /// read of the binding that the result is assigned to.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -> f64 {
+    debug_assert!((2..=MAX_PARTS as i32).contains(&n));
     // SAFETY: codegen passes `n` initialized slots.
-    append_operands(n.max(0) as usize, |i| unsafe { *parts.add(i) })
+    let slots = unsafe { std::slice::from_raw_parts(parts, n as usize) };
+    let first = JSValue::from_bits(slots[0].word);
+    // An empty string is not worth a reserve: most stay short. A value of
+    // another kind is behind a wrong annotation.
+    if !first.is_string()
+        || !is_valid_string_ptr(first.as_string_ptr())
+        || unsafe { (*first.as_string_ptr()).byte_len } == 0
+    {
+        return js_string_concat_parts(parts, n);
+    }
+    append_in_place(slots)
+        .or_else(|| {
+            let capacity = with_reserve(total_room(slots)?);
+            let cell = string_storage_alloc_no_collect(capacity as u32)?;
+            // SAFETY: the cell has the capacity, and nothing has moved.
+            Some(unsafe { write_owned(slots, cell, capacity) })
+        })
+        .unwrap_or_else(|| append_collecting(slots))
 }
 
 /// `dest` with `src` appended. Both are valid heap strings.
@@ -54,7 +72,7 @@ pub extern "C" fn js_string_append_known_heap(
     }
     let strings = [dest, src.cast_mut()]
         .map(|string| ConcatPartSlot::value(f64::from_bits(JSValue::string_ptr(string).bits())));
-    let joined = append_operands(2, |i| strings[i]);
+    let joined = js_string_append_chain(strings.as_ptr(), 2);
     let value = JSValue::from_bits(joined.to_bits());
     if value.is_string() {
         return value.as_string_ptr() as *mut StringHeader;
@@ -62,35 +80,15 @@ pub extern "C" fn js_string_append_known_heap(
     js_string_materialize_to_heap(joined)
 }
 
-#[inline(always)]
-fn append_operands(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> f64 {
-    debug_assert!((2..=MAX_PARTS).contains(&n));
-    let first = JSValue::from_bits(operand(0).word);
-    // An empty string is not worth a reserve: most stay short. A value of
-    // another kind is behind a wrong annotation.
-    if !first.is_string()
-        || !is_valid_string_ptr(first.as_string_ptr())
-        || unsafe { (*first.as_string_ptr()).byte_len } == 0
-    {
-        return concat_operands(n, operand);
-    }
-    append_in_place(n, operand)
-        .or_else(|| {
-            let room = total_room(n, operand)?;
-            copy_with_reserve(n, operand, room, string_storage_alloc_no_collect)
-        })
-        .unwrap_or_else(|| append_collecting(n, operand))
-}
-
 /// Write the operands behind the text of the first one. `None`: it has another
 /// owner or no room, or an operand is not text.
 #[inline(always)]
-fn append_in_place(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> Option<f64> {
-    let dest = JSValue::from_bits(operand(0).word).as_string_ptr() as *mut StringHeader;
+fn append_in_place(slots: &[ConcatPartSlot]) -> Option<f64> {
+    let dest = JSValue::from_bits(slots[0].word).as_string_ptr() as *mut StringHeader;
     // SAFETY: `dest` is a valid heap string.
     let joined = unsafe {
-        grow_in_place(dest, n == 2, |text, room| {
-            write_operands(n - 1, |i| operand(i + 1), text, room)
+        grow_in_place(dest, slots.len() == 2, |text, room| {
+            write_operands(&slots[1..], text, room)
         })?
     };
     Some(f64::from_bits(JSValue::string_ptr(joined).bits()))
@@ -153,44 +151,47 @@ fn text_room(operand: ConcatPartSlot) -> Option<usize> {
 
 /// [`text_room`] of all operands together.
 #[inline(always)]
-fn total_room(n: usize, operand: impl Fn(usize) -> ConcatPartSlot) -> Option<usize> {
+fn total_room(slots: &[ConcatPartSlot]) -> Option<usize> {
     let mut room = 0;
-    for i in 0..n {
-        room += text_room(operand(i))?;
+    for slot in slots {
+        room += text_room(*slot)?;
     }
     Some(room)
 }
 
-/// The result in a new cell with one owner and room to grow.
+/// The capacity of a copy that later appends grow in place.
 #[inline(always)]
-fn copy_with_reserve(
-    n: usize,
-    operand: impl Fn(usize) -> ConcatPartSlot + Copy,
-    room: usize,
-    alloc: impl FnOnce(u32) -> Option<(*mut StringHeader, *mut u8)>,
-) -> Option<f64> {
-    let capacity = (room * 2).max(32);
-    let (header, text) = alloc(capacity as u32)?;
-    // SAFETY: `room` covers every operand.
-    unsafe {
-        let written = write_operands(n, operand, text, capacity).expect(FITS);
-        Some(finish(header, &written, capacity, 1))
-    }
+fn with_reserve(room: usize) -> usize {
+    (room * 2).max(32)
+}
+
+/// Write the operands into a new cell with one owner.
+///
+/// # Safety
+/// `cell` is a fresh string cell of `capacity` bytes, which cover every operand.
+#[inline(always)]
+unsafe fn write_owned(
+    slots: &[ConcatPartSlot],
+    (header, text): (*mut StringHeader, *mut u8),
+    capacity: usize,
+) -> f64 {
+    let written = write_operands(slots, text, capacity).expect(FITS);
+    finish(header, &written, capacity, 1)
 }
 
 /// An operand needs the shared ToString, or the open block has no room.
 #[cold]
 #[inline(never)]
-fn append_collecting(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> f64 {
+fn append_collecting(slots: &[ConcatPartSlot]) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
-    let handles = root_texts(&scope, n, operand);
-    let current = |i: usize| rooted_operand(&handles, operand, i);
-    if let Some(joined) = append_in_place(n, current) {
+    let rooted = RootedTexts::new(&scope, slots);
+    let texts = &rooted.current()[..slots.len()];
+    if let Some(joined) = append_in_place(texts) {
         return joined;
     }
-    let len = checked_length(n, current);
-    copy_with_reserve(n, current, len, |capacity| {
-        Some(string_storage_alloc(capacity))
-    })
-    .expect("a collecting allocation answers")
+    let capacity = with_reserve(checked_length(texts));
+    let cell = string_storage_alloc(capacity as u32);
+    // SAFETY: the cell has the capacity. The texts are read after the
+    // allocation, which can move them.
+    unsafe { write_owned(&rooted.current()[..slots.len()], cell, capacity) }
 }

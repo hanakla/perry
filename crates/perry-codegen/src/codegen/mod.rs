@@ -192,9 +192,9 @@ pub(crate) mod static_private_class;
 pub(crate) mod static_prototype;
 pub(crate) mod static_shape_ids;
 pub use static_shape_ids::{
-    assign_static_shape_ids, decode_static_seed, encode_static_seed, take_module_static_seeds,
-    BirthProto, BirthShape, ConstFnBirth, DefinedClassShape, ModuleBirth, ProgramClassShapeIds,
-    TypedMasks, STATIC_SEED_FORMAT,
+    assign_sparse_static_shape_ids, assign_static_shape_ids, decode_static_seed,
+    encode_static_seed, take_module_static_seeds, BirthProto, BirthShape, ConstFnBirth,
+    DefinedClassShape, ModuleBirth, ProgramClassShapeIds, TypedMasks, STATIC_SEED_FORMAT,
 };
 pub(crate) use static_shape_ids::{
     compatible_final_layout_words, compatible_final_layouts, key_may_be_constfn_at,
@@ -243,7 +243,7 @@ pub use opts::{
     ImportedObjectLiteral, ImportedObjectLiteralMethod, NamespaceEntry, NamespaceEntryKind,
     ObjectLiteralMethodCandidate, UnlistedField,
 };
-pub(crate) use opts::{CrossModuleCtx, ImportedCtor};
+pub(crate) use opts::{CrossModuleCtx, ImportedCtor, PerformanceClock, StdioUnlinked};
 pub(crate) use param_guard::scalar_descriptor_rep;
 pub(crate) use spec_abi::{
     is_spec_entry, spec_abi_enabled, spec_entry_name, spec_function_name, SpecDispatch, SpecFnPlan,
@@ -254,11 +254,10 @@ pub(crate) use typed_abi::{
     generic_function_body_name, generic_method_body_name, nonnegative_index_fast_array_method_name,
     nonnegative_index_fast_array_params, nonnegative_index_method_name,
     typed_arg_is_guard_candidate, typed_f64_closure_name, typed_f64_function_name,
-    typed_f64_method_name, typed_f64_receiver_method_info, typed_f64_receiver_method_name,
-    typed_i1_closure_name, typed_i1_function_name, typed_i1_method_name, typed_i32_closure_name,
-    typed_i32_function_name, typed_i32_method_name, typed_param_reps_match_args,
-    typed_string_closure_name, typed_string_function_name, typed_string_method_name, TypedParamRep,
-    TypedReceiverMethodInfo,
+    typed_f64_method_name, typed_f64_receiver_method_name, typed_i1_closure_name,
+    typed_i1_function_name, typed_i1_method_name, typed_i32_closure_name, typed_i32_function_name,
+    typed_i32_method_name, typed_param_reps_match_args, typed_string_closure_name,
+    typed_string_function_name, typed_string_method_name, TypedParamRep, TypedReceiverMethodInfo,
 };
 
 use artifact_context::ModuleArtifactsCtx;
@@ -708,23 +707,29 @@ fn lower_module(
         typed_string_functions,
         typed_i1_function_param_reps,
     } = typed_clone_sets::classify_typed_functions(hir, &mut typed_clone_rejection_records);
-    let nonnegative_index_methods: std::collections::HashMap<(String, String), Vec<u32>> = hir
-        .classes
-        .iter()
-        .flat_map(|class| {
-            class.methods.iter().filter_map(|method| {
-                let params = typed_abi::nonnegative_index_method_params(method);
-                (!params.is_empty()).then(|| ((class.name.clone(), method.name.clone()), params))
+    // The classes whose methods may get a second, specialized body.
+    let versioned_classes: &[perry_hir::Class] = if crate::linker::builds_for_speed() {
+        &hir.classes
+    } else {
+        &[]
+    };
+    let nonnegative_index_methods: std::collections::HashMap<(String, String), Vec<u32>> =
+        versioned_classes
+            .iter()
+            .flat_map(|class| {
+                class.methods.iter().filter_map(|method| {
+                    let params = typed_abi::nonnegative_index_method_params(method);
+                    (!params.is_empty())
+                        .then(|| ((class.name.clone(), method.name.clone()), params))
+                })
             })
-        })
-        .collect();
+            .collect();
     // One bounded full-body version per eligible method. The erased optional
     // annotation only nominates a candidate; the public wrapper emitted in
     // `codegen/method.rs` guards the actual argument bits before the clone can
     // consume a `Type::Void` proof. Keep the module-wide cap explicit so a
     // source file with many optional loop filters cannot grow without bound.
-    let guarded_undefined_method_candidates: Vec<_> = hir
-        .classes
+    let guarded_undefined_method_candidates: Vec<_> = versioned_classes
         .iter()
         .flat_map(|class| {
             class.methods.iter().filter_map(move |method| {
@@ -738,8 +743,7 @@ fn lower_module(
             })
         })
         .collect();
-    let guarded_falsy_field_default_candidates: Vec<_> = hir
-        .classes
+    let guarded_falsy_field_default_candidates: Vec<_> = versioned_classes
         .iter()
         .flat_map(|class| {
             class.methods.iter().filter_map(|method| {
@@ -1130,7 +1134,7 @@ fn lower_module(
         wpfacts: opts.program_facts.elision.clone(),
         capture_type_proofs: Default::default(),
         program_layouts: Arc::clone(&opts.program_layouts),
-        receiver_families: Arc::new(crate::layout_families::receiver_candidates(
+        receiver_families: Arc::new(crate::layout_families::receiver_groups(
             hir,
             &opts.program_layouts,
         )),

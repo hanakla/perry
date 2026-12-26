@@ -8,6 +8,7 @@ mod body;
 mod class;
 mod debug;
 mod expr;
+mod header;
 mod interface;
 pub mod ir;
 mod layout;
@@ -41,6 +42,8 @@ mod layout_tests;
 mod lower_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod thread_tests;
 
 /// The npm name and the compiler's own name of the memory package.
 pub fn is_memory_package(source: &str) -> bool {
@@ -769,7 +772,7 @@ impl Check {
             return Ok(());
         }
         match &*name.sym {
-            "Math" | "BigInt" | "Number" | "NaN" | "Infinity" => Ok(()),
+            "Math" | "BigInt" | "Number" | "Atomics" | "NaN" | "Infinity" => Ok(()),
             "undefined" => lower_bail!(
                 name.span,
                 "native code does not have `undefined`; use `null`"

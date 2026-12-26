@@ -15,6 +15,11 @@ fn told(f: impl FnOnce()) -> Vec<(Query, u64)> {
     log.reads()
 }
 
+/// The entry of a module without sites.
+fn changed_read<'a>(reads: &'a [(Query, u64)], opts: &crate::CompileOptions) -> Option<&'a Query> {
+    super::changed_read(reads, opts, &Places::default())
+}
+
 fn plan_with(rows: &[u32]) -> Arc<crate::ProgramLayoutOrdinals> {
     let shape = |live| crate::BirthShape {
         keys: b"k".to_vec(),
@@ -198,6 +203,103 @@ fn a_scan_of_a_table_is_an_answer_too() {
     layouts.families.insert(2, family(2, 0, 2));
     o.program_layouts = Arc::new(layouts);
     assert_eq!(changed_read(&reads, &o), Some(&Query::AllRows(0)));
+}
+
+#[test]
+fn a_locals_literal_family_is_read_by_answer() {
+    let with = |rows: &[(u32, &[&str])], literal: &[u32]| {
+        let mut layouts = crate::ProgramLayouts::default();
+        for &(id, keys) in rows {
+            let mut row = family(id, 0, keys.len() as u32);
+            row.own_count = keys.len() as u32;
+            row.keys = (0..)
+                .zip(keys)
+                .map(|(slot, key)| {
+                    let key = crate::layout_families::FamilyKey::Name(key.to_string());
+                    (key, slot)
+                })
+                .collect();
+            layouts.families.insert(id, row);
+        }
+        layouts.literal_families = literal.iter().copied().collect();
+        let mut o = opts();
+        o.program_layouts = Arc::new(layouts);
+        o
+    };
+    let names = |keys: &[&str]| keys.iter().map(|k| k.to_string()).collect::<BTreeSet<_>>();
+    let none = BTreeSet::new();
+    let base = with(&[(1, &["a", "b"]), (2, &["c"])], &[1]);
+    let ask = |keys: &[&str], classes: &BTreeSet<u32>| {
+        base.program_layouts
+            .literal_family_of(&names(keys), classes)
+    };
+    let reads = told(|| {
+        assert_eq!(ask(&["a", "b", "late"], &none), Some(1));
+        // The one family is a class's, not a literal's.
+        assert_eq!(ask(&["c"], &none), None);
+        assert_eq!(ask(&["c"], &BTreeSet::from([1])), Some(1));
+        assert_eq!(ask(&["z"], &none), None);
+    });
+    assert_eq!(reads.len(), 4, "{reads:?}");
+    assert_eq!(changed_read(&reads, &base), None);
+    // Other families, and another layout of the family that answers.
+    let other = with(&[(1, &["b", "a"]), (2, &["c"]), (3, &["d", "a"])], &[1, 3]);
+    assert_eq!(changed_read(&reads, &other), None);
+    let question = |keys: &[&str]| Query::LiteralFamily {
+        keys: names(keys),
+        classes: none.clone(),
+    };
+    for (changed, query) in [
+        // A second family explains the keys as well.
+        (
+            with(&[(1, &["a", "b"]), (2, &["c"]), (3, &["a", "b"])], &[1]),
+            question(&["a", "b", "late"]),
+        ),
+        // The class's family is now a literal's.
+        (
+            with(&[(1, &["a", "b"]), (2, &["c"])], &[1, 2]),
+            question(&["c"]),
+        ),
+        // A key that no family had.
+        (
+            with(&[(1, &["a", "b"]), (2, &["c"]), (3, &["z"])], &[1, 3]),
+            question(&["z"]),
+        ),
+    ] {
+        assert_eq!(changed_read(&reads, &changed), Some(&query));
+    }
+}
+
+#[test]
+fn the_program_flags_are_read_where_a_site_asks() {
+    let (clock, stdio) = (Query::Value(7), Query::Value(8));
+    // What the module asked about the two flags (a module compiled alone
+    // makes its own layout plan, which the options do not hold).
+    let reads_of = |source: &str, o: &crate::CompileOptions| {
+        let ast = perry_parser::parse_typescript(source, "m.ts").unwrap();
+        let hir = perry_hir::lower_module(&ast, "m", "m.ts").unwrap();
+        let mut reads = told(|| {
+            crate::compile_module(&hir, o.clone()).unwrap();
+        });
+        assert!(!reads.is_empty());
+        reads.retain(|(q, _)| *q == clock || *q == stdio);
+        reads
+    };
+    let with = |clock: bool, unlinked: bool| crate::CompileOptions {
+        emit_ir_only: true,
+        performance_now_is_clock: clock.into(),
+        process_stdio_unlinked: unlinked.into(),
+        ..Default::default()
+    };
+    let base = with(true, true);
+    let plain = reads_of("export const f = (a: any) => a.g(1);", &base);
+    assert_eq!(plain, []);
+    let now = reads_of("export const f = () => performance.now();", &base);
+    assert_eq!(changed_read(&now, &with(true, false)), None);
+    assert_eq!(changed_read(&now, &with(false, true)), Some(&clock));
+    let write = reads_of("export const f = () => process.stdout.write('a');", &base);
+    assert_eq!(changed_read(&write, &with(false, true)), None);
+    assert_eq!(changed_read(&write, &with(true, false)), Some(&stdio));
 }
 
 /// Options whose program facts are the base fixture's after `change`.
@@ -433,4 +535,122 @@ fn the_log_is_the_jobs_and_survives_serialization() {
     let row = (Query::Row(4, RowKey::Name("a\n\"b".into())), u64::MAX);
     let text = serde_json::to_string(&row).unwrap();
     assert_eq!(serde_json::from_str::<(Query, u64)>(&text).unwrap(), row);
+}
+
+/// The places of a module that reads an element at each of these positions.
+fn reads_at(positions: &[u32]) -> (u64, Places) {
+    let mut module = perry_hir::Module::new("m.ts");
+    module.init.extend(positions.iter().map(|&at| {
+        perry_hir::Stmt::Expr(perry_hir::Expr::IndexGet {
+            object: Box::new(perry_hir::Expr::LocalGet(0)),
+            index: Box::new(perry_hir::Expr::Integer(0)),
+            byte_offset: at,
+            byte_end: at + 4,
+            element_offset: at,
+        })
+    }));
+    perry_hir::stable_hash::identify_module(&module)
+}
+
+fn told_at(places: &Places, f: impl FnOnce()) -> Vec<(Query, u64)> {
+    let log = ReadLog::new(Arc::new(places.clone()));
+    let scope = enter(Some(log.clone()));
+    f();
+    drop(scope);
+    log.reads()
+}
+
+/// Every kind of question about a site names it by its place: moved code with
+/// equal answers has equal questions, and another answer is another entry.
+#[test]
+fn a_question_about_a_site_follows_the_site() {
+    type Fill = fn(&mut crate::ElisionFacts, u32, u8);
+    type Ask = fn(&crate::ElisionFacts, u32);
+    let kinds: &[(Fill, Ask)] = &[
+        (
+            |f, at, v| {
+                f.ta_elements.insert(at, v);
+            },
+            |f, at| {
+                f.ta_elements.get(&at);
+            },
+        ),
+        (
+            |f, at, v| {
+                if v == 1 {
+                    f.quiet_ta_store_keys.insert(at);
+                }
+            },
+            |f, at| {
+                f.quiet_ta_store_keys.contains(&at);
+            },
+        ),
+        (
+            |f, at, v| {
+                f.call_kinds.insert((at, at + 4), v.into());
+            },
+            |f, at| {
+                f.call_kinds.get(&(at, at + 4));
+            },
+        ),
+        (
+            |f, at, v| {
+                let site = Site::Recv(at);
+                f.method_sites.insert((site, "m".into()), v.into());
+            },
+            |f, at| {
+                f.method_sites.get(&(Site::Recv(at), "m".to_string()));
+            },
+        ),
+        (
+            |f, at, v| {
+                f.ta_elements.insert(at, v);
+            },
+            |f, _| {
+                f.ta_elements.iter().count();
+            },
+        ),
+    ];
+    let (key, then) = reads_at(&[200, 300, 400]);
+    let (moved_key, now) = reads_at(&[100, 200, 300]);
+    assert_eq!(key, moved_key);
+    for (at, (fill, ask)) in kinds.iter().enumerate() {
+        let with =
+            |rows: &[(u32, u8)]| with_facts(|f| rows.iter().for_each(|&(at, v)| fill(f, at, v)));
+        let base = with(&[(200, 1), (300, 2)]);
+        let facts = &base.program_facts.elision;
+        let reads = told_at(&then, || {
+            [200, 300, 400].iter().for_each(|&at| ask(facts, at))
+        });
+        assert_eq!(super::changed_read(&reads, &base, &then), None, "case {at}");
+        // The code moved and the facts with it.
+        let moved = with(&[(100, 1), (200, 2)]);
+        assert_eq!(super::changed_read(&reads, &moved, &now), None, "case {at}");
+        let facts = &moved.program_facts.elision;
+        let again = told_at(&now, || {
+            [100, 200, 300].iter().for_each(|&at| ask(facts, at))
+        });
+        assert_eq!(again, reads, "case {at}");
+        // The same nodes, with other answers for them.
+        assert!(
+            super::changed_read(&reads, &base, &now).is_some(),
+            "case {at}"
+        );
+    }
+}
+
+/// A position at which the module has no node has no place to follow: the
+/// question holds only while no node of the module moved.
+#[test]
+fn a_question_about_no_site_holds_while_no_code_moved() {
+    let base = with_facts(|f| drop(f.ta_elements.insert(700, 1)));
+    let facts = &base.program_facts.elision;
+    let reads = told_at(&reads_at(&[200]).1, || {
+        assert!(facts.ta_elements.get(&700).is_some());
+        note_position(700);
+    });
+    let changed = |at| super::changed_read(&reads, &base, &reads_at(&[at]).1);
+    assert_eq!(changed(200), None);
+    assert!(changed(300).is_some());
+    assert!(changed(700).is_some());
 }
