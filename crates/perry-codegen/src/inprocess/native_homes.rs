@@ -6,6 +6,7 @@
 //! publication must follow that optimization. Volatile accesses preserve
 //! collector writes and entry initialization in the intervening pipeline.
 use super::*;
+use inkwell::attributes::AttributeLoc;
 use llvm_sys::{core::*, prelude::*, LLVMOpcode, LLVMTypeKind};
 
 /// Client-owned statepoint ID: upper word identifies a native root range;
@@ -13,6 +14,9 @@ use llvm_sys::{core::*, prelude::*, LLVMOpcode, LLVMTypeKind};
 /// alloca's allocated type. The stack-map location remains the authority for
 /// its address. No runtime registration or side table is involved.
 use crate::gc_map::HOME_RANGE_ID;
+
+/// On a function whose homes were merged: `publish` has to find them again.
+const HAS_HOMES: &str = "perry-native-homes";
 
 // Short live ranges are cheaper as ordinary SSA statepoint roots. A native
 // home amortizes its volatile stores/reloads over a longer collecting span.
@@ -389,6 +393,8 @@ fn merge_before_optimization(
         if slots.is_empty() {
             return;
         }
+        let has_homes = module.get_context().create_string_attribute(HAS_HOMES, "");
+        function.add_attribute(AttributeLoc::Function, has_homes);
         let builder = LLVMCreateBuilderInContext(context);
         LLVMPositionBuilderBefore(
             builder,
@@ -610,6 +616,13 @@ unsafe fn publish_with_builder(
                         _ => {}
                     }
                 }
+            }
+            // An `available_externally` function keeps its attributes without its body.
+            let has_body = function.count_basic_blocks() > 0;
+            let had_homes = function.get_string_attribute(AttributeLoc::Function, HAS_HOMES);
+            if slots.is_empty() && has_body && had_homes.is_some() {
+                let name = function.get_name();
+                return Err(anyhow!("the GC roots of {name:?} lost their mark"));
             }
             if slots.is_empty() || points.is_empty() {
                 continue;
