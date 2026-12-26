@@ -1,0 +1,1 @@
+Joining two operands, such as `` `a${x}` ``, `x + "px"` or `String(a) + b`, is faster. A result of at most five ASCII characters is built without a call when the operands are small integers or short strings, and a longer one no longer makes a string of the number first.
