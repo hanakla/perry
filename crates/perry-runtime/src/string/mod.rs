@@ -119,6 +119,7 @@ pub(crate) mod concat;
 mod concat_boundary;
 pub(crate) mod concat_parts;
 pub(crate) mod concat_site;
+mod concat_window;
 mod format;
 mod html;
 pub(crate) mod intern;
@@ -229,6 +230,7 @@ pub use concat::{
 pub use concat_parts::{
     js_string_concat_lit_value_box, js_string_concat_parts, js_string_concat_parts_2,
     js_string_concat_parts_3, js_string_concat_parts_4, js_string_concat_parts_5,
+    js_string_concat_parts_short_2, js_string_concat_parts_short_3,
 };
 pub use concat_site::{js_string_concat_site_value, CONCAT_SITE_SLOTS};
 pub(crate) use format::ascii_char_string;
