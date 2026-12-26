@@ -4,11 +4,11 @@
 //! A string that does not fit is copied once into a cell of twice its length,
 //! so a loop that builds a string copies each byte a constant number of times.
 
-use super::concat::canonicalize_surrogate_pairs;
+use super::concat::{canonicalize_surrogate_pairs, copy_bytes_small};
 use super::concat_boundary::canonicalize_concat_boundary;
 use super::concat_parts::{
     checked_length, concat_operands, finish, lit_blen, root_texts, rooted_operand, word_text,
-    write_operands, ConcatPartSlot, FITS, MAX_PARTS,
+    write_operands, ConcatPartSlot, Written, FITS, MAX_PARTS,
 };
 use super::*;
 use crate::value::JSValue;
@@ -35,6 +35,21 @@ pub extern "C" fn js_string_append_known_heap(
         // through either would change the other.
         if (*dest).byte_len == 0 && (*src).refcount != 1 {
             return src as *mut StringHeader;
+        }
+        // Both kinds are known here, so the text is copied without asking.
+        let grown = grow_in_place(dest, true, |text, room| {
+            let len = (*src).byte_len as usize;
+            (len <= room).then(|| {
+                copy_bytes_small(string_data(src), text, len);
+                Written {
+                    len,
+                    units: (*src).utf16_len as usize,
+                    flags: (*src).flags,
+                }
+            })
+        });
+        if let Some(grown) = grown {
+            return grown;
         }
     }
     let strings = [dest, src.cast_mut()]
@@ -72,34 +87,50 @@ fn append_operands(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -
 #[inline(always)]
 fn append_in_place(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> Option<f64> {
     let dest = JSValue::from_bits(operand(0).word).as_string_ptr() as *mut StringHeader;
-    let rest = |i: usize| operand(i + 1);
-    // SAFETY: `dest` is a valid heap string, and the writer stops at its
-    // capacity. An operand can be `dest` itself: its text is in front of
-    // the bytes that are written, and its header does not change before.
-    unsafe {
-        if (*dest).refcount != 1 {
-            return None;
-        }
-        let len = (*dest).byte_len as usize;
-        let room = (*dest).capacity as usize - len;
-        let written = write_operands(n - 1, rest, string_data(dest).cast_mut().add(len), room)?;
-        let units = (*dest).utf16_len as usize + written.units;
-        // Throws while the header still describes the old text.
-        super::check_string_length(units);
-        (*dest).byte_len = (len + written.len) as u32;
-        (*dest).utf16_len = units as u32;
-        (*dest).flags = combine_string_flags((*dest).flags, written.flags);
-        // Only an operand with a lone surrogate can complete a pair. One
-        // operand can do so only where it meets the old text.
-        let joined = if written.flags & STRING_FLAG_HAS_LONE_SURROGATES == 0 {
-            dest
-        } else if n == 2 {
-            canonicalize_concat_boundary(dest, len as u32)
-        } else {
-            canonicalize_surrogate_pairs(dest)
-        };
-        Some(f64::from_bits(JSValue::string_ptr(joined).bits()))
+    // SAFETY: `dest` is a valid heap string.
+    let joined = unsafe {
+        grow_in_place(dest, n == 2, |text, room| {
+            write_operands(n - 1, |i| operand(i + 1), text, room)
+        })?
+    };
+    Some(f64::from_bits(JSValue::string_ptr(joined).bits()))
+}
+
+/// Let `write` put text behind the text of `dest`, and make it part of `dest`.
+/// `None`: `dest` has another owner, or `write` found no room.
+///
+/// `write` can read `dest` itself: its text is in front of the bytes that are
+/// written, and its header does not change before.
+///
+/// # Safety
+/// `dest` is a valid heap string, and `write` stays in the room it is given.
+#[inline(always)]
+unsafe fn grow_in_place(
+    dest: *mut StringHeader,
+    one_operand: bool,
+    write: impl FnOnce(*mut u8, usize) -> Option<Written>,
+) -> Option<*mut StringHeader> {
+    if (*dest).refcount != 1 {
+        return None;
     }
+    let len = (*dest).byte_len as usize;
+    let room = (*dest).capacity as usize - len;
+    let written = write(string_data(dest).cast_mut().add(len), room)?;
+    let units = (*dest).utf16_len as usize + written.units;
+    // Throws while the header still describes the old text.
+    super::check_string_length(units);
+    (*dest).byte_len = (len + written.len) as u32;
+    (*dest).utf16_len = units as u32;
+    (*dest).flags = combine_string_flags((*dest).flags, written.flags);
+    // Only an operand with a lone surrogate can complete a pair. One operand
+    // can do so only where it meets the old text.
+    Some(if written.flags & STRING_FLAG_HAS_LONE_SURROGATES == 0 {
+        dest
+    } else if one_operand {
+        canonicalize_concat_boundary(dest, len as u32)
+    } else {
+        canonicalize_surrogate_pairs(dest)
+    })
 }
 
 /// The room to give an operand's text: exact for a literal and a heap string,
