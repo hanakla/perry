@@ -1244,10 +1244,10 @@ pub(crate) unsafe fn iterator_next_property_owner(
         .or_else(|| super::global_this::sync_generator_next_owner(obj))
 }
 
-/// Does IteratorClose find no `return` on `iter`? True of a Map, Set or String
-/// iterator that has no own property and still inherits its family's intrinsic
-/// prototype: no prototype on that chain can gain a `return`
-/// (`LockHolder::close_locked`) or another parent.
+/// Does IteratorClose find no `return` on `iter`? True of an Array, typed
+/// array, Map, Set or String iterator that has no own property and still
+/// inherits its family's intrinsic prototype: no prototype on that chain can
+/// gain a `return` (`LockHolder::close_locked`) or another parent.
 pub(crate) unsafe fn collection_iterator_has_no_return(iter: f64) -> bool {
     if !crate::value::addr_class::pointer_value_header(iter.to_bits())
         .is_some_and(|h| crate::gc_type_is_object!(h.obj_type))
@@ -1257,7 +1257,9 @@ pub(crate) unsafe fn collection_iterator_has_no_return(iter: f64) -> bool {
     let obj = crate::value::js_nanbox_get_pointer(iter) as *const ObjectHeader;
     matches!(
         (*obj).class_id,
-        crate::collection_iter_object::MAP_ITERATOR_CLASS_ID
+        crate::array::ARRAY_ITERATOR_CLASS_ID
+            | crate::buffer::BUFFER_ITERATOR_CLASS_ID
+            | crate::collection_iter_object::MAP_ITERATOR_CLASS_ID
             | crate::collection_iter_object::SET_ITERATOR_CLASS_ID
             | crate::string::STRING_ITERATOR_CLASS_ID
     ) && iterator_family_owner(obj).is_some()
@@ -1835,6 +1837,8 @@ mod native_step_tests {
         unsafe {
             let _stable = crate::gc::GcSuppressScope::new();
             for kind in [
+                crate::array::ARRAY_ITERATOR_CLASS_ID,
+                crate::buffer::BUFFER_ITERATOR_CLASS_ID,
                 crate::collection_iter_object::MAP_ITERATOR_CLASS_ID,
                 crate::collection_iter_object::SET_ITERATOR_CLASS_ID,
                 crate::string::STRING_ITERATOR_CLASS_ID,
@@ -1855,6 +1859,15 @@ mod native_step_tests {
                     js_nanbox_pointer(js_object_alloc(0, 0) as i64),
                 );
                 assert!(!collection_iterator_has_no_return(moved));
+
+                // A native host links its realm's prototype this way
+                // (`attach_iterator_prototype`), and that one is not locked.
+                let hosted = fixture(kind);
+                crate::object::prototype_chain::object_set_static_prototype(
+                    crate::value::js_nanbox_get_pointer(hosted) as usize,
+                    js_nanbox_pointer(js_object_alloc(0, 0) as i64).to_bits(),
+                );
+                assert!(!collection_iterator_has_no_return(hosted));
             }
             build_iterator_prototypes();
         }
