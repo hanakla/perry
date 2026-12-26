@@ -418,7 +418,7 @@ pub(crate) use iterator_prototypes::{
     call_overridden_iterator_next, collection_iterator_has_no_return,
     ensure_url_search_params_iterator_prototype, iterator_next_property_owner,
     iterator_prototype_for_class_id, iterator_prototypes_materialized,
-    iterator_step_method_is_builtin,
+    iterator_step_method_is_builtin, new_builtin_iterator,
 };
 pub use namespace_create::*;
 pub use native_call_method::*;

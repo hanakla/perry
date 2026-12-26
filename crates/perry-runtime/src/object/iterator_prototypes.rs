@@ -662,28 +662,87 @@ pub(crate) fn attach_iterator_prototype(obj_ptr: *mut ObjectHeader, class_id: u3
             super::throw_object_type_error(b"Native IteratorHelper prototype is not installed");
         }
     }
-    ensure_iterator_prototypes();
-    let slot = match class_id {
-        crate::array::ARRAY_ITERATOR_CLASS_ID | crate::buffer::BUFFER_ITERATOR_CLASS_ID => {
-            ARRAY_ITERATOR_PROTOTYPE_PTR.erase()
-        }
-        crate::collection_iter_object::MAP_ITERATOR_CLASS_ID => MAP_ITERATOR_PROTOTYPE_PTR.erase(),
-        crate::collection_iter_object::SET_ITERATOR_CLASS_ID => SET_ITERATOR_PROTOTYPE_PTR.erase(),
-        crate::string::STRING_ITERATOR_CLASS_ID => STRING_ITERATOR_PROTOTYPE_PTR.erase(),
-        crate::regex::REGEXP_STRING_ITERATOR_CLASS_ID => {
-            REGEXP_STRING_ITERATOR_PROTOTYPE_PTR.erase()
-        }
-        crate::iterator_helpers::ITERATOR_HELPER_CLASS_ID => ITERATOR_HELPER_PROTOTYPE_PTR.erase(),
-        crate::url::search_params_iter::URL_SEARCH_PARAMS_ITERATOR_CLASS_ID => {
-            URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE_PTR.erase()
-        }
-        _ => return,
-    };
-    let proto_ptr = slot.load(Ordering::Acquire);
-    if proto_ptr == 0 {
-        return;
+    if let Some(proto) = iterator_prototype_for_class_id(class_id) {
+        super::prototype_chain::object_link_class_default_prototype(
+            obj_ptr as usize,
+            proto.to_bits(),
+        );
     }
-    chain_to(obj_ptr, proto_ptr as *mut ObjectHeader);
+}
+
+/// A new iterator object of the built-in family `class_id`: `source`, the value
+/// it reads, in field 0 and `state` in the fields after it. `state` holds no
+/// heap reference. The object is born on its family's one shape, which names
+/// the family prototype.
+pub(crate) fn new_builtin_iterator(class_id: u32, source: f64, state: &[f64]) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let source = scope.root_nanbox_f64(source);
+    #[cfg(feature = "native-host-objects")]
+    if crate::gc::host_active()
+        && super::global_this::host_collection_intrinsics::iterator_family(class_id).is_some()
+    {
+        return new_host_iterator(class_id, source.get_nanbox_f64(), state, None);
+    }
+    // The lazy setup can collect: it runs before the iterator exists.
+    ensure_iterator_prototypes();
+    let field_count = state.len() as u32 + 1;
+    let iter = scope.root_raw_mut_ptr(super::object_alloc_unpublished(class_id, field_count));
+    // Nothing collects between the birth and the last field.
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let proto = iterator_prototype_for_class_id(class_id)
+        .expect("a built-in iterator has a prototype")
+        .to_bits();
+    iter.with_mut_ptr::<ObjectHeader, _>(|obj| unsafe {
+        let id = super::shapes::object_proto_id_for(obj, proto);
+        super::shapes::write_identity_word(id, proto);
+        super::shapes::birth_publish_object_shape_as(obj, field_count, id);
+        crate::gc::runtime_shade_external_edge(proto);
+        let slots = crate::meta_slots_of!(crate::meta_obj_runtime_born!(obj));
+        crate::gc::runtime_store_object_jsvalue_slot(
+            obj as usize,
+            slots as usize,
+            0,
+            source.get_nanbox_u64(),
+        );
+        for (i, value) in state.iter().enumerate() {
+            // GC_STORE_AUDIT(POINTER_FREE): reserved REP_ANY slots hold numbers
+            // or `undefined`.
+            slots.add(i + 1).write(value.to_bits());
+        }
+        crate::value::js_nanbox_pointer(obj as i64)
+    })
+}
+
+/// [`new_builtin_iterator`] in a native host, which owns the prototypes:
+/// `prototype`, or the one of the iterator's creation realm.
+#[cfg(feature = "native-host-objects")]
+pub(crate) fn new_host_iterator(
+    class_id: u32,
+    source: f64,
+    state: &[f64],
+    prototype: Option<f64>,
+) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let source = scope.root_nanbox_f64(source);
+    let prototype = prototype.map(|value| scope.root_nanbox_f64(value));
+    let iter = scope.root_raw_mut_ptr(js_object_alloc(class_id, state.len() as u32 + 1));
+    let set = |field: usize, value: f64| {
+        iter.with_mut_ptr::<ObjectHeader, _>(|obj| {
+            super::js_object_set_field(obj, field as u32, JSValue::from_bits(value.to_bits()))
+        })
+    };
+    set(0, source.get_nanbox_f64());
+    for (i, value) in state.iter().enumerate() {
+        set(i + 1, *value);
+    }
+    iter.with_mut_ptr::<ObjectHeader, _>(|obj| match &prototype {
+        Some(prototype) => super::prototype_chain::object_set_static_prototype(
+            obj as usize,
+            prototype.get_nanbox_u64(),
+        ),
+        None => attach_iterator_prototype(obj, class_id),
+    });
+    iter.with_mut_ptr::<ObjectHeader, _>(|obj| crate::value::js_nanbox_pointer(obj as i64))
 }
 
 /// Link a new `Iterator.from` wrapper to `%WrapForValidIteratorPrototype%`.
@@ -1827,6 +1886,37 @@ mod native_step_tests {
                     17.0,
                     "own next must run its getter on every family"
                 );
+            }
+            build_iterator_prototypes();
+        }
+    }
+
+    #[test]
+    fn the_iterators_of_a_family_are_born_on_one_shape() {
+        unsafe {
+            let _stable = crate::gc::GcSuppressScope::new();
+            let cursor = 0.0f64.to_bits();
+            for kind in [
+                crate::array::ARRAY_ITERATOR_CLASS_ID,
+                crate::buffer::BUFFER_ITERATOR_CLASS_ID,
+                crate::collection_iter_object::MAP_ITERATOR_CLASS_ID,
+                crate::collection_iter_object::SET_ITERATOR_CLASS_ID,
+                crate::string::STRING_ITERATOR_CLASS_ID,
+            ] {
+                build_iterator_prototypes();
+                let source = js_nanbox_pointer(crate::array::js_array_alloc(0) as i64);
+                let born = || {
+                    let iter = new_builtin_iterator(kind, source, &[0.0]);
+                    crate::value::js_nanbox_get_pointer(iter) as *const ObjectHeader
+                };
+                let (first, second) = (born(), born());
+                assert_eq!(
+                    super::super::shapes::object_shape_stamp(first),
+                    super::super::shapes::object_shape_stamp(second)
+                );
+                assert!(iterator_family_owner(first).is_some());
+                let field = |i| super::super::js_object_get_field(first, i).bits();
+                assert_eq!((field(0), field(1)), (source.to_bits(), cursor));
             }
             build_iterator_prototypes();
         }

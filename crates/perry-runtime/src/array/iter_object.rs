@@ -25,7 +25,7 @@
 //! Buffer iterator one.
 
 use super::*;
-use crate::object::{js_object_alloc, js_object_get_field, js_object_set_field, ObjectHeader};
+use crate::object::{js_object_get_field, js_object_set_field, ObjectHeader};
 use crate::value::{js_nanbox_get_pointer, js_nanbox_pointer, JSValue, TAG_UNDEFINED};
 
 /// Class id reserved for array iterators. Sits adjacent to the Buffer
@@ -69,36 +69,19 @@ fn unbox_array_ptr(value: f64) -> *mut ArrayHeader {
     raw as *mut ArrayHeader
 }
 
-unsafe fn alloc_iterator_backing(backing: f64, kind: i32) -> f64 {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    // The iterator allocation and the lazy prototype bootstrap can both
-    // collect. Keep the incoming backing and the new iterator relocatable.
-    let backing_h = scope.root_nanbox_f64(backing);
-    // Fields 3/4 hold the sqlite statement epoch pair.
-    let obj_h = scope.root_raw_mut_ptr(js_object_alloc(ARRAY_ITERATOR_CLASS_ID, 5));
-    // Field 0: backing array (NaN-boxed pointer so the GC scanner keeps it).
-    obj_h.with_mut_ptr(|obj| {
-        js_object_set_field(
-            obj,
-            0,
-            JSValue::from_bits(backing_h.get_nanbox_f64().to_bits()),
-        )
-    });
-    // Field 1: cursor index, starts at 0.
-    obj_h.with_mut_ptr(|obj| js_object_set_field(obj, 1, JSValue::number(0.0)));
-    // Field 2: iterator kind.
-    obj_h.with_mut_ptr(|obj| js_object_set_field(obj, 2, JSValue::number(kind as f64)));
-    // Fields 3/4: the `node:sqlite` epoch pair, unused by every other kind.
-    obj_h.with_mut_ptr(|obj| js_object_set_field(obj, 3, JSValue::undefined()));
-    obj_h.with_mut_ptr(|obj| js_object_set_field(obj, 4, JSValue::undefined()));
-    // Link `[[Prototype]]` to the shared `%ArrayIteratorPrototype%` singleton so
-    // `Object.getPrototypeOf(it)` and the inherited `.next` read resolve.
-    obj_h
-        .with_mut_ptr(|obj| crate::object::attach_iterator_prototype(obj, ARRAY_ITERATOR_CLASS_ID));
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| js_nanbox_pointer(obj as i64))
+/// A new iterator of `kind`. Field 0 is the backing, field 1 the cursor, field
+/// 2 the kind; fields 3 and 4 are the `node:sqlite` epoch pair, unused by every
+/// other kind.
+fn alloc_iterator_backing(backing: f64, kind: i32) -> f64 {
+    let unused = f64::from_bits(crate::value::TAG_UNDEFINED);
+    crate::object::new_builtin_iterator(
+        ARRAY_ITERATOR_CLASS_ID,
+        backing,
+        &[0.0, kind as f64, unused, unused],
+    )
 }
 
-unsafe fn alloc_iterator(arr_ptr: *mut ArrayHeader, kind: i32) -> f64 {
+fn alloc_iterator(arr_ptr: *mut ArrayHeader, kind: i32) -> f64 {
     alloc_iterator_backing(js_nanbox_pointer(arr_ptr as i64), kind)
 }
 
@@ -150,43 +133,43 @@ pub(crate) fn typed_view_iter(view: f64, which: u8) -> f64 {
         2 => KIND_PROXY_ENTRIES,
         _ => KIND_PROXY_VALUES,
     };
-    unsafe { alloc_iterator_backing(view, kind) }
+    alloc_iterator_backing(view, kind)
 }
 
 /// `arr.values()` iterator — yields each element value.
 pub fn array_values_iter(arr_f64: f64) -> f64 {
     if let Some(receiver) = super::generic::generic_arraylike_receiver(arr_f64) {
-        return unsafe { alloc_iterator_backing(receiver, KIND_PROXY_VALUES) };
+        return alloc_iterator_backing(receiver, KIND_PROXY_VALUES);
     }
     let arr_ptr = unbox_array_ptr(arr_f64);
     if arr_ptr.is_null() {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    unsafe { alloc_iterator(arr_ptr, KIND_VALUES) }
+    alloc_iterator(arr_ptr, KIND_VALUES)
 }
 
 /// `arr.keys()` iterator — yields each index `0..length`.
 pub fn array_keys_iter(arr_f64: f64) -> f64 {
     if let Some(receiver) = super::generic::generic_arraylike_receiver(arr_f64) {
-        return unsafe { alloc_iterator_backing(receiver, KIND_PROXY_KEYS) };
+        return alloc_iterator_backing(receiver, KIND_PROXY_KEYS);
     }
     let arr_ptr = unbox_array_ptr(arr_f64);
     if arr_ptr.is_null() {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    unsafe { alloc_iterator(arr_ptr, KIND_KEYS) }
+    alloc_iterator(arr_ptr, KIND_KEYS)
 }
 
 /// `arr.entries()` iterator — yields `[index, value]` pairs.
 pub fn array_entries_iter(arr_f64: f64) -> f64 {
     if let Some(receiver) = super::generic::generic_arraylike_receiver(arr_f64) {
-        return unsafe { alloc_iterator_backing(receiver, KIND_PROXY_ENTRIES) };
+        return alloc_iterator_backing(receiver, KIND_PROXY_ENTRIES);
     }
     let arr_ptr = unbox_array_ptr(arr_f64);
     if arr_ptr.is_null() {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    unsafe { alloc_iterator(arr_ptr, KIND_ENTRIES) }
+    alloc_iterator(arr_ptr, KIND_ENTRIES)
 }
 
 /// `arguments[Symbol.iterator]()` — a live Array-style values iterator over an
@@ -196,7 +179,7 @@ pub fn arguments_values_iter(obj: *const ObjectHeader) -> f64 {
     if obj.is_null() || !crate::object::is_arguments_object(obj) {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    unsafe { alloc_iterator_backing(js_nanbox_pointer(obj as i64), KIND_ARGUMENTS_VALUES) }
+    alloc_iterator_backing(js_nanbox_pointer(obj as i64), KIND_ARGUMENTS_VALUES)
 }
 
 // ---------------------------------------------------------------------------
