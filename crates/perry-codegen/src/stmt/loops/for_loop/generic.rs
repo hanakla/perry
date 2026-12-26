@@ -586,7 +586,11 @@ pub(in crate::stmt::loops) fn lower_for_after_init_impl(
     };
     if !used_i32_cond {
         if let Some(cond_expr) = condition {
-            let i1 = lower_test(ctx, cond_expr)?;
+            let step = crate::expr::collection_walk::try_lower_step_test(ctx, cond_expr, body)?;
+            let i1 = match step {
+                Some(found) => found,
+                None => lower_test(ctx, cond_expr)?,
+            };
             ctx.block().cond_br(&i1, &body_label, &exit_label);
         } else {
             // `for (;;)` — unconditional jump into the body. May be an
@@ -635,6 +639,7 @@ pub(in crate::stmt::loops) fn lower_for_after_init_impl(
         ctx.guarded_buffer_index_pairs.extend(guarded);
     }
     lower_stmts(ctx, body)?;
+    ctx.walk_entry = None;
     clear_loop_body_shadow_slots(ctx, body);
     // Issue #74: insert an empty `asm sideeffect` in bodies whose
     // statements are all LLVM-pure (local-only arithmetic, no calls,
