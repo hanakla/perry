@@ -881,15 +881,18 @@ pub(crate) fn intrinsic_array_like_iteration() -> bool {
 }
 
 /// May the elements of the typed array or Buffer at `addr` be copied in place
-/// of its iteration? The program's facts cover the shared prototypes and the
-/// classes, but not a write to the cell itself: its own `@@iterator` and its
-/// own `[[Prototype]]` are in its property bag. Reading `.buffer` makes a bag
-/// too, so a bag alone says nothing.
+/// of its iteration? The program's facts cover the shared prototypes, but not
+/// a write to the cell itself: its own `@@iterator` and its own
+/// `[[Prototype]]` are in its property bag. Reading `.buffer` makes a bag too,
+/// and an instance of a subclass has a prototype there, so the keys on the way
+/// to a builtin prototype decide. Runs no program code: a link that is no
+/// ordinary object ends the walk.
 ///
 /// # Safety
 /// `addr` is a live typed array or byte cell.
 pub(super) unsafe fn typed_array_iterates_as_born(addr: usize) -> bool {
-    use crate::buffer::store::{bag, bag_holds, PROTOTYPE_KEY};
+    use crate::buffer::store::{bag, bag_get, PROTOTYPE_KEY};
+    use crate::object::shaped_symbols::position;
     if super::array_iteration_facts() & super::ITERATION_MEMBER_WRITABLE != 0
         || !intrinsic_array_like_iteration()
     {
@@ -899,9 +902,32 @@ pub(super) unsafe fn typed_array_iterates_as_born(addr: usize) -> bool {
     if bag.is_null() {
         return true;
     }
-    let symbol = crate::symbol::well_known_symbol_if_cached("iterator") as usize;
-    !bag_holds(bag, PROTOTYPE_KEY.as_bytes())
-        && crate::object::shaped_symbols::position(bag, symbol).is_none()
+    let iterator = crate::symbol::well_known_symbol_if_cached("iterator") as usize;
+    if position(bag, iterator).is_some() {
+        return false;
+    }
+    let mut link = bag_get(addr, PROTOTYPE_KEY).map(f64::to_bits);
+    if link.is_none() {
+        return true;
+    }
+    for _ in 0..32 {
+        let object = link.filter(|&bits| {
+            crate::value::addr_class::pointer_value_header(bits)
+                .is_some_and(|header| crate::gc_type_is_object!(header.obj_type))
+        });
+        let Some(bits) = object else {
+            return false;
+        };
+        let proto = (bits & crate::value::POINTER_MASK) as usize;
+        if crate::object::is_typed_array_prototype(proto) {
+            return true;
+        }
+        if position(proto as *const crate::object::ObjectHeader, iterator).is_some() {
+            return false;
+        }
+        link = crate::object::prototype_chain::object_static_prototype(proto);
+    }
+    false
 }
 
 /// May the elements of arguments object `obj` be copied in place of its
