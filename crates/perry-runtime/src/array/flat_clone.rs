@@ -556,7 +556,7 @@ pub extern "C" fn js_array_clone(src: *const ArrayHeader) -> *mut ArrayHeader {
                         );
                         let iter_fn =
                             crate::symbol::js_object_get_symbol_property(iter_f64, sym_f64);
-                        iter_fn.to_bits() != crate::value::TAG_UNDEFINED
+                        !crate::collection_iter::is_null_or_undefined(iter_fn)
                     }
                 };
                 // Also catch a bare iterator object that exposes `.next()` as a

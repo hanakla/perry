@@ -131,11 +131,15 @@ pub(crate) fn is_iterable(value: f64) -> bool {
     }
     let sym_f64 = f64::from_bits(JSValue::pointer(iter_wk as *const u8).bits());
     let iter_fn = unsafe { crate::symbol::js_object_get_symbol_property(value, sym_f64) };
-    if iter_fn.to_bits() == TAG_UNDEFINED {
+    // GetMethod (ECMA-262 7.3.10): a nullish member is no method, and any other
+    // value that cannot be called is an error.
+    if is_null_or_undefined(iter_fn) {
         return false;
     }
-    let fn_raw = js_nanbox_get_pointer(iter_fn);
-    fn_raw != 0 && crate::closure::is_closure_ptr(fn_raw as usize)
+    if !crate::proxy::is_callable_function(iter_fn) {
+        throw_type_error("Symbol.iterator is not a function");
+    }
+    true
 }
 
 pub(crate) fn is_null_or_undefined(value: f64) -> bool {
