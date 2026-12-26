@@ -1,1 +1,1 @@
-fix(codegen): a GC root in the stack frame that the optimizer dropped from the stack maps ends the compilation with an error that names the function, instead of leaving a program that reads a stale pointer after a moving collection.
+The compiler stops with an error that names the function when the optimizer drops the mark of its GC roots on the stack. Without the mark the program would read a stale pointer after a moving collection.
