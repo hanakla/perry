@@ -845,8 +845,11 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                 "js_string_coerce_box",
             ))
         }
+        // A declared string is almost never a number, so it takes the shorter
+        // test of the general arm below.
         Expr::TemplateStringCoerce(operand)
-            if crate::lower_string_concat::concat_operand::is_chain_operand(expr) =>
+            if crate::lower_string_concat::concat_operand::is_chain_operand(expr)
+                && !crate::type_analysis::is_declared_string_expr(ctx, operand) =>
         {
             let v = lower_expr(ctx, operand)?;
             Ok(crate::lower_string_concat::emit_convert_tested(
