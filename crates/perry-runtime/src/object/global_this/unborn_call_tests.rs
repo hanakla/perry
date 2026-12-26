@@ -442,7 +442,7 @@ fn calls_through_unborn_declared_prototypes_birth_nothing() {
             ] {
                 // SAFETY: as above.
                 let answered = unsafe {
-                    crate::object::typed_array_chain::unborn_chain_builtin_method(
+                    crate::object::typed_array_chain::inherits_builtin_method(
                         ta.get_nanbox_f64(),
                         name,
                     )
@@ -495,12 +495,12 @@ fn calls_through_unborn_declared_prototypes_birth_nothing() {
                 0,
                 "Set unborn"
             );
-            // Born: the structural path.
+            // Born on its declared layout, the chain answers as before.
             builtin_prototype_value("Uint32Array");
             builtin_prototype_value("Map");
             // SAFETY: as above.
-            assert!(!unsafe {
-                crate::object::typed_array_chain::unborn_chain_builtin_method(
+            assert!(unsafe {
+                crate::object::typed_array_chain::inherits_builtin_method(
                     ta.get_nanbox_f64(),
                     b"fill",
                 )

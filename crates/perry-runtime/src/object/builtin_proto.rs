@@ -1948,12 +1948,12 @@ unsafe fn select_and_call(
     refresh: Option<(&mut f64, &mut [f64])>,
     callee_text: *const std::ffi::c_char,
 ) -> Option<f64> {
-    // R-UNBORN-CALL: a receiver whose `Get` would birth an unborn declared
-    // prototype only to select its builtin method runs that builtin natively
-    // (no `Get`, no birth, no code run: `recv` and `args` are unchanged).
+    // R-DECL-CALL: a typed array whose structure selects the builtin method
+    // runs it natively (no `Get`, no birth, no code run: `recv` and `args` are
+    // unchanged).
     if !call_builtin
         && holder.to_bits() == this.to_bits()
-        && super::typed_array_chain::unborn_chain_builtin_method(this, name)
+        && super::typed_array_chain::inherits_builtin_method(this, name)
     {
         return None;
     }

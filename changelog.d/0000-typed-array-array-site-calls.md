@@ -1,0 +1,1 @@
+`at`, `slice`, `indexOf` and the other array methods of a typed array stay on their short path after the program reads `.buffer` or a typed-array prototype, or adds a member to `%TypedArray%.prototype`.

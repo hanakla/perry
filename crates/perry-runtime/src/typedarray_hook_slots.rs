@@ -670,6 +670,7 @@ pub(crate) fn install_byte_dispatch() {
             .set(crate::object::typed_array_proto_thunks::install_typed_array_proto_methods);
         TYPED_ARRAY_PROTO_FILL
             .set(crate::object::typed_array_proto_thunks::fill_typed_array_proto_methods);
+        TYPED_ARRAY_PROTO_THUNK.set(crate::object::typed_array_proto_thunks::thunk_for);
     });
 }
 pub(crate) fn install() {
@@ -772,4 +773,14 @@ pub(crate) unsafe fn dispatch_typed_array_method(
         Some(tower) => tower(ta, method_name, args),
         None => crate::family_never::byte_cells_not_installed(),
     }
+}
+static TYPED_ARRAY_PROTO_THUNK: Hook<fn(&str) -> *const crate::closure::JsFunctionInfo> =
+    Hook::empty();
+/// Whether `info` is that of the function the realm puts at
+/// `%TypedArray%.prototype[name]`.
+pub(crate) fn is_typed_array_method(info: &crate::closure::JsFunctionInfo, name: &str) -> bool {
+    // SAFETY: the table answers a static info for every name.
+    TYPED_ARRAY_PROTO_THUNK
+        .get()
+        .is_some_and(|thunk| unsafe { (*thunk(name)).code } == info.code)
 }

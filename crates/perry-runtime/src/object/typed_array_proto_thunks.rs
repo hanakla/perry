@@ -121,7 +121,7 @@ pub(crate) fn install_typed_array_proto_methods(proto_obj: *mut ObjectHeader) {
 /// back to a generic dispatcher keyed off the closure's recorded `.name` — but
 /// every entry in `TYPED_ARRAY_PROTO_METHODS` has a concrete thunk so the lookup
 /// is exhaustive in practice.
-fn thunk_for(name: &str) -> *const crate::closure::JsFunctionInfo {
+pub(crate) fn thunk_for(name: &str) -> *const crate::closure::JsFunctionInfo {
     match name {
         "at" => {
             crate::fn_info!(#[realm("%TypedArray%.prototype.at", spec = {length = 1}, emit = metadata(realm_typedarray_prototype_at_metadata))] export crate::object::typed_array_proto_thunks::ta_at_thunk, 3; with_declared(3), with_flags(crate::closure::FN_BUILTIN))

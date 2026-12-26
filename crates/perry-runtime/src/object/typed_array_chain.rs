@@ -113,54 +113,6 @@ fn typed_array_prototype() -> Option<usize> {
     (addr != 0).then_some(addr)
 }
 
-/// R-UNBORN-CALL: whether `Get(recv, name)` is a builtin METHOD of the
-/// typed array `recv`'s chain while its kind prototype is unborn, so the
-/// caller runs its native body without the `Get` (which would birth the
-/// family). Link by link, in the realm the `Get` reads (this realm's
-/// intrinsic slots, as `typed_array_instance_prototype`):
-///
-/// * `recv` is on its default chain ([`bagless_typed_array`]);
-/// * its kind prototype is UNBORN, so it holds exactly its declared keys
-///   (`runtime_layouts::<KIND>_ARRAY_PROTOTYPE`) and links to
-///   `%TypedArray%.prototype` as declared; a born kind prototype answers
-///   `false`: its `Get` reads structure and births nothing;
-/// * `%TypedArray%.prototype` when born is read from structure (a program
-///   write to `%TypedArray%.prototype.fill` is seen), when unborn from its
-///   declaration (`runtime_layouts::TYPED_ARRAY_PROTOTYPE`).
-///
-/// The first holder must be a declared data METHOD (born: an own data value
-/// that is a runtime builtin method closure); anything else, or a name the
-/// chain reaches past `%TypedArray%.prototype`, answers `false` (today's
-/// complete path). GC leaf: allocates nothing and runs no code.
-///
-/// # Safety
-/// `recv` is any NaN-boxed value.
-pub(crate) unsafe fn unborn_chain_builtin_method(recv: f64, name: &[u8]) -> bool {
-    let Some(kind) = bagless_typed_array(recv).map(|cell| cell.kind()) else {
-        return false;
-    };
-    kind_prototype(kind).is_none()
-        && chain_declares_method(kind, name)
-        && typed_array_prototype().is_none_or(|ta_proto| {
-            on_declared_layout(ta_proto, TYPED_ARRAY_PROTOTYPE::WORD)
-                || own_data(ta_proto, name).flatten().is_some_and(|value| {
-                    super::builtin_proto::is_builtin_method(f64::from_bits(value))
-                })
-        })
-}
-
-/// Whether the first declaration that names `name` on the prototype chain of
-/// typed-array kind `kind` (its prototype, then `%TypedArray%.prototype`)
-/// declares a builtin method.
-fn chain_declares_method(kind: u8, name: &[u8]) -> bool {
-    use crate::object::runtime_layouts::{
-        declared_key, typed_array_kind_prototype_atoms, DeclaredKey,
-    };
-    typed_array_kind_prototype_atoms(kind).is_some_and(|atoms| {
-        declared_key(atoms.iter().chain(TYPED_ARRAY_PROTOTYPE::ATOMS), name) == DeclaredKey::Method
-    })
-}
-
 /// The typed array `value` when it has neither an own `key` nor a
 /// `[[Prototype]]` of its own (a subclass instance, a relinked view), so
 /// `Get(value, key)` starts at its kind's intrinsic prototype. Both live only
@@ -178,36 +130,54 @@ unsafe fn typed_array_inheriting(value: f64, key: &[u8]) -> Option<TypedArrayCel
         .then_some(cell)
 }
 
-/// R-DECL-CALL: whether the prototype chain of typed-array kind `kind` holds a
-/// builtin METHOD under `name`, read from the declared layouts. It is the
-/// chain half of [`unborn_chain_builtin_method`] with a BORN kind prototype
-/// admitted while it is on its declared layout: one compare of its layout word
-/// ([`on_declared_layout`]) proves it holds exactly its declared keys with
-/// their birth fills and links to `%TypedArray%.prototype`. Link by link:
+/// R-DECL-CALL: whether `Get(recv, name)` is a builtin method of the typed
+/// array `recv`, read from structure: the caller runs its native body without
+/// the `Get`, which would birth an unborn prototype.
 ///
-/// * the kind prototype is unborn or on its declared layout
-///   (`runtime_layouts::<KIND>_ARRAY_PROTOTYPE`);
-/// * `%TypedArray%.prototype` is unborn or on its declared layout
-///   (`runtime_layouts::TYPED_ARRAY_PROTOTYPE`).
-///
-/// The first declaration naming `name` must declare a data method. Every other
-/// chain or name answers `false`. GC leaf: allocates nothing, runs no code.
+/// # Safety
+/// `recv` is any NaN-boxed value.
+pub(crate) unsafe fn inherits_builtin_method(recv: f64, name: &[u8]) -> bool {
+    typed_array_inheriting(recv, name).is_some_and(|cell| declared_chain_method(cell.kind(), name))
+}
+
+/// Whether the first declaration that names `name` on the prototype chain of
+/// typed-array kind `kind` is a builtin METHOD the chain still holds. Unborn,
+/// a prototype would be born holding its declaration; on its declared layout
+/// ([`on_declared_layout`]), it holds its birth fills and links to the next.
+/// A written `%TypedArray%.prototype` answers by the member itself, so one the
+/// program adds there costs the others nothing. GC leaf: allocates nothing,
+/// runs no code.
 ///
 /// # Safety
 /// The realm's intrinsic prototypes, when bound, are live.
 unsafe fn declared_chain_method(kind: u8, name: &[u8]) -> bool {
+    use crate::object::runtime_layouts as rl;
     #[cfg(test)]
     if decl_call_sabotaged("chain") {
         return true;
     }
-    // Unborn, a prototype would be born holding the declared builtin; born on
-    // its declared layout, the slot still holds its birth fill.
-    kind_prototype(kind).is_none_or(|kind_proto| {
-        crate::object::runtime_layouts::typed_array_kind_prototype_word(kind)
+    rl::typed_array_kind_prototype_atoms(kind).is_some_and(|atoms| {
+        rl::declared_key(atoms.iter().chain(TYPED_ARRAY_PROTOTYPE::ATOMS), name)
+            == rl::DeclaredKey::Method
+    }) && kind_prototype(kind).is_none_or(|kind_proto| {
+        rl::typed_array_kind_prototype_word(kind)
             .is_some_and(|word| on_declared_layout(kind_proto, word))
-    }) && typed_array_prototype()
-        .is_none_or(|ta_proto| on_declared_layout(ta_proto, TYPED_ARRAY_PROTOTYPE::WORD))
-        && chain_declares_method(kind, name)
+    }) && typed_array_prototype().is_none_or(|ta_proto| {
+        on_declared_layout(ta_proto, TYPED_ARRAY_PROTOTYPE::WORD)
+            || holds_typed_array_builtin(ta_proto, name)
+    })
+}
+
+/// Whether the written `%TypedArray%.prototype` `ta_proto` holds the realm's
+/// own method under `name`. Another builtin (`p.fill = p.slice`) is not it.
+#[cold]
+unsafe fn holds_typed_array_builtin(ta_proto: usize, name: &[u8]) -> bool {
+    let (Some(Some(bits)), Ok(name)) = (own_data(ta_proto, name), std::str::from_utf8(name)) else {
+        return false;
+    };
+    bits & !POINTER_MASK == POINTER_TAG
+        && crate::closure::closure_info((bits & POINTER_MASK) as *const _)
+            .is_some_and(|info| crate::typedarray_hook_slots::is_typed_array_method(info, name))
 }
 
 /// R-DECL-CALL at the by-name method call: `recv.name(args)` for a typed array
