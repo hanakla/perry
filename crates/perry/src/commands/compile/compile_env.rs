@@ -47,6 +47,7 @@ pub(super) const COMPILE_ENV_VARS: &[&str] = &[
     "PERRY_CANONICAL_STR_LOCALS",
     "PERRY_CHECK_CONTRACTS",
     "PERRY_CLASS_FIELD_UPDATE",
+    "PERRY_CLASS_ID_BAND",
     "PERRY_CODEGEN_UNITS",
     "PERRY_CODEGEN_UNIT_BYTES",
     "PERRY_CODEGEN_UNIT_LOCALITY",
@@ -159,6 +160,7 @@ pub(super) const COMPILE_ENV_VARS: &[&str] = &[
     "PERRY_FACTS_FORIN_SAMEKEY_ENUM",
     "PERRY_FACTS_FOR_ASSIGN",
     "PERRY_FACTS_FROMARGS",
+    "PERRY_FACTS_GATE_CALLEE",
     "PERRY_FACTS_GENERATOR_SOURCES",
     "PERRY_FACTS_GIVENOP",
     "PERRY_FACTS_GUARD_BACKEDGE",
@@ -697,6 +699,10 @@ const COMPILE_ENV_EXCLUSIONS: &[(&str, &str)] = &[
         "Controls cache storage or reuse policy; identical compile inputs emit identical bytes.",
     ),
     (
+        "PERRY_CHECK_KEY_SLICE",
+        "Lowers every module whose cached object is reusable and compares its units with the entry's; the emitted bytes are the same.",
+    ),
+    (
         "PERRY_CHECK_UNIT_CACHE",
         "Compiles every LLVM unit and compares it with the unit store; the emitted bytes are the same.",
     ),
@@ -757,8 +763,24 @@ const COMPILE_ENV_EXCLUSIONS: &[(&str, &str)] = &[
         "Prints lowering diagnostics; no emitted instructions depend on the report.",
     ),
     (
+        "PERRY_DEV_RECORD_CHECK",
+        "Records what each module read and reports on the records; the output stays the same.",
+    ),
+    (
+        "PERRY_DEV_SESSION",
+        "Turns the module records of a dev session off; the output stays the same.",
+    ),
+    (
+        "PERRY_DEV_SESSION_MB",
+        "The memory the compiler may hold before a dev session is dropped; the output stays the same.",
+    ),
+    (
         "PERRY_DEV_STATE",
         "Read by the compiled program at run time to restore State values; the compiler never reads it.",
+    ),
+    (
+        "PERRY_DEV_VERIFY",
+        "Compares a rebuild of a dev session with a full build and fails on a difference; the output stays the same.",
     ),
     (
         "PERRY_DEV_VERBOSE",
@@ -1003,6 +1025,10 @@ const COMPILE_ENV_EXCLUSIONS: &[(&str, &str)] = &[
     (
         "PERRY_HOST_TRIPLE",
         "Set by build.rs to the triple perry itself was built for; it selects package roots, never emitted code.",
+    ),
+    (
+        "PERRY_HUGE_PAGES",
+        "Selects the page size of the compiler process's own memory (Linux); no lowering decision or emitted byte depends on it.",
     ),
     (
         "PERRY_NO_AUTO_FETCH",

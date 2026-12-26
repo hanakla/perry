@@ -41,6 +41,7 @@ impl Model {
                 format!("Load key={:?} dst={:?}", self.packet_key(key), dst)
             }
             Cons::OwnValues { dst, .. } => format!("OwnValues dst={:?}", dst),
+            Cons::JsonOwn { t, .. } => format!("JsonOwn target={:?}", self.packet_token(t, packet)),
             Cons::MapEntryAt { value, dst } => format!("MapEntryAt value={value} dst={dst:?}"),
             Cons::MapKeyed { t, node, get } => format!("MapKeyed t={t} node={node:?} get={get}"),
             Cons::OwnKeys { dst } => format!("OwnKeys dst={:?}", dst),
@@ -197,7 +198,7 @@ impl Model {
             Cons::Falsy { dst } => format!("Falsy dst={:?}", dst),
             Cons::NotUndefined { dst } => format!("NotUndefined dst={:?}", dst),
             Cons::NotNull { dst } => format!("NotNull dst={:?}", dst),
-            Cons::RecordEntry { dst } => format!("RecordEntry dst={:?}", dst),
+            Cons::RecordEntry { dst, of } => format!("RecordEntry of={:?} dst={:?}", of, dst),
             Cons::ArrayRecordEntry { dst } => format!("ArrayRecordEntry dst={:?}", dst),
             Cons::SpreadOther { dst } => format!("SpreadOther dst={:?}", dst),
             Cons::SpreadPosSrc { dst } => format!("SpreadPosSrc dst={:?}", dst),

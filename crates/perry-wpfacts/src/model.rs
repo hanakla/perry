@@ -1346,9 +1346,15 @@ pub enum Protocol {
     /// `buffer`, `type`, `data` and the elements are read, each element
     /// ToNumber'd (here: every own value ToPrimitive'd, a superset).
     BufferFrom,
-    /// SerializeJSONProperty (25.5.2.2): `toJSON`; what it returns and every
-    /// value read off the object are serialized in turn.
+    /// SerializeJSONProperty (25.5.2.2): step 2 looks up `toJSON` and calls
+    /// it; what it returns replaces the value and is serialized by the steps
+    /// after it (`JsonValue`). The value itself is, once the lookup may give
+    /// a value that is not callable (rule JSON-TOJSON, `Cons::JsonOwn`).
     Json,
+    /// SerializeJSONProperty from step 3 on, of a value that is not asked for
+    /// `toJSON` (again): its own values are read, each serialized in turn as
+    /// a property of its own (`Json`).
+    JsonValue,
     /// InstanceofOperator (13.10.2): `@@hasInstance`. OrdinaryHasInstance
     /// reads `prototype`, which no program can make an accessor of a
     /// function (it is non-configurable).
@@ -1465,7 +1471,7 @@ impl Model {
 }
 
 impl Protocol {
-    pub const ALL: [Protocol; 19] = [
+    pub const ALL: [Protocol; 20] = [
         Protocol::ToPrimitive,
         Protocol::Iterate,
         Protocol::IterNext,
@@ -1475,6 +1481,7 @@ impl Protocol {
         Protocol::AsyncIterResult,
         Protocol::BufferFrom,
         Protocol::Json,
+        Protocol::JsonValue,
         Protocol::HasInstance,
         Protocol::OwnKeys,
         Protocol::Inspect(InspectAt::DEFAULT_ARG),
@@ -1529,6 +1536,7 @@ impl Protocol {
             | Protocol::OwnKeys
             | Protocol::InspectTarget(_)
             | Protocol::Clone
+            | Protocol::JsonValue
             | Protocol::BytesOperand => &[],
             Protocol::Any | Protocol::Callback => return None,
         })
@@ -1570,7 +1578,7 @@ impl Protocol {
     /// own value under `reads_all`).
     pub fn read_touches(self) -> &'static [Protocol] {
         match self {
-            Protocol::Json => &[Protocol::Json],
+            Protocol::Json | Protocol::JsonValue => &[Protocol::Json],
             Protocol::Inspect(_) => &[Protocol::InspectShown(InspectAt::DEFAULT_ARG)],
             Protocol::InspectShown(_) | Protocol::InspectTarget(_) => {
                 &[Protocol::InspectShown(InspectAt::DEFAULT_ARG)]
@@ -1589,6 +1597,7 @@ impl Protocol {
         matches!(
             self,
             Protocol::Json
+                | Protocol::JsonValue
                 | Protocol::Inspect(_)
                 | Protocol::InspectShown(_)
                 | Protocol::InspectTarget(_)
@@ -1606,6 +1615,7 @@ impl Protocol {
             Protocol::IterResult => MARK_TOUCH_ITER_RESULT,
             Protocol::HasInstance => MARK_TOUCH_HAS_INSTANCE,
             Protocol::Json
+            | Protocol::JsonValue
             | Protocol::Inspect(_)
             | Protocol::InspectShown(_)
             | Protocol::InspectTarget(_)
@@ -1644,7 +1654,9 @@ impl Protocol {
             Protocol::AsyncIterate => Some(Protocol::AsyncIterNext),
             Protocol::AsyncIterNext => Some(Protocol::AsyncIterResult),
             Protocol::BufferFrom => Some(Protocol::BufferFrom),
-            Protocol::Json => Some(Protocol::Json),
+            // What `toJSON` returns replaces the value (step 2.b): it is not
+            // asked for `toJSON` again.
+            Protocol::Json => Some(Protocol::JsonValue),
             Protocol::Inspect(at) => Some(Protocol::Inspect(at)),
             Protocol::InspectShown(at) => Some(Protocol::InspectShown(at)),
             Protocol::ShallowInspect => Some(Protocol::ShallowInspect),
@@ -1657,6 +1669,7 @@ impl Protocol {
             | Protocol::OwnKeys
             | Protocol::InspectTarget(_)
             | Protocol::Clone
+            | Protocol::JsonValue
             | Protocol::BytesOperand => None,
         }
     }
@@ -1688,6 +1701,7 @@ impl Protocol {
             Protocol::AsyncIterResult => "asynciterresult",
             Protocol::BufferFrom => "bufferfrom",
             Protocol::Json => "json",
+            Protocol::JsonValue => "jsonvalue",
             Protocol::HasInstance => "hasinstance",
             Protocol::OwnKeys => "ownkeys",
             Protocol::Inspect(_) => "inspect",
@@ -2112,6 +2126,21 @@ pub struct FnJoined {
 /// values. Runtime objects are finitely many, so the nodes stay finite.
 pub type NativeRun = (Tok, Tok);
 pub const NO_RUN: Tok = u32::MAX;
+
+/// Rule R-SHARED-RELAY: what a store name has (`Model::store_relays`).
+pub enum StoreRelay {
+    /// Applied once, directly.
+    First,
+    /// Its set holds the unknown value: always direct.
+    Never,
+    /// Node `x` is stored into each object of `covered` (sorted); `counts`
+    /// (sorted) are the store applications that run counted, by object.
+    Made {
+        x: NodeId,
+        covered: Box<[Tok]>,
+        counts: Box<[(Tok, u8, TmplId, Atom)]>,
+    },
+}
 
 #[derive(Default)]
 pub struct Model {
@@ -2807,6 +2836,14 @@ pub struct Model {
     /// (`Model::this_acts_on`) and the method node lists none
     /// (`Model::this_callable`): a method's `this` holds no receiver.
     pub thiscallable_sabotage: bool,
+    /// Negative control `PERRY_FACTS_SABOTAGE=gencallee`: a call site's
+    /// callee set takes a generator object for the body of its step
+    /// closure (`derive::callee::callee_set`).
+    pub gencallee_sabotage: bool,
+    /// Negative control `PERRY_FACTS_SABOTAGE=gencall`: a generator object
+    /// is called as the function its step closure is
+    /// (`Model::generator_object`).
+    pub gencall_sabotage: bool,
     /// Negative control `PERRY_FACTS_SABOTAGE=effectread`: a declared
     /// effect's read of one key on a node gets the read node of another.
     pub effectread_sabotage: bool,
@@ -3091,6 +3128,9 @@ pub struct Model {
     pub json_name_text_sabotage: bool,
     /// Negative control: skip the iterator protocol call.
     pub iter_record_sabotage: bool,
+    /// Negative control (`PERRY_FACTS_SABOTAGE=jsonown`): an object whose
+    /// `toJSON` may be not callable has no value read by JSON.
+    pub json_own_sabotage: bool,
     /// Negative control (`PERRY_FACTS_SABOTAGE=usingdispose`): a `using`
     /// disposal calls only the method HIR names, not the symbol-keyed one.
     pub using_dispose_sabotage: bool,
@@ -3198,6 +3238,22 @@ pub struct Model {
     /// NUMAPP: a numeric name). Rule R-MAP-KEYS: a descriptor map whose
     /// every add is one of these holds the keys those stores name.
     pub adds_by_key: FxHashMap<TmplId, u32>,
+    /// Rule R-SHARED-RELAY (`solve/store_relay.rs`): the relay of each store
+    /// name (interned set of the receiver, key, site, throw region).
+    pub store_relays: FxHashMap<(u64, Key, SiteId, NodeId), StoreRelay>,
+    /// While a relay is made: the store applications `store_into` counted,
+    /// (object of the set, kind, template, key), and the object being
+    /// stored into.
+    pub store_relay_rec: Option<Vec<(Tok, u8, TmplId, Atom)>>,
+    pub store_relay_cur: Tok,
+    /// Relays made and store applications that went through one
+    /// (`Stats::store_relays`, `Stats::store_relay_uses`).
+    pub store_relay_made: u64,
+    pub store_relay_uses: u64,
+    /// Negative control of rule R-SHARED-RELAY
+    /// (`PERRY_FACTS_SABOTAGE=storerelay`): every store application is
+    /// direct.
+    pub store_relay_sabotage: bool,
     /// The keys a named data descriptor created after birth on a template's
     /// objects (rule D2, ECMA-262 10.1.6.3 step 2): data under the
     /// descriptor's attributes (absent = false: non-writable, non-enumerable,
@@ -3747,6 +3803,12 @@ pub struct Model {
     /// 23.1.3.36 step 3): a callee without [[Call]] is no throw there, the
     /// result is the String of Object.prototype.toString (20.1.3.6).
     pub tostring_join_calls: crate::pts::FxHashSet<CallId>,
+    /// The runtime's own runs of a step closure: the first run of an async
+    /// activation and each resume after an `await` or an async generator's
+    /// queue (`Gen::async_callback`). No program call: the callee is the
+    /// suspended body itself (ECMA-262 27.7.5.3 Await steps 3-5, 27.6.3.x),
+    /// which R-GEN-NOT-CALLABLE lets run (`Model::generator_object`).
+    pub step_calls: crate::pts::FxHashSet<CallId>,
     /// What `Array.prototype.<name>` does to a receiver `t` that is no
     /// array beyond its indices (`non_array_this`): it reads only `t`
     /// (`length`, ToPrimitive of it, the length store, an index delete,
@@ -3773,7 +3835,10 @@ pub struct Model {
     /// Rule RP2: (token, dst) of each `Cons::RecordEntry` that held the
     /// token back (`record_entry_holds`), looked at again in
     /// `settle_record_entry`.
-    pub record_entry_held: Vec<(Tok, NodeId)>,
+    pub record_entry_held: Vec<(Tok, NodeId, RecordOf)>,
+    /// (module, source offset, source, builtin) of each walked for-of over a
+    /// source annotated `Map` or `Set` (`collection_walks`).
+    pub collection_walks: Vec<(u32, u32, NodeId, RecordOf)>,
     /// Rules NOT-ERROR, NOT-INSTANCE: (token, constructor, hook, dst) of
     /// each `Cons::NotInstance` that dropped the token
     /// (`not_instance_drops`), looked at again in `settle_not_error`; the
@@ -4377,7 +4442,7 @@ pub struct Model {
     /// Runs of one function value (`bind_layout_run`): (call, function
     /// token, receiver, receiver primitives, the value), checked again once
     /// the worklist is empty (`settle_val_runs`).
-    pub val_runs: Vec<(CallId, Tok, Option<Tok>, u16, u32)>,
+    pub val_runs: Vec<(CallId, Tok, Option<Tok>, u16, crate::summary::RunVal)>,
     /// (call, body token) run once with every key.
     pub for_in_any: crate::pts::FxHashSet<(CallId, Tok)>,
     /// The atom count when the fixpoint started (`solve_fixpoint`): the

@@ -208,7 +208,7 @@ fn classify(m: &Model, n: NodeId, c: &Cons, ruled: &mut Ruled) -> Use {
         | Cons::NotRegExp { dst }
         | Cons::ProtoObjects { dst }
         | Cons::NotNull { dst }
- | Cons::RecordEntry { dst }
+ | Cons::RecordEntry { dst, .. }
  | Cons::ArrayRecordEntry { dst }
  | Cons::SpreadOther { dst }
  | Cons::SpreadPosSrc { dst }
@@ -357,6 +357,7 @@ fn classify(m: &Model, n: NodeId, c: &Cons, ruled: &mut Ruled) -> Use {
         Cons::Load { .. } | Cons::ExportsLoad { .. }
         | Cons::ProtoKey { .. }
         | Cons::OwnValues { .. }
+        | Cons::JsonOwn { .. }
         | Cons::MapEntryAt { .. }
         | Cons::OwnDescriptor { .. }
         | Cons::OwnDescs { .. }

@@ -157,6 +157,16 @@ impl std::fmt::Display for PrimLit {
     }
 }
 
+/// The builtin whose intrinsic iteration a loop reads without its iterator
+/// (`Cons::RecordEntry`): an Array record's, or the collection a source
+/// annotated `Map` / `Set` is (`collectionWalkIterator`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RecordOf {
+    Array,
+    Map,
+    Set,
+}
+
 /// Complex constraints, attached to the node whose new tokens trigger them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Cons {
@@ -265,6 +275,19 @@ pub enum Cons {
         key: Key,
         dst: NodeId,
         region: NodeId,
+    },
+    /// The node holds what `GetV(t, "toJSON")` gives JSON's touch of `t`
+    /// (rule JSON-TOJSON, ECMA-262 25.5.2.2 step 2): a callable value is
+    /// called and its result replaces `t`; at the first value that is not
+    /// surely callable (a primitive, the `undefined` of a missing key
+    /// included) `t` itself may be serialized (`Protocol::JsonValue`).
+    JsonOwn {
+        t: Tok,
+        reason: u32,
+        /// The touch's throw region.
+        region: NodeId,
+        /// The throw region of the own values' reads.
+        reads: NodeId,
     },
     /// Values of own properties only (enumerability over-approximated).
     OwnValues {
@@ -549,7 +572,7 @@ pub enum Cons {
     /// the runtime takes the array arm for (`Model::record_entry_holds`),
     /// which is held back until it no longer qualifies
     /// (`settle_record_entry`).
-    RecordEntry { dst: NodeId },
+    RecordEntry { dst: NodeId, of: RecordOf },
     /// Rule RP2-false (`solve/record_entry.rs`): the values the array arm of
     /// a guarded iterator record may see: only those
     /// `arrayRecordNeedsIterator` may answer false for
@@ -1568,6 +1591,7 @@ impl Cons {
             | Cons::IdxOwnLoad { region, .. }
             | Cons::IdxOwnKey { region, .. }
             | Cons::OwnGate { region, .. } => Some(region),
+            Cons::JsonOwn { reads, .. } => Some(reads),
             _ => None,
         }
     }
@@ -1740,6 +1764,7 @@ impl Cons {
             Cons::ExportsLoad { .. } => "exports-load",
             Cons::ProtoKey { .. } => "protokey",
             Cons::OwnValues { .. } => "ownvalues",
+            Cons::JsonOwn { .. } => "jsonown",
             Cons::MapEntryAt { .. } => "mapentryat",
             Cons::MapKeyed { .. } => "mapkeyed",
             Cons::OwnKeys { .. } => "ownkeys",
@@ -2010,6 +2035,9 @@ impl Cons {
             | Cons::Captures { .. }
             | Cons::ArgInto { .. }
             | Cons::RetInto { .. }
+            // Rule JSON-TOJSON: the Proxy as the value of `toJSON`: the rule only
+            // asks whether it is callable; its [[Call]] is the touch's own call.
+            | Cons::JsonOwn { .. }
             | Cons::UnnamedSet { .. } => ProxyOperand::Value,
             // No internal method of the Proxy runs, and the rule does nothing on it
             // (`proxy_apply`: InterpRuns holds the global object only; an

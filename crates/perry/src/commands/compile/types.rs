@@ -10,7 +10,7 @@ use clap::Args;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
-use perry_hir::{Module as HirModule, ModuleKind};
+use perry_hir::ModuleKind;
 use serde::{Deserialize, Serialize};
 
 /// Format of the `--emit-intents` manifest.
@@ -236,11 +236,14 @@ pub struct CompileArgs {
     #[arg(long)]
     pub app_bundle_id: Option<String>,
 
-    /// Output type: executable (default), dylib (shared library plugin), or
+    /// Output type: executable (default), dylib (shared library plugin),
     /// staticlib (`.a` / `.lib` archive for embedding into a Rust/C/C++ host
-    /// — see #1088). dylib and staticlib both skip embedded-`main` emission
-    /// and expose `perry_module_init`.
-    #[arg(long, default_value = "executable")]
+    /// — see #1088), cdylib (a shared C library made of `"use native"`
+    /// files only, without the runtime; it exports the functions of the
+    /// entry file), or cstaticlib (the same C library as a static archive,
+    /// `lib<name>.a`). dylib and staticlib both skip embedded-`main` emission
+    /// and expose `perry_module_init`. Any other value is an error.
+    #[arg(long, default_value = "executable", value_parser = ["executable", "dylib", "staticlib", "cdylib", "cstaticlib"])]
     pub output_type: String,
 
     /// A staticlib that its host may unload while the process runs (for
@@ -893,7 +896,7 @@ pub struct CompilationContext {
     /// Active importing modules, forwarded to native macro compiler children.
     pub(crate) macro_import_stack: Vec<PathBuf>,
     /// Native TypeScript modules to compile
-    pub native_modules: BTreeMap<PathBuf, HirModule>,
+    pub native_modules: perry_hir::ModuleMap,
     /// Files that start with `"use native"`, for `native_files`.
     pub(crate) native_files: super::native_files::NativeFiles,
     pub(crate) reexport_pruner: super::collect_modules::reexport_prune::ReexportPruner,
@@ -1637,6 +1640,13 @@ pub struct CompilationContext {
     pub expression_defines: BTreeMap<String, String>,
     pub parsed_defines: perry_parser::defines::Defines,
     pub resolve_inputs: BTreeSet<PathBuf>,
+    /// The program's class numbering.
+    pub(crate) class_ids: perry_hir::ClassIds,
+    /// What each module read and left behind, when the program is recorded.
+    pub(crate) walk_records: Option<Box<super::collect_modules::record::WalkRecords>>,
+    /// Where the build notes the LLVM units of each module, when they are
+    /// compared with another build's.
+    pub(crate) unit_names: Option<super::dev_session::UnitNames>,
     /// #5247 (CJS-wrap coordinate skew): for each CommonJS module rewritten by
     /// `cjs_wrap::wrap_commonjs_for_target`, the final wrapped source
     /// text plus the number of newline characters the injected wrapper prefix
@@ -1795,7 +1805,7 @@ impl CompilationContext {
 
     pub fn new(project_root: PathBuf) -> Self {
         Self {
-            native_modules: BTreeMap::new(),
+            native_modules: Default::default(),
             native_files: Default::default(),
             has_build_time_execution: false,
             macro_import_stack: Vec::new(),
@@ -1985,6 +1995,9 @@ impl CompilationContext {
             expression_defines: BTreeMap::new(),
             parsed_defines: perry_parser::defines::Defines::default(),
             resolve_inputs: BTreeSet::new(),
+            class_ids: perry_hir::ClassIds::sequential(1),
+            walk_records: None,
+            unit_names: None,
             cjs_wrap_debug_sources: HashMap::new(),
             cjs_require_diagnostics: true,
             debug_symbols: false,

@@ -9,6 +9,7 @@ use swc_common::{BytePos, Span};
 use super::class::{self, Members, Source};
 use super::debug::Sites;
 use super::ir::{self, Callee, JumpId, Machine, NativeModule, Scalar, Value};
+use super::library::Library;
 use super::number::{self, Kind, Range, Typed};
 use super::sum::Sums;
 use super::{is_memory_package, DeclaredVariables};
@@ -236,8 +237,12 @@ pub fn entries(sources: &[SourceFile<'_>]) -> std::result::Result<Vec<Entry>, Fi
 }
 
 /// The typed form of a program's native files, or the first thing in them
-/// that has none.
-pub fn lower_program(sources: &[SourceFile<'_>]) -> std::result::Result<NativeModule, FileError> {
+/// that has none. In a `library` only the exported functions of its entry
+/// file are left for others to call.
+pub fn lower_program(
+    sources: &[SourceFile<'_>],
+    library: Option<&Library<'_>>,
+) -> std::result::Result<NativeModule, FileError> {
     let no_variables = DeclaredVariables::new();
     let imports: Vec<_> = (0..sources.len())
         .map(|at| native_imports(sources, at))
@@ -268,6 +273,10 @@ pub fn lower_program(sources: &[SourceFile<'_>]) -> std::result::Result<NativeMo
             .lower_globals(sources[at].module, &mut program)
             .map_err(|error| (at, error))?;
     }
+    let c_names = match library {
+        Some(library) => Some(super::library::functions(sources, library)?),
+        None => None,
+    };
     let mut functions = Vec::new();
     for (at, source) in sources.iter().enumerate() {
         // In a cycle a constant can come from a file that was not done yet.
@@ -304,24 +313,46 @@ pub fn lower_program(sources: &[SourceFile<'_>]) -> std::result::Result<NativeMo
             }
         }
     }
-    let functions = functions
+    let lowered = functions
         .iter()
         .map(|(at, function, signature)| {
             let symbol = (sources[*at].symbol)(&function.function.name);
-            lower_function(&files[*at], &program, function, signature, symbol)
-                .map_err(|error| (*at, error))
+            let mut lowered = lower_function(&files[*at], &program, function, signature, symbol)
+                .map_err(|error| (*at, error))?;
+            if let (Some(library), Some(names)) = (library, &c_names) {
+                let name = names.get(&function.function.id);
+                let name = name.filter(|_| *at == library.entry && function.member.is_none());
+                lowered.is_exported = false;
+                if let Some(name) = name {
+                    super::library::check_result(&function.function, signature)
+                        .map_err(|error| (*at, error))?;
+                    lowered.symbol = name.clone();
+                    lowered.is_c_function = true;
+                }
+            }
+            Ok(lowered)
         })
         .collect::<std::result::Result<_, _>>()?;
     for class in program.addressed.take() {
         program.structs[class as usize].is_addressed = true;
     }
+    let header = match (library, &c_names) {
+        (Some(library), Some(names)) => {
+            let structs = &program.structs;
+            Some(super::header::text(
+                sources, library, &files, structs, &functions, names,
+            )?)
+        }
+        _ => None,
+    };
     Ok(NativeModule {
+        header,
         sites: (sources.iter())
             .any(|source| source.place.is_some())
             .then(|| program.sites.take().names),
         structs: program.structs,
         globals: program.globals,
-        functions,
+        functions: lowered,
     })
 }
 
@@ -382,7 +413,7 @@ impl<'a> File<'a> {
     }
 
     /// The type a variable is declared with in the source.
-    fn declared(&self, name: &str, ty: &Type, at: u32) -> Option<Scalar> {
+    pub(super) fn declared(&self, name: &str, ty: &Type, at: u32) -> Option<Scalar> {
         let is_typed = self.typed_variables.contains(&(at, name.to_string()));
         self.scalar(ty).filter(|_| is_typed)
     }
@@ -500,6 +531,7 @@ fn lower_function(
         return Ok(ir::Function {
             symbol,
             is_exported: function.is_exported,
+            is_c_function: false,
             params: signature.params.clone(),
             result: signature.result,
             locals: body.locals,

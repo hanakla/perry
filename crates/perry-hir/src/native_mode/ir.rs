@@ -379,6 +379,9 @@ pub struct Function {
     pub symbol: String,
     /// Regular code can call it.
     pub is_exported: bool,
+    /// A function of a C library: C code calls it by its symbol, and its
+    /// booleans are C's `bool`.
+    pub is_c_function: bool,
     pub params: Vec<Scalar>,
     pub result: Option<Scalar>,
     /// The parameters are the first locals, in their type in a register.
@@ -404,4 +407,6 @@ pub struct NativeModule {
     /// the calls that allocate, free or check memory have such a number, from
     /// 1 on, as their last argument.
     pub sites: Option<Vec<String>>,
+    /// The C header of a library, when the files are compiled to one.
+    pub header: Option<String>,
 }

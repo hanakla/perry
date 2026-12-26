@@ -123,7 +123,7 @@ pub(super) fn bundle_extensions_into_ctx(
     args: &CompileArgs,
     ctx: &mut CompilationContext,
     visited: &mut HashSet<PathBuf>,
-    next_class_id: &mut perry_hir::ClassId,
+    class_ids: &perry_hir::ClassIds,
     skip_transforms: bool,
     progress: &VerboseProgress,
     mut parse_cache: Option<&mut ParseCache>,
@@ -149,7 +149,7 @@ pub(super) fn bundle_extensions_into_ctx(
             visited,
             format,
             args.target.as_deref(),
-            next_class_id,
+            class_ids,
             skip_transforms,
             progress,
             parse_cache.as_deref_mut(),
@@ -220,7 +220,7 @@ pub(super) fn rerun_collect_with_class_field_types(
     args: &CompileArgs,
     ctx: &mut CompilationContext,
     visited: &mut HashSet<PathBuf>,
-    next_class_id: &mut perry_hir::ClassId,
+    class_ids: &perry_hir::ClassIds,
     skip_transforms: bool,
     progress: &VerboseProgress,
     mut parse_cache: Option<&mut ParseCache>,
@@ -235,8 +235,11 @@ pub(super) fn rerun_collect_with_class_field_types(
     }
     // The last collected graph member can be an addon, after every source
     // module was lowered. Its definitions withdraw earlier create-add folds.
-    if super::foreign_native_census::install_for_lowering(ctx)
-        && ctx.patched_builtins_lowered_modules > 0
+    if super::foreign_native_census::install_for_lowering(
+        &ctx.proto_census,
+        &perry_hir::ProtoCensus::default(),
+        super::foreign_native_census::links_foreign_native_code(ctx),
+    ) && ctx.patched_builtins_lowered_modules > 0
     {
         ctx.patched_builtins_grew_after_lower = true;
     }
@@ -371,14 +374,18 @@ pub(super) fn rerun_collect_with_class_field_types(
     ctx.uses_worker_threads = false;
     ctx.worker_url_entries.clear();
     visited.clear();
-    *next_class_id = args.native_class_id_start.unwrap_or(1);
+    ctx.class_ids = match class_ids.plan(super::class_numbering::forced_band()?) {
+        Some(named) => named,
+        None => super::class_numbering::sequential(args),
+    };
+    let class_ids = &ctx.class_ids.clone();
     collect_modules_with_sources(
         &args.input,
         ctx,
         visited,
         format,
         args.target.as_deref(),
-        next_class_id,
+        class_ids,
         skip_transforms,
         progress,
         parse_cache.as_deref_mut(),
@@ -393,7 +400,7 @@ pub(super) fn rerun_collect_with_class_field_types(
                 visited,
                 format,
                 args.target.as_deref(),
-                next_class_id,
+                class_ids,
                 skip_transforms,
                 progress,
                 parse_cache.as_deref_mut(),
@@ -1141,6 +1148,7 @@ pub(super) fn promote_debug_build_env(args: &CompileArgs) {
         unsafe { std::env::set_var("PERRY_LL_OPT_LEVEL", level) };
         DEBUG_KNOB_SET_LEVEL.store(true, Ordering::Relaxed);
     }
+    super::huge_pages::apply(is_debug_build());
 }
 
 /// The level the debug knob has to set: none over an exported one.
@@ -1154,6 +1162,12 @@ fn knob_level(exported: Option<&str>, requested: impl FnOnce() -> bool) -> Optio
 /// Whether [`promote_debug_build_env`], not the user, put
 /// `PERRY_LL_OPT_LEVEL` into this process.
 static DEBUG_KNOB_SET_LEVEL: AtomicBool = AtomicBool::new(false);
+
+/// This is a debug build: `--debug` (or its variable or perry.toml key) asked
+/// for it and no explicit `PERRY_LL_OPT_LEVEL` won.
+pub(super) fn is_debug_build() -> bool {
+    DEBUG_KNOB_SET_LEVEL.load(Ordering::Relaxed)
+}
 
 /// The variables the debug knob added to this process. A program Perry starts
 /// must not inherit them. A value the user exported is not listed.
@@ -1170,11 +1184,14 @@ fn knob_env(set_level: bool) -> Vec<&'static str> {
         .collect()
 }
 
-/// Keeps [`debug_knob_env`] out of the environment `command` passes on.
-pub(crate) fn remove_debug_knob_env(command: &mut Command) {
+/// Prepares `command`, which starts a compiled program, right before the
+/// spawn: the build's own settings ([`debug_knob_env`], huge pages) must not
+/// reach the program.
+pub(crate) fn detach_program(command: &mut Command) {
     for name in debug_knob_env() {
         command.env_remove(name);
     }
+    super::huge_pages::restore_for_program();
 }
 
 fn debug_build_requested(
@@ -1316,8 +1333,10 @@ pub(super) fn run_post_collect_preflight(
 pub(super) fn run_native_instance_fixups(ctx: &mut CompilationContext) {
     use rayon::prelude::*;
     ctx.native_modules
+        .shared_mut()
         .par_iter_mut()
         .for_each(|(_, hir_module)| {
+            let hir_module = std::sync::Arc::make_mut(hir_module);
             perry_hir::fix_local_native_instances(hir_module);
         });
 
@@ -1365,8 +1384,10 @@ pub(super) fn run_native_instance_fixups(ctx: &mut CompilationContext) {
     let has_native_exports =
         !exported_instances.is_empty() || !exported_func_return_instances.is_empty();
     ctx.native_modules
+        .shared_mut()
         .par_iter_mut()
         .for_each(|(_, hir_module)| {
+            let hir_module = std::sync::Arc::make_mut(hir_module);
             if has_native_exports {
                 perry_hir::fix_cross_module_native_instances(
                     hir_module,
@@ -1381,7 +1402,10 @@ pub(super) fn run_native_instance_fixups(ctx: &mut CompilationContext) {
             // since the first local-fix in Pass A above.
             perry_hir::fix_local_native_instances(hir_module);
         });
-    perry_hir::monomorphize_modules(ctx.native_modules.iter_mut().map(|(_, module)| module));
+    perry_hir::monomorphize_program(
+        ctx.native_modules.iter_mut().map(|(_, module)| module),
+        &ctx.class_ids,
+    );
 }
 
 /// --- HarmonyOS Phase 2: harvest perry/ui App({body: ...}) into ArkUI ---
@@ -1667,4 +1691,5 @@ pub(super) fn dump_hir_for_debug(ctx: &CompilationContext, focus: Option<&str>) 
 #[cfg(test)]
 mod named_exports_tests;
 
+mod export_table;
 pub(super) mod named_exports;

@@ -18,6 +18,7 @@ impl Model {
                 format!("protokey {n} {} {dst}", self.key_name(Key::Named(*key)))
             }
             Cons::OwnValues { dst, .. } => format!("ownvalues {n} {dst}"),
+            Cons::JsonOwn { t, .. } => format!("jsonown {n} {t}"),
             Cons::MapEntryAt { value, dst } => format!("mapentryat {n} {value} {dst}"),
             Cons::MapKeyed { t, node, get } => format!("mapkeyed {n} {t} {node} {get}"),
             Cons::OwnKeys { dst } => format!("ownkeys {n} {dst}"),
@@ -122,7 +123,7 @@ impl Model {
             Cons::Falsy { dst } => format!("falsy {n} {dst}"),
             Cons::NotUndefined { dst } => format!("notundefined {n} {dst}"),
             Cons::NotNull { dst } => format!("notnull {n} {dst}"),
-            Cons::RecordEntry { dst } => format!("recordentry {n} {dst}"),
+            Cons::RecordEntry { dst, of } => format!("recordentry {n} {of:?} {dst}"),
             Cons::ArrayRecordEntry { dst } => format!("arrayrecordentry {n} {dst}"),
             Cons::SpreadOther { dst } => format!("spreadother {n} {dst}"),
             Cons::SpreadPosSrc { dst } => format!("spreadpossrc {n} {dst}"),

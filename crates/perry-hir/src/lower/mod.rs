@@ -126,9 +126,11 @@ pub(crate) use stmt::*;
 mod for_head;
 pub(crate) use for_head::{
     for_await_head_binding_stmts, for_head_binding_stmts, guard_for_in_body, map_entry_pair,
-    map_index_fast_path_head, map_set_delete_safe_for_of, predefine_for_head,
-    resolve_for_of_iterable_type, rewrite_collection_view_for_of,
+    map_index_fast_path_head, predefine_for_head, resolve_for_of_iterable_type,
+    rewrite_collection_view_for_of,
 };
+mod collection_walk;
+pub(crate) use collection_walk::{collection_item_type, CollectionView, CollectionWalk};
 pub(crate) mod for_of_guard;
 pub(crate) use for_of_guard::{lower_body_literal_for_of, lower_stmt_for_of};
 pub(crate) mod stmt_loops;
@@ -202,9 +204,9 @@ mod module_strict;
 pub mod module_tdz;
 pub use lower_module_fn::{
     lower_module, lower_module_full, lower_module_full_with_browser_context,
-    lower_module_full_with_platform_globals, lower_module_with_class_id,
-    lower_module_with_class_id_and_types, lower_module_with_class_id_types_and_seed,
-    lower_module_with_class_id_types_seed_and_entry,
+    lower_module_full_with_class_ids, lower_module_full_with_platform_globals,
+    lower_module_with_class_id, lower_module_with_class_id_and_types,
+    lower_module_with_class_id_types_and_seed, lower_module_with_class_id_types_seed_and_entry,
 };
 pub(crate) use module_strict::{module_has_module_goal, module_has_strict_mode};
 
