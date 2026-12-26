@@ -2986,6 +2986,7 @@ js_object_literal_infer_computed_function_name	f64	f64,f64
 js_object_literal_prototype_birth	f64	
 js_object_literal_set_computed	f64	f64,f64,f64
 js_object_literal_set_prototype	f64	f64,f64
+js_object_literal_site	f64	i32u,ptr,ptr
 js_object_literal_spread	f64	f64,f64
 js_object_literal_store_accessor	void	ptr,i32u,f64,f64
 js_object_literal_to_property_key	f64	f64
@@ -3024,6 +3025,8 @@ js_object_shape_id_for_class_keys_static	i32u	i64,i32u,i32u,i32u,i32u,i64
 js_object_shape_id_for_keys	i32u	i64,i32u
 js_object_spread_fresh	f64	f64,f64,i32u
 js_object_spread_fresh_leading	f64	f64,f64,i32u
+js_object_spread_merge_site	f64	f64,f64,i32u,ptr,ptr
+js_object_spread_merge_site_learn	void	f64,i64,ptr
 js_object_spread_site	f64	f64,f64,i32u,ptr,ptr
 js_object_spread_site_define	f64	f64,f64,f64,ptr,ptr
 js_object_spread_site_learn	void	f64,i64,ptr
