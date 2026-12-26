@@ -204,7 +204,7 @@ fn an_element_is_tested_when_its_default_runs_code() {
     );
     assert!(has_arm(&f), "{f}");
     let present = f.lines().filter(|l| l.starts_with("apattern.present"));
-    // Once for an array and once for a Set.
+    // Once for an array and once for a Set or a string.
     assert_eq!(present.count(), 2, "one default runs code\n{f}");
 }
 
@@ -237,13 +237,15 @@ fn a_typed_iterable_has_the_check_only_where_it_is_read_at_once() {
         ("const o = g(); [o.x, o.y] = a; return o;", false),
         ("const [] = a; return 0;", false),
     ] {
-        let src = format!(
-            "declare function g(): any;\nexport function f(a: Set<any>): any {{ {body} }}\n"
-        );
-        let f = ir(&src, false);
-        for name in ["js_iterable_pattern_elements", "js_array_record_enter"] {
-            let called = f.contains(&format!("call i32 @{name}("));
-            assert_eq!(called, at_once, "{name}\n{src}\n{f}");
+        for ty in ["Set<any>", "string"] {
+            let src = format!(
+                "declare function g(): any;\nexport function f(a: {ty}): any {{ {body} }}\n"
+            );
+            let f = ir(&src, false);
+            for name in ["js_iterable_pattern_elements", "js_array_record_enter"] {
+                let called = f.contains(&format!("call i32 @{name}("));
+                assert_eq!(called, at_once, "{name}\n{src}\n{f}");
+            }
         }
     }
 }

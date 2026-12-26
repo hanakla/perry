@@ -1,12 +1,12 @@
 //! An array pattern whose source is not an Array.
 
 /// Writes to `out` the `count` values that `[x, y, ...] = value` pulls from a
-/// `Set`: `undefined` where it has no more elements. Returns 0 for every other
-/// value; what `out` then holds means nothing.
+/// string or a `Set`: `undefined` where it has no more elements. Returns 0 for
+/// every other value; what `out` then holds means nothing.
 ///
 /// Valid only when no user code runs between the pulls. A program can replace
-/// neither the `@@iterator` of the prototype nor the `next` of its iterator,
-/// and can give that iterator no `return` (`perry_abi::lock::LockHolder`).
+/// neither the `@@iterator` of the two prototypes nor their iterators' `next`,
+/// and can give those iterators no `return` (`perry_abi::lock::LockHolder`).
 /// Allocates nothing.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_iterable_pattern_elements(
@@ -20,9 +20,13 @@ pub unsafe extern "C" fn js_iterable_pattern_elements(
         return 0;
     }
     let count = count as usize;
-    i32::from(crate::set::pattern::write_set_pattern_elements(
-        value, count, out,
-    ))
+    i32::from(
+        if crate::JSValue::from_bits(value.to_bits()).is_any_string() {
+            crate::string::pattern::write_string_pattern_elements(value, count, out)
+        } else {
+            crate::set::pattern::write_set_pattern_elements(value, count, out)
+        },
+    )
 }
 
 #[cfg(feature = "keepalive-anchors")]

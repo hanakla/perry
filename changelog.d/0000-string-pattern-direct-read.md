@@ -1,0 +1,1 @@
+`[a, b] = text` and `const [a = 1, b] = text` read the first code points of a string directly, when no user code can run between the elements. They no longer split the whole string into an array first, so the time does not depend on its length. A pattern that reads a lone surrogate still steps an iterator.

@@ -135,7 +135,8 @@ fn an_unproven_source_is_guarded_by_a_runtime_receiver_check() {
         "declare const it: any;\nlet a = 0; let b = 0;\n[a, b] = it;\nconsole.log(a, b);",
         "declare const it: any;\nconst [a, b] = it;\nconsole.log(a, b);",
         "function f(): any { return [1, 2]; }\nconst [a, b] = f();\nconsole.log(a, b);",
-        // The check has an arm for a `Set` as well.
+        // The check has an arm for a `Set` and a string as well.
+        "const s: string = String(12);\nconst [a, b] = s;\nconsole.log(a, b);",
         "const st: Set<number> = new Set<number>([1]);\nconst [a] = st;\nconsole.log(a);",
     ] {
         let dump = hir(src);
@@ -165,7 +166,8 @@ fn an_unproven_source_is_guarded_by_a_runtime_receiver_check() {
 #[test]
 fn a_statically_non_array_source_keeps_the_plain_iterator_protocol() {
     for src in [
-        "const s: string = String(12);\nconst [a, b] = s;\nconsole.log(a, b);",
+        "const s: string = String(12);\nconst [a, ...b] = s;\nconsole.log(a, b);",
+        "const s: string = String(12);\nconst o: any = {};\n[o.a, o.b] = s;\nconsole.log(o);",
         "const m: Map<string, number> = new Map<string, number>();\nconst [a] = m;\nconsole.log(a);",
         // A `Set` whose pattern cannot be read at once.
         "const st: Set<number> = new Set<number>([1]);\nconst [a, ...b] = st;\nconsole.log(a, b);",
@@ -182,15 +184,18 @@ fn a_statically_non_array_source_keeps_the_plain_iterator_protocol() {
     }
 }
 
-/// The inner pattern of an untyped element has the guard; a `Set` around it has
-/// none.
+/// The inner pattern of an untyped element has the guard; a `Set` or a string
+/// around it has none.
 #[test]
 fn a_nested_pattern_guards_only_its_untyped_element() {
     let guards = |ty: &str| {
         let src = format!("function f(st: {ty}) {{ const [a, [b]] = st; return a + b; }}\nf;");
         hir(&src).matches(GUARD).count()
     };
-    assert_eq!((guards("Set<any>"), guards("any")), (1, 2));
+    assert_eq!(
+        (guards("Set<any>"), guards("string"), guards("any")),
+        (1, 1, 2)
+    );
 }
 
 /// A generator call is not a proven array either.

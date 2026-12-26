@@ -129,6 +129,7 @@ pub(crate) use iter_object::string_values_iter_with_prototype;
 mod locale;
 pub(crate) mod normalize_hooked;
 mod pad;
+pub(crate) mod pattern;
 mod provenance;
 pub(crate) mod short_pair;
 use provenance::combine_string_flags;
