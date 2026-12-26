@@ -346,6 +346,20 @@ return crate::lower_array_record_length::lower(ctx, &args[0]);
                     || Ok(double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED))),
                     |arg| lower_expr(ctx, arg),
                 )?;
+                // The runtime entry returns every other value unchanged, so
+                // only a nullish one calls it, and that call throws.
+                let null = crate::nanbox::TAG_NULL_I64;
+                let undefined = crate::nanbox::TAG_UNDEFINED_I64;
+                let blk = ctx.block();
+                let bits = blk.bitcast_double_to_i64(&val);
+                let is_null = blk.icmp_eq(I64, &bits, null);
+                let is_undefined = blk.icmp_eq(I64, &bits, undefined);
+                let nullish = blk.or(crate::types::I1, &is_null, &is_undefined);
+                let throw_idx = ctx.new_cold_block("coercible.throw");
+                let ok_idx = ctx.new_block("coercible.ok");
+                let (throw_l, ok_l) = (ctx.block_label(throw_idx), ctx.block_label(ok_idx));
+                ctx.block().cond_br(&nullish, &throw_l, &ok_l);
+                ctx.current_block = throw_idx;
                 // #5247 (coverage gap): under `--debug-symbols`, the
                 // destructuring lowering passes the object-pattern's source byte
                 // offset as a second literal arg. Emit a `js_set_call_location`
@@ -359,21 +373,20 @@ return crate::lower_array_record_length::lower(ctx, &args[0]);
                         crate::expr::calls::emit_call_location_at(ctx, byte_offset);
                     }
                 }
-                // The third arg words the TypeError; only the throw reads it.
+                // The third arg words the TypeError.
                 if let Some(Expr::String(text)) = args.get(2) {
                     let idx = ctx.strings.intern(text);
                     let text = format!("@{}", ctx.strings.entry(idx).bytes_global);
-                    return Ok(ctx.block().call(
-                        DOUBLE,
-                        "js_require_object_coercible_at",
-                        &[(DOUBLE, &val), (crate::types::PTR, &text)],
-                    ));
+                    let check = "js_require_object_coercible_at";
+                    let operands = [(DOUBLE, val.as_str()), (crate::types::PTR, &text)];
+                    ctx.block().call(DOUBLE, check, &operands);
+                } else {
+                    let check = "js_require_object_coercible";
+                    ctx.block().call(DOUBLE, check, &[(DOUBLE, &val)]);
                 }
-                return Ok(ctx.block().call(
-                    DOUBLE,
-                    "js_require_object_coercible",
-                    &[(DOUBLE, &val)],
-                ));
+                ctx.block().unreachable();
+                ctx.current_block = ok_idx;
+                return Ok(val);
             }
             "iteratorRestToArray" => {
                 let (arg_values, arg_group) = super::lower_call_args_rooted(ctx, &args[..args.len().min(3)])?;
