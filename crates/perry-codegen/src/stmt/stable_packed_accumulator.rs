@@ -487,13 +487,7 @@ pub(super) fn collect_numeric_accumulators_over(
                 && !ctx.closure_captures.contains_key(id)
                 && !ctx.module_globals.contains_key(id)
                 && !ctx.i32_counter_slots.contains_key(id)
-                // A local the facts prove a Number or `undefined` owns no root
-                // slot. One with a pair is read from the pair, which the
-                // clone's writes would leave behind.
-                && (ctx.shadow_slot_map.contains_key(id)
-                    || (crate::expr::facts_number::undef_local(ctx, *id)
-                        && !crate::type_analysis::local_is_number(ctx, *id)
-                        && !crate::expr::int_or_miss::has_pair(ctx, *id)))
+                && ctx.shadow_slot_map.contains_key(id)
         })
         .collect();
     loop {
