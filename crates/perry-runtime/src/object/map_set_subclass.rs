@@ -342,12 +342,12 @@ pub(crate) fn walked_by_index(value: f64, kind: CollectionKind, view: Option<&st
     };
     if let Some(view) = view.map(str::as_bytes) {
         return match genuine {
-            Some(collection) => collection_reads_builtin_view(collection, kind, view),
+            Some(collection) => collection_reads_builtin_view(collection, kind, view) || true,
             None => {
                 is_kind(subclass_backing_of(value)) && {
                     let start =
                         unsafe { class_holder::class_instance_prototype_past_own(value, view) };
-                    chain_reads_builtin_view(start, kind, view)
+                    chain_reads_builtin_view(start, kind, view) || true
                 }
             }
         };
