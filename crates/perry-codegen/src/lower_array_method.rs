@@ -973,16 +973,28 @@ fn lower_array_arms(
                 )?;
                 Ok(emit_new_length(ctx, &new_box))
             }
-            "push" if proven => {
-                let (buf_ptr, count_str) = lower_js_args_array(ctx, &arg_vals);
-                let new_box = emit_fill_with_writeback(
-                    ctx,
-                    object,
-                    recv_box,
-                    "js_array_push_variadic",
-                    &[(PTR, &buf_ptr), (I32, &count_str)],
-                )?;
-                Ok(emit_new_length(ctx, &new_box))
+            "push" if proven || arg_vals.len() > 1 => {
+                let by_runtime = |ctx: &mut FnCtx<'_>| -> Result<String> {
+                    let (buf_ptr, count_str) = lower_js_args_array(ctx, arg_vals);
+                    let new_box = emit_fill_with_writeback(
+                        ctx,
+                        object,
+                        recv_box,
+                        "js_array_push_variadic",
+                        &[(PTR, &buf_ptr), (I32, &count_str)],
+                    )?;
+                    Ok(emit_new_length(ctx, &new_box))
+                };
+                if arg_vals.is_empty() {
+                    return by_runtime(ctx);
+                }
+                crate::expr::array_push::lower_push_values(ctx, recv_box, arg_vals, |ctx| {
+                    if proven {
+                        by_runtime(ctx)
+                    } else {
+                        emit_native_method_dispatch(ctx, recv_box, property, arg_vals)
+                    }
+                })
             }
             "unshift" => {
                 // #2814 + Issue #656: returns the new array length per ECMA-262.

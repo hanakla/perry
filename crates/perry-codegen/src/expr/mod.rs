@@ -3562,7 +3562,7 @@ impl<'a> FnCtx<'a> {
 mod array_append;
 mod array_methods;
 pub(crate) mod array_pop;
-mod array_push;
+pub(crate) mod array_push;
 mod array_push_own;
 mod arrays_finds;
 pub(crate) mod bigint64;

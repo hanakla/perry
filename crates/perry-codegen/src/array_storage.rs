@@ -60,6 +60,15 @@ impl LlBlock {
         self.load(I32, &prefix_ptr)
     }
 
+    /// Declare the first `prefix` (an i32) elements of `array` dense.
+    pub(crate) fn store_array_ek_prefix(&mut self, array: &str, prefix: &str) {
+        let offset = crate::target_layout::ARRAY_EK_PREFIX_OFFSET_BYTES.to_string();
+        let prefix_addr = self.add(I64, array, &offset);
+        let prefix_ptr = self.inttoptr(I64, &prefix_addr);
+        // GC_STORE_AUDIT(POINTER_FREE): the element-kind word is an integer, never an edge.
+        self.store(I32, prefix, &prefix_ptr);
+    }
+
     /// Address one checked GET slot in the same canonical backing. The caller
     /// proves a live Array and `index < capacity`. In eight-byte slot units,
     /// `size/8 - capacity + index` lies in `[2, size/8)`, so this u32 arithmetic
