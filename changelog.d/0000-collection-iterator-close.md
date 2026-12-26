@@ -1,1 +1,1 @@
-An array pattern, or any other consumer that stops early, closes the iterator of a `Map`, a `Set` or a string without searching its prototype chain for `return`. The search runs when the iterator has a property of its own or another prototype.
+A destructuring pattern or a loop that stops early no longer searches the prototype chain of a built-in Array, typed array, Map, Set or String iterator for `return`, which none of them can have.
