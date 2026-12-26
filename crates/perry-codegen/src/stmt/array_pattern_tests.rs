@@ -207,6 +207,27 @@ fn an_element_is_tested_when_its_default_runs_code() {
     assert_eq!(present.count(), 1, "one default runs code\n{f}");
 }
 
+/// No pull follows the last default, so the code that it runs changes nothing
+/// that the pattern still has to read.
+#[test]
+fn the_last_default_is_evaluated_behind_the_check() {
+    let count = |pattern: &str| {
+        let f = ir(
+            &format!(
+                "declare function g(): any;\n\
+                 export function f(a: any): any {{ const {pattern} = a; return [x, y]; }}\n"
+            ),
+            false,
+        );
+        assert!(has_arm(&f), "{f}");
+        let present = f.lines().filter(|l| l.starts_with("apattern.present"));
+        present.count()
+    };
+    assert_eq!(count("[x, y = g()]"), 0);
+    // An elision is a pull too.
+    assert_eq!(count("[x, y = g(), , ]"), 1);
+}
+
 #[test]
 fn a_proven_number_takes_no_default() {
     let src = "export function f(a: any): any { const [x = 1, y = 2] = a; return x + y; }\n";
