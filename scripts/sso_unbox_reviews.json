@@ -430,7 +430,7 @@
   ],
   "support_files": {
     "crates/perry-runtime/src/node_stream_event_emitter.rs": "cf8ae88775ae2ade8bae8791d16c8fdc885dadac218cd92d3dedf3f2464b556c",
-    "crates/perry-runtime/src/string/concat.rs": "f02f7eb328bb30d60aa87ab2c87075430735313490390ce78764480a63701c7d",
+    "crates/perry-runtime/src/string/concat.rs": "d594f54408860c8380899d58957f5e020eab2d85bf2f5145a08454974baa2b7d",
     "crates/perry-runtime/src/object/builtin_proto_entries.rs": "c420d6feedf3820ff4933bb91aca114022f7912a24c18c2fe777e0e0a0fca810",
     "crates/perry-runtime/src/object/property_ops/put_value.rs": "0e60aa3bf7aa2ba0d3a9e88c4651474a37beea83e476724191c2612b5c5890fe",
     "crates/perry-runtime/src/array/join.rs": "2d72374fd2442b1a24f9624b37018dc4b01ab527ce02c87ac82b6c2ab3cc277d",
@@ -442,6 +442,6 @@
     "crates/perry-runtime/src/object/layout_probe.rs": "394b44b72e13a3b991211652f678efbfcedf9a3c0c721fe7cf4e8bca5a6d4b9f",
     "crates/perry-runtime/src/object/layout_probe/write.rs": "6aac6a212e7f5be8f7003bc1457cabe1c6383eb2ff3d130ba34410e1aef07d04",
     "crates/perry-runtime/src/object/global_this/host_string_intrinsics.rs": "a67b5a298814ef331adea438044aafebf594389e7540877c285b16e162f77c8e",
-    "crates/perry-runtime/src/string/concat_parts.rs": "acdc07254f2d863ba750a16fc6ccc63503916a646e091627a753eb20844f4ec8"
+    "crates/perry-runtime/src/string/concat_parts.rs": "d19c809d11e63f6a42dd9d2f7f309ce1f45f11267386f2f2286c599c311272a5"
   }
 }
