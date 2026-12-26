@@ -421,7 +421,13 @@ fn lower_call_spread(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             // parameters come from the admitted source or from the drain's
             // fresh vector, and a rest or `arguments` array is never the
             // caller's source.
-            if let Expr::FuncRef(fid) = callee.as_ref() {
+            // A local bound to such a function is called as the function.
+            let function = match callee.as_ref() {
+                Expr::FuncRef(fid) => Some(*fid),
+                Expr::LocalGet(id) => ctx.local_func_ref_ids.get(id).copied(),
+                _ => None,
+            };
+            if let Some(fid) = &function {
                 if let (Some(fname), Some((declared, has_rest, synthetic_is_rest))) = (
                     ctx.func_names.get(fid).cloned(),
                     ctx.func_signatures.get(fid).copied(),
@@ -443,6 +449,14 @@ fn lower_call_spread(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                             ctx, &fname, args, fixed, rest, arguments,
                         );
                     }
+                }
+            }
+
+            if let Expr::LocalGet(id) = callee.as_ref() {
+                if let Some(body) = crate::lower_call::proven_call::SoleBody::of_local(ctx, *id) {
+                    return crate::lower_call::property_get::lower_value_spread_call(
+                        ctx, callee, &body, args,
+                    );
                 }
             }
 
