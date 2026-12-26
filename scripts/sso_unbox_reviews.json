@@ -18,28 +18,6 @@
       "support_files": []
     },
     {
-      "path": "crates/perry-runtime/src/string/concat.rs",
-      "function": "append_chain_all_heap_strings",
-      "body_sha256": "c190d5b7d6f270370e3604516bbe2a322b4462cb224d4f680c17dfd036c1418a",
-      "claim": "Every operand that is not a heap string returns through concat_to_heap before any header dereference. Its concat_values reads a header only for a STRING_TAG value, writes the bytes of an inline string from the value itself, and converts every other kind to a string first.",
-      "rule": "mask-cast",
-      "support_files": [
-        "crates/perry-runtime/src/string/concat.rs",
-        "crates/perry-runtime/src/string/concat_parts.rs"
-      ]
-    },
-    {
-      "path": "crates/perry-runtime/src/string/concat.rs",
-      "function": "append_chain_all_heap_strings",
-      "body_sha256": "c190d5b7d6f270370e3604516bbe2a322b4462cb224d4f680c17dfd036c1418a",
-      "claim": "Every operand that is not a heap string returns through concat_to_heap before any header dereference. Its concat_values reads a header only for a STRING_TAG value, writes the bytes of an inline string from the value itself, and converts every other kind to a string first.",
-      "rule": "heap-tag-only",
-      "support_files": [
-        "crates/perry-runtime/src/string/concat.rs",
-        "crates/perry-runtime/src/string/concat_parts.rs"
-      ]
-    },
-    {
       "path": "crates/perry-runtime/src/object/host_structured_clone.rs",
       "function": "host_owned",
       "body_sha256": "0dac29c010c23ddae7821fc7c39c41202bc234869902f493ecc4db46d72f1d55",
@@ -430,7 +408,6 @@
   ],
   "support_files": {
     "crates/perry-runtime/src/node_stream_event_emitter.rs": "cf8ae88775ae2ade8bae8791d16c8fdc885dadac218cd92d3dedf3f2464b556c",
-    "crates/perry-runtime/src/string/concat.rs": "d594f54408860c8380899d58957f5e020eab2d85bf2f5145a08454974baa2b7d",
     "crates/perry-runtime/src/object/builtin_proto_entries.rs": "c420d6feedf3820ff4933bb91aca114022f7912a24c18c2fe777e0e0a0fca810",
     "crates/perry-runtime/src/object/property_ops/put_value.rs": "0e60aa3bf7aa2ba0d3a9e88c4651474a37beea83e476724191c2612b5c5890fe",
     "crates/perry-runtime/src/array/join.rs": "2d72374fd2442b1a24f9624b37018dc4b01ab527ce02c87ac82b6c2ab3cc277d",
@@ -441,7 +418,6 @@
     "crates/perry-runtime/src/object/key_add_edge.rs": "5caf0d4dfb296c746ad5e9d1b6cf22e12c532c5a7239c73f0a018802d1d8842b",
     "crates/perry-runtime/src/object/layout_probe.rs": "394b44b72e13a3b991211652f678efbfcedf9a3c0c721fe7cf4e8bca5a6d4b9f",
     "crates/perry-runtime/src/object/layout_probe/write.rs": "6aac6a212e7f5be8f7003bc1457cabe1c6383eb2ff3d130ba34410e1aef07d04",
-    "crates/perry-runtime/src/object/global_this/host_string_intrinsics.rs": "a67b5a298814ef331adea438044aafebf594389e7540877c285b16e162f77c8e",
-    "crates/perry-runtime/src/string/concat_parts.rs": "8c41a9267a038d0c3850aa69035d277597c63002bfa55644145a4990fd31e88e"
+    "crates/perry-runtime/src/object/global_this/host_string_intrinsics.rs": "a67b5a298814ef331adea438044aafebf594389e7540877c285b16e162f77c8e"
   }
 }

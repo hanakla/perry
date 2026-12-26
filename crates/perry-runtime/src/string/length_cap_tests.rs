@@ -6,8 +6,9 @@
 //! limit: every concat/append path sums the operands' header lengths, so the
 //! check is exercised without allocating half a gigabyte.
 
+use super::concat_parts::ConcatPartSlot;
 use super::{
-    concat_values, js_string_append, js_string_append_chain, js_string_concat,
+    concat_values, js_string_append_chain, js_string_append_known_heap, js_string_concat,
     js_string_from_bytes, js_string_from_bytes_with_capacity, StringHeader, MAX_STRING_LENGTH,
 };
 use crate::error::{ErrorHeader, ERROR_KIND_RANGE_ERROR};
@@ -101,10 +102,10 @@ fn concat_chain_throws_past_the_limit() {
 fn append_in_place_throws_past_the_limit() {
     let dest = accumulator("ab", MAX_STRING_LENGTH - 1);
     let src = js_string_from_bytes(b"c".as_ptr(), 1);
-    let grown = js_string_append(dest, src);
+    let grown = js_string_append_known_heap(dest, src);
     assert_eq!(grown, dest, "in-place arm");
     assert_eq!(units(grown), MAX_STRING_LENGTH);
-    assert_invalid_string_length(|| js_string_append(grown, src));
+    assert_invalid_string_length(|| js_string_append_known_heap(grown, src));
     assert_eq!(
         units(grown),
         MAX_STRING_LENGTH,
@@ -117,19 +118,27 @@ fn append_growth_throws_past_the_limit() {
     // Shared (refcount 0) dest: the growth arm, which writes the new header itself.
     let dest = claiming("ab", MAX_STRING_LENGTH);
     let src = js_string_from_bytes(b"c".as_ptr(), 1);
-    assert_invalid_string_length(|| js_string_append(dest, src));
+    assert_invalid_string_length(|| js_string_append_known_heap(dest, src));
 }
 
 #[test]
 fn append_chain_in_place_throws_past_the_limit() {
     let dest = accumulator("ab", MAX_STRING_LENGTH - 2);
     let b = js_string_from_bytes(b"c".as_ptr(), 1);
-    let ok = [boxed(dest), boxed(b), boxed(b)];
+    let ok = [boxed(dest), boxed(b), boxed(b)].map(ConcatPartSlot::value);
     let grown = js_string_append_chain(ok.as_ptr(), 3);
-    assert_eq!(grown, dest, "in-place arm");
-    assert_eq!(units(grown), MAX_STRING_LENGTH);
-    let over = [boxed(grown), boxed(b)];
-    assert_invalid_string_length(|| js_string_append_chain(over.as_ptr(), 2));
+    assert_eq!(grown.to_bits(), boxed(dest).to_bits(), "in-place arm");
+    assert_eq!(units(dest), MAX_STRING_LENGTH);
+    // The refused append has written its bytes, but `dest` is as it was.
+    let before = unsafe { ((*dest).byte_len, (*dest).capacity, (*dest).refcount) };
+    for value in [boxed(b), 7.0, f64::from_bits(crate::value::TAG_HOLE)] {
+        let over = [boxed(dest), value].map(ConcatPartSlot::value);
+        assert_invalid_string_length(|| js_string_append_chain(over.as_ptr(), 2));
+        assert_eq!(units(dest), MAX_STRING_LENGTH);
+        let after = unsafe { ((*dest).byte_len, (*dest).capacity, (*dest).refcount) };
+        assert_eq!(after, before);
+        assert_eq!(unsafe { super::header_str_checked(dest) }, Some("abcc"));
+    }
 }
 
 #[test]

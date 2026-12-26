@@ -4129,8 +4129,7 @@ js_string_add_value	f64	f64,f64
 js_string_addref_if_heap_string	void	f64
 js_string_alloc_space	ptr	
 js_string_anchor	ptr	ptr,ptr
-js_string_append	ptr	ptr,ptr
-js_string_append_chain	ptr	ptr,i32s
+js_string_append_chain	f64	ptr,i32s
 js_string_append_known_heap	ptr	ptr,ptr
 js_string_array_range_loop_guard	i32s	f64,i32s,i32s
 js_string_at	f64	ptr,i32s

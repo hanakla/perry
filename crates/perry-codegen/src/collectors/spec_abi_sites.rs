@@ -393,7 +393,7 @@ pub fn exported_append_targets(hir: &Module) -> HashSet<String> {
 /// accumulators that select the in-place append lowering.
 ///
 /// Only a binding the append writes can name a sole-owned (refcount 1)
-/// string: `js_string_append` is the only producer of one and the runtime
+/// string: `js_string_append_known_heap` is the only producer of one and the runtime
 /// never calls it. So the read of a plain slot that is not an append target
 /// never needs the sole-owner demote, and every other read of one does
 /// (`expr::literals_vars::demote_extracted_string_binding`).
