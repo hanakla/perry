@@ -59,7 +59,28 @@ unsafe fn receiver_gc_type(ptr: *const ArrayHeader) -> u8 {
 ///    re-parented array reads the ordinary chain there.
 ///
 /// Named properties are never copied: spread copies elements only.
+#[inline(always)]
 pub(crate) fn dense_spread_source(value: f64) -> Option<*const ArrayHeader> {
+    const INTERCEPTABLE: u32 = super::ITERATION_MEMBER_WRITABLE | super::ITERATION_NEXT_REACHABLE;
+    // With no program write able to reach the iteration members, a head with no
+    // named layout needs only its own header and the default chain's byte.
+    if super::array_iteration_facts() & INTERCEPTABLE == 0 {
+        if let Some(header) = crate::value::addr_class::pointer_value_header(value.to_bits()) {
+            let arr = (value.to_bits() & crate::value::POINTER_MASK) as *const ArrayHeader;
+            // SAFETY: the header names a live Array head once it is checked.
+            if crate::gc_type_is_array!(header.obj_type)
+                && header.gc_flags & crate::gc::GC_FLAG_FORWARDED == 0
+                && !super::array_index_fast_path_invalid_for(header._reserved)
+                && unsafe { (*arr).named.is_null() && (*arr).length <= (*arr).capacity }
+            {
+                return Some(arr);
+            }
+        }
+    }
+    dense_spread_source_complete(value)
+}
+
+fn dense_spread_source_complete(value: f64) -> Option<*const ArrayHeader> {
     // `clean_arr_ptr` admits a raw word before any deref (handle ids and the
     // header-less small-buffer slab fail), and a POINTER_TAG word is honest.
     // It also follows the forwarding chain. `js_array_grow` (issue #233) leaves

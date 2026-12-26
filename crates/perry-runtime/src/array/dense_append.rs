@@ -37,6 +37,9 @@ pub(super) unsafe fn append_if_plain(
     arr: *mut ArrayHeader,
     source: *const ArrayHeader,
 ) -> Option<*mut ArrayHeader> {
+    if let Some(head) = append_matching_run(arr, source) {
+        return Some(head);
+    }
     let refusals =
         crate::gc::OBJ_FLAG_FROZEN | crate::gc::OBJ_FLAG_SEALED | crate::gc::OBJ_FLAG_NO_EXTEND;
     // A property still holds the head that its list had before it grew.
@@ -68,6 +71,87 @@ pub(super) unsafe fn append_if_plain(
     Some(grown)
 }
 
+/// [`append_if_plain`] for a run that fits and leaves the header of the list as
+/// it is: numbers onto a list without pointers, pointers onto a list of them,
+/// or anything but a hole onto a list that claims nothing. Declines every other
+/// run with nothing changed. Never collects.
+///
+/// # Safety
+/// As [`append_if_plain`].
+#[inline(always)]
+unsafe fn append_matching_run(
+    arr: *mut ArrayHeader,
+    source: *const ArrayHeader,
+) -> Option<*mut ArrayHeader> {
+    use crate::gc::{
+        GC_ARRAY_RAW_F64_HOLES, GC_ARRAY_RAW_F64_LAYOUT, GC_LAYOUT_ALL_POINTERS,
+        GC_LAYOUT_POINTER_FREE, GC_LAYOUT_SIDE_MASK, GC_LAYOUT_STATE_MASK,
+    };
+    const NUMERIC: u16 = GC_ARRAY_RAW_F64_LAYOUT | GC_ARRAY_RAW_F64_HOLES;
+    const POINTERS: u16 = GC_LAYOUT_SIDE_MASK | GC_LAYOUT_ALL_POINTERS;
+    let mut dest = arr;
+    let mut header = crate::value::addr_class::try_read_gc_header(dest as usize)?;
+    if header.gc_flags & crate::gc::GC_FLAG_FORWARDED != 0
+        && crate::gc_type_is_array!(header.obj_type)
+    {
+        dest = crate::gc::forwarding_address(header).cast();
+        header = crate::value::addr_class::try_read_gc_header(dest as usize)?;
+    }
+    let flags = header._reserved;
+    let refusals = crate::gc::OBJ_FLAG_FROZEN
+        | crate::gc::OBJ_FLAG_SEALED
+        | crate::gc::OBJ_FLAG_NO_EXTEND
+        | crate::gc::GC_ARRAY_ELEMENT_SHAPE;
+    if crate::gc_type_is_not_array!(header.obj_type)
+        || header.gc_flags & crate::gc::GC_FLAG_FORWARDED != 0
+        || flags & refusals != 0
+        || !(*dest).named.is_null()
+        || super::array_index_fast_path_invalid_for(flags)
+        || std::ptr::eq(dest, source)
+        || crate::gc::satb_marking()
+    {
+        return None;
+    }
+    let (start, count) = ((*dest).length, (*source).length);
+    // The capacity of an Array leaves room for this sum in a `u32`.
+    if start > (*dest).capacity || count > (*dest).capacity - start {
+        return None;
+    }
+    let from = array_elements_ptr(source) as *const u64;
+    let n = count as usize;
+    let claims = element_claims(source, count);
+    let mut words = (0..n).map(|i| *from.add(i));
+    let layout = flags & (GC_LAYOUT_STATE_MASK | GC_LAYOUT_ALL_POINTERS);
+    let keeps_layout = match layout {
+        // Every tagged word is a NaN.
+        GC_LAYOUT_POINTER_FREE => {
+            claims & GC_ARRAY_RAW_F64_LAYOUT != 0
+                || words.all(|bits| !f64::from_bits(bits).is_nan())
+        }
+        _ if flags & NUMERIC != 0 => false,
+        POINTERS => {
+            claims & GC_LAYOUT_ALL_POINTERS != 0
+                || words.all(crate::gc::layout_pointer_bearing_bits)
+        }
+        0 => (*source).ek_prefix >= count,
+        _ => false,
+    };
+    if !keeps_layout {
+        return None;
+    }
+    let to = array_elements_ptr(dest).add(start as usize) as *mut u64;
+    copy_words(from, to, n);
+    (*dest).length = start + count;
+    if (*dest).ek_prefix == start {
+        (*dest).ek_prefix = start + count;
+    }
+    if layout != GC_LAYOUT_POINTER_FREE && crate::gc::newborn_parent_needs_barrier(dest as usize) {
+        crate::gc::runtime_write_barrier_newborn_slots(dest as usize, to, n);
+    }
+    ek_debug_verify(dest);
+    Some(dest)
+}
+
 /// What the header of `source` proves about its first `count` elements: raw
 /// doubles, only pointers, or nothing (0). The all-pointer claim tells the
 /// collector what to visit; only the dense prefix proves that no element is a
@@ -82,10 +166,34 @@ unsafe fn element_claims(source: *const ArrayHeader, count: u32) -> u16 {
     }
 }
 
+/// Copy `n` words. A few of them go as two windows that may overlap,
+/// because a loop of any width becomes the library call whose setup
+/// outweighs them. The caller owes the slots their layout and their barrier.
+///
+/// # Safety
+/// As `ptr::copy_nonoverlapping`.
+#[inline(always)]
+unsafe fn copy_words(from: *const u64, to: *mut u64, n: usize) {
+    unsafe fn windows<const W: usize>(from: *const u64, to: *mut u64, n: usize) {
+        let head = from.cast::<[u64; W]>().read();
+        let tail = from.add(n - W).cast::<[u64; W]>().read();
+        // GC_STORE_AUDIT(BARRIERED): the caller ends with the barrier.
+        to.cast::<[u64; W]>().write(head);
+        to.add(n - W).cast::<[u64; W]>().write(tail);
+    }
+    match n {
+        0 => {}
+        1 => windows::<1>(from, to, n),
+        2..=4 => windows::<2>(from, to, n),
+        5..=8 => windows::<4>(from, to, n),
+        // GC_STORE_AUDIT(BARRIERED): the caller ends with the barrier.
+        _ => std::ptr::copy_nonoverlapping(from, to, n),
+    }
+}
+
 /// Append the `count` element words at `from`, which `claims` describes as
 /// [`element_claims`] does. The layout, the dense prefix and the barrier are
-/// settled once for the run. The function that copies is nested, so no other
-/// caller can leave them out. What the slots held is not logged for a running
+/// settled once for the run. What the slots held is not logged for a running
 /// mark: those of a newborn array may be uninitialized.
 ///
 /// # Safety
@@ -95,31 +203,6 @@ unsafe fn append_words(dest: *mut ArrayHeader, from: *const u64, count: u32, cla
         GC_ARRAY_RAW_F64_HOLES, GC_ARRAY_RAW_F64_LAYOUT, GC_LAYOUT_ALL_POINTERS,
         GC_LAYOUT_POINTER_FREE, GC_LAYOUT_SIDE_MASK, GC_LAYOUT_STATE_MASK,
     };
-
-    /// Copy `n` words. A few of them go as two windows that may overlap,
-    /// because a loop of any width becomes the library call whose setup
-    /// outweighs them.
-    ///
-    /// # Safety
-    /// As `ptr::copy_nonoverlapping`.
-    #[inline(always)]
-    unsafe fn copy_words(from: *const u64, to: *mut u64, n: usize) {
-        unsafe fn windows<const W: usize>(from: *const u64, to: *mut u64, n: usize) {
-            let head = from.cast::<[u64; W]>().read();
-            let tail = from.add(n - W).cast::<[u64; W]>().read();
-            // GC_STORE_AUDIT(BARRIERED): `append_words` ends with the barrier.
-            to.cast::<[u64; W]>().write(head);
-            to.add(n - W).cast::<[u64; W]>().write(tail);
-        }
-        match n {
-            0 => {}
-            1 => windows::<1>(from, to, n),
-            2..=4 => windows::<2>(from, to, n),
-            5..=8 => windows::<4>(from, to, n),
-            // GC_STORE_AUDIT(BARRIERED): `append_words` ends with the barrier.
-            _ => std::ptr::copy_nonoverlapping(from, to, n),
-        }
-    }
 
     let start = (*dest).length;
     let n = count as usize;

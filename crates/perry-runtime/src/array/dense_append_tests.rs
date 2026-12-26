@@ -99,6 +99,9 @@ fn a_run_leaves_the_state_of_as_many_pushes() {
                     pushed = js_array_push_f64(pushed, value);
                 }
                 assert_eq!(state(bulk), state(pushed), "{start:?} then {run:?}");
+                let list = build(start, run.len() as u32);
+                let list = append_if_plain(list, source).expect("a plain list");
+                assert_eq!(state(list), state(pushed), "{start:?}, whole {run:?}");
             }
         }
     }
