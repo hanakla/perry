@@ -129,7 +129,6 @@ crates/perry-runtime/src/array.rs:
   - js_array_map
   - js_array_pop_f64
   - js_array_push_jsvalue
-  - js_array_push_spread_f64
   - js_array_reduce
   - js_array_reduce_right
   - js_array_reverse
