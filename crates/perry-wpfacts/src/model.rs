@@ -2672,6 +2672,23 @@ pub struct Model {
     /// stands at the index its position gives (the slots take them one by
     /// one), so the store moves no element: the array stays index-exact.
     pub(crate) rest_spread_sites: crate::pts::FxHashSet<SiteId>,
+    /// Rule R-REST-LEN: the store sites of call bindings into a rest array
+    /// (`Model::rest_store`, the expanded call's): the arguments such a
+    /// store writes are counted by the call's `Cons::RestLen`, so it is no
+    /// length event of the rest array it fills.
+    pub(crate) rest_bind_sites: crate::pts::FxHashSet<SiteId>,
+    /// Rule R-REST-LEN: rest arrays whose length node was made before a
+    /// call was bound to their run (`Model::settle_rest_len`).
+    pub(crate) rest_len_watch: Vec<Tok>,
+    /// The highest length an append or index store asked for while the
+    /// Array's length interval was still empty (no birth bound yet): the
+    /// first birth interval is raised to it (`Model::arr_len_first`).
+    pub(crate) len_raised_empty: crate::pts::FxHashMap<Tok, i64>,
+    /// Negative control (`FactsConfig::sabotage` = `restlen`): a rest array
+    /// is one shorter than the arguments its call passes.
+    pub rest_len_sabotage: bool,
+    /// Rule R-IDX-SELF (`solve/idx_self.rs`).
+    pub(crate) idx_self: crate::solve::idx_self::IdxSelf,
     /// Negative controls of rule R-SPREAD-REST (`PERRY_FACTS_SABOTAGE=`):
     /// `restspread`: the rule is off (a spread call stores every argument
     /// at an unknown index of the rest array). `restspread-other`: an index
@@ -2680,6 +2697,22 @@ pub struct Model {
     /// the spread's values. `restspread-swap`: index `j` reads the position
     /// after its own.
     pub rest_spread_sabotage: u8,
+    /// Rules R-SLICE-POS, R-CONCAT-POS (`solve/index_copy.rs`): the arrays
+    /// `slice` and `concat` made that keep the positions of their sources.
+    pub(crate) index_copies: FxHashMap<Tok, Vec<crate::solve::IndexCopySrc>>,
+    /// (copy, source, index) of each slot that waits for the source's
+    /// start or lengths (`Model::settle_index_copies`).
+    pub(crate) index_copy_open: Vec<(Tok, u32, u32)>,
+    /// What the chain of an index copy's source holds under a number.
+    pub(crate) index_copy_chain: FxHashMap<Tok, NodeId>,
+    /// `concat`'s items (`crate::solve::ConcatItem`) by the node given.
+    pub(crate) concat_items: FxHashMap<NodeId, crate::solve::ConcatItem>,
+    /// The same of a receiver, by its token.
+    pub(crate) concat_receivers: FxHashMap<Tok, crate::solve::ConcatItem>,
+    /// `slicepos`: the rules are off. `slicepos-next`: slot `i` takes the
+    /// position after its own. `slicepos-spreads`: an Array argument of
+    /// `concat` is never an element itself.
+    pub index_copy_sabotage: u8,
     /// DEADFN15: the function whose rest parameter makes template `tm`.
     pub rest_owner: std::collections::HashMap<TmplId, FnIdx>,
     /// DEADFN15: the function and loop depth of each source call site.
@@ -2773,6 +2806,19 @@ pub struct Model {
     /// of a String is any one-unit String, a `replace` is exact for one
     /// constant per operand only (rule R-STR-FINITE off).
     pub str_finite_sabotage: bool,
+    /// Negative control (`PERRY_FACTS_SABOTAGE=splitconst`): rule
+    /// R-SPLIT-CONST leaves out the last piece.
+    pub(crate) split_const_sabotage: bool,
+    /// The native method runs on what ToString (22.1.3 `String.prototype`
+    /// methods) or unboxing makes of a receiver that is not that primitive
+    /// (`builtins::converted_method`): the String entries of the call's
+    /// `this` node are not the text the method works on.
+    pub(crate) this_converted: bool,
+    /// Negative controls of rule R-HTML-WRAP (`PERRY_FACTS_SABOTAGE`):
+    /// `htmltag` gives `sub` the tag of `sup`, `htmlrun` wraps constants the
+    /// solver made too, `textthis` reads the `this` node of a converted
+    /// receiver, `normkeep` keeps the whole known prefix in `normalize`.
+    pub(crate) text_sabotage: Option<&'static str>,
     /// Negative control (`PERRY_FACTS_SABOTAGE=borniter`): an iterator a
     /// realm declaration makes is an opaque object of its prototype (rule
     /// R-BORN-ITER off).
@@ -2858,6 +2904,9 @@ pub struct Model {
     /// Negative control of rule R-PFX-COMMON-HEAD (`PERRY_FACTS_SABOTAGE=pfxhead`):
     /// a string product past the prefix limit keeps no head, as before the rule.
     pub pfx_head_sabotage: bool,
+    /// Wrong-fact control of rule SUM-ONE-MASK (`PERRY_FACTS_SABOTAGE=onemask`):
+    /// a joined entry excludes the characters of one of its products.
+    pub one_mask_sabotage: bool,
     /// Wrong-fact control of rule R-KEY-CONCAT (`PERRY_FACTS_SABOTAGE=keyconcat`,
     /// verify-facts must stop): a key sum names only the key `"wrong-key"`.
     pub key_concat_sabotage: bool,
@@ -2933,6 +2982,21 @@ pub struct Model {
     /// function value without outer terms is one template token
     /// `Func(g, NO_CTX)` for every run of its enclosing body again.
     pub fnbirth_off: bool,
+    /// Test-only negative control (`FactsConfig::sabotage` = `envrun`): the
+    /// captured variables only a closure writes are one for all runs of the
+    /// closure's maker, as without rule R-ENV-RUN.
+    pub env_run_off: bool,
+    /// Test-only negative control (`FactsConfig::sabotage` = `armcopy`): a
+    /// closure that reaches its maker's result only through a copy made in
+    /// an arm of a conditional does not make the function a closure maker,
+    /// as before.
+    pub arm_copy_off: bool,
+    /// The nodes of a body that hold its active function object (ECMA-262
+    /// 9.4 execution contexts; `Expr::CurrentStepClosure`: the step an await
+    /// resumes). A run of a closure is one of its own function object, with
+    /// that object's environment, so its copy holds the run's token
+    /// (`CAP_ACTIVE`), never the template's.
+    pub active_fn: crate::pts::FxHashMap<FnIdx, Vec<NodeId>>,
     /// Negative control (`PERRY_FACTS_GATE_CALLEE=0`, or
     /// `PERRY_FACTS_SABOTAGE=gatecallee`): rule R-GATE-CALLEE off, a call
     /// through a DEADARM gate copy of a plain callee holder has one run
@@ -2943,6 +3007,12 @@ pub struct Model {
     /// run's rest array / `arguments` object is the template token again
     /// (an observation token: unsound).
     pub argsrun_off: bool,
+    /// Negative control (`PERRY_FACTS_ARGSFN=0`, or
+    /// `PERRY_FACTS_SABOTAGE=argsfn`): rule R-ARGS-FN off, the rest array /
+    /// `arguments` object of a run a layout, site or value keys is born per
+    /// (template, the run's birth context) again, shared by the runs of
+    /// every function value there (a join: sound, less exact).
+    pub argsfn_off: bool,
     /// Negative control (`PERRY_FACTS_ARGSKEY=0`, or
     /// `PERRY_FACTS_SABOTAGE=argskey`): rule R-ARGS-KEY off, a constant-index
     /// read `arguments[j]` keys no run (rule M3 sees parameters only).
@@ -4080,6 +4150,17 @@ pub struct Model {
     /// runtime's; it reaches `esc_raise` only when the program may register
     /// a process listener, which is handed the value.
     pub host_report: NodeId,
+    /// R-HOSTREPORT: what ends a Worker is read once more to be sent to the
+    /// parent (`builtins::worker_reports`): per read of the own properties, the
+    /// node of the getters it calls and the node of what they return. `None`:
+    /// the program constructs no Worker.
+    pub worker_report: Option<[(NodeId, NodeId); 3]>,
+    /// The throw regions of the modules only `import()` loads: the import
+    /// rejects with what they throw, but a Worker may run such a module too.
+    pub dynamic_raises: Vec<NodeId>,
+    /// Negative control `workerreport`: what ends a Worker has no reader
+    /// beside the printed report's.
+    pub worker_report_off: bool,
     /// W-HOST: the process object's `[[ProcessEvent]]`, what the realm emits
     /// on it beside reports: the `worker` event's Worker (worker_surface.rs
     /// `emit_process_worker_event`) and the object a program hands
@@ -4528,6 +4609,11 @@ pub struct Model {
     /// The interned string-constant sets (`StrSet`) and their index.
     pub str_sets: Vec<Box<[Atom]>>,
     pub str_set_index: crate::solve::strs::StrSetIndex,
+    /// Per set of `str_sets`: does it hold a span (`strs::SET_SPAN`), any
+    /// other entry (`strs::SET_ENTRY`).
+    pub(crate) str_set_class: Vec<u8>,
+    /// What the `+` rules made of large sets (`strs::SumMemo`).
+    pub(crate) sum_memo: crate::solve::strs::SumMemo,
     /// One source node per string literal atom (`Gen::str_literal`).
     pub str_literals: crate::pts::FxHashMap<Atom, NodeId>,
     /// For-in bodies that define a property under their key.
@@ -4605,6 +4691,9 @@ pub struct Model {
     pub require_parts: Option<(Tok, Tok)>,
     /// The GC-rooted ordinary object held in the realm's NULL_STUB_SLOT.
     pub unresolved_namespace: Option<Tok>,
+    /// The `prototype` object of a host function whose declaration describes
+    /// none (`builtins::host_prototype`), one for all of them.
+    pub host_prototype: Option<Tok>,
     /// The records the runtime's `link_parent` (`module_require.rs`) links
     /// to the requiring module's record (`builtins::cjs_linked`).
     pub cjs_linked: Option<NodeId>,

@@ -25,7 +25,13 @@ fn pipeline_sink_that_ends_before_its_source_is_no_success() {
     let source = scope.root_nanbox_f64(js_node_stream_readable_new(undef));
     let middle = scope.root_nanbox_f64(js_node_stream_passthrough_new(undef));
     let sink = scope.root_nanbox_f64(js_node_stream_writable_new(undef));
-    let list = |stages: &[f64]| scope.root_nanbox_f64(pipeline_stage_array(stages));
+    let list = |stages: &[f64]| {
+        let list = rooted_empty_array(&scope);
+        stages
+            .iter()
+            .for_each(|stage| rooted_array_push(&list, *stage));
+        list
+    };
     let direct = list(&[source.get_nanbox_f64(), sink.get_nanbox_f64()]);
     let through = list(&[
         source.get_nanbox_f64(),
@@ -697,7 +703,12 @@ fn readable_unshift_prepends_chunk_and_returns_hwm_signal() {
 
     let _ = js_node_stream_method_push(handle, string_value("world"));
     assert_eq!(
-        js_node_stream_method_unshift(handle, string_value("hello ")).to_bits(),
+        js_node_stream_method_unshift_encoded(
+            handle,
+            string_value("hello "),
+            f64::from_bits(TAG_UNDEFINED)
+        )
+        .to_bits(),
         TAG_TRUE
     );
     assert_eq!(js_node_stream_method_readable_length(handle), 11.0);
@@ -718,7 +729,12 @@ fn readable_unshift_prepends_chunk_and_returns_hwm_signal() {
     let low_hwm = js_node_stream_readable_new(box_pointer(opts as *const u8));
     let low_handle = raw_ptr_from_value(low_hwm) as i64;
     assert_eq!(
-        js_node_stream_method_unshift(low_handle, string_value("abc")).to_bits(),
+        js_node_stream_method_unshift_encoded(
+            low_handle,
+            string_value("abc"),
+            f64::from_bits(TAG_UNDEFINED)
+        )
+        .to_bits(),
         TAG_FALSE
     );
 }
@@ -731,7 +747,12 @@ fn readable_unshift_after_eof_before_end_prepends_chunk() {
     let _ = js_node_stream_method_push(handle, string_value("world"));
     let _ = js_node_stream_method_push(handle, f64::from_bits(TAG_NULL));
     assert_eq!(
-        js_node_stream_method_unshift(handle, string_value("hello ")).to_bits(),
+        js_node_stream_method_unshift_encoded(
+            handle,
+            string_value("hello "),
+            f64::from_bits(TAG_UNDEFINED)
+        )
+        .to_bits(),
         TAG_TRUE
     );
 

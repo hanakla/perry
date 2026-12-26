@@ -2,7 +2,7 @@
 //! and their statements.
 
 use anyhow::Result;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use swc_common::{BytePos, Span};
 
@@ -74,6 +74,8 @@ pub(super) struct Program {
     /// Classes whose objects' addresses become numbers, or the other way.
     pub addressed: RefCell<HashSet<u32>>,
     pub sites: RefCell<Sites>,
+    /// Some function starts a thread or waits for one.
+    pub has_threads: Cell<bool>,
     globals: Vec<ir::Global>,
 }
 
@@ -207,7 +209,7 @@ pub fn entries(sources: &[SourceFile<'_>]) -> std::result::Result<Vec<Entry>, Fi
                 Err((at, error.into()))
             };
             for (scalar, param) in params.iter().zip(&function.params) {
-                if matches!(scalar, Scalar::Structs(_) | Scalar::Arena) {
+                if matches!(scalar, Scalar::Structs(_) | Scalar::Arena | Scalar::Thread) {
                     return refuse(
                         "a regular file cannot pass this; pass an object of a native class \
                          that has it as a field",
@@ -215,7 +217,9 @@ pub fn entries(sources: &[SourceFile<'_>]) -> std::result::Result<Vec<Entry>, Fi
                     );
                 }
             }
-            if let Some(Scalar::Numbers(_) | Scalar::Structs(_) | Scalar::Arena) = result {
+            if let Some(Scalar::Numbers(_) | Scalar::Structs(_) | Scalar::Arena | Scalar::Thread) =
+                result
+            {
                 return refuse(
                     "a regular file cannot hold this; return an object of a native class \
                      that has it as a field",
@@ -313,7 +317,7 @@ pub fn lower_program(
             }
         }
     }
-    let functions = functions
+    let lowered = functions
         .iter()
         .map(|(at, function, signature)| {
             let symbol = (sources[*at].symbol)(&function.function.name);
@@ -336,13 +340,24 @@ pub fn lower_program(
     for class in program.addressed.take() {
         program.structs[class as usize].is_addressed = true;
     }
+    let header = match (library, &c_names) {
+        (Some(library), Some(names)) => {
+            let structs = &program.structs;
+            Some(super::header::text(
+                sources, library, &files, structs, &functions, names,
+            )?)
+        }
+        _ => None,
+    };
     Ok(NativeModule {
+        header,
         sites: (sources.iter())
             .any(|source| source.place.is_some())
             .then(|| program.sites.take().names),
+        has_threads: program.has_threads.get(),
         structs: program.structs,
         globals: program.globals,
-        functions,
+        functions: lowered,
     })
 }
 
@@ -403,7 +418,7 @@ impl<'a> File<'a> {
     }
 
     /// The type a variable is declared with in the source.
-    fn declared(&self, name: &str, ty: &Type, at: u32) -> Option<Scalar> {
+    pub(super) fn declared(&self, name: &str, ty: &Type, at: u32) -> Option<Scalar> {
         let is_typed = self.typed_variables.contains(&(at, name.to_string()));
         self.scalar(ty).filter(|_| is_typed)
     }
@@ -621,6 +636,7 @@ impl<'a> Body<'a> {
                     .find(|(_, element)| Scalar::from_name(element) == Some(*ty));
                 format!("`{}`", array.map_or("array", |(array, _)| array))
             }
+            Kind::Memory(Scalar::Thread) => "`Thread`".to_string(),
             Kind::Memory(_) => "`Arena`".to_string(),
             kind => kind.name().to_string(),
         }

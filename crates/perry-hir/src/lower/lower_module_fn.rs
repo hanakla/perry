@@ -629,6 +629,41 @@ pub fn lower_module_full_with_browser_context(
     assign_class_fields: bool,
     browser_code_type: Option<crate::BrowserCodeType>,
 ) -> Result<(Module, ClassId)> {
+    let class_ids = crate::ClassIds::sequential(start_class_id);
+    let module = lower_module_full_with_class_ids(
+        ast_module,
+        name,
+        source_file_path,
+        &class_ids,
+        resolved_types,
+        imported_class_fields,
+        imported_class_accessors,
+        is_entry_module,
+        is_external_module,
+        platform_globals,
+        assign_class_fields,
+        browser_code_type,
+    )?;
+    Ok((module, class_ids.next_sequential()))
+}
+
+/// Lower one module of a program, whose classes take their ids from the
+/// program's numbering.
+#[allow(clippy::too_many_arguments)]
+pub fn lower_module_full_with_class_ids(
+    ast_module: &ast::Module,
+    name: &str,
+    source_file_path: &str,
+    class_ids: &crate::ClassIds,
+    resolved_types: Option<std::collections::HashMap<u32, Type>>,
+    imported_class_fields: Option<&crate::ImportedClassFields>,
+    imported_class_accessors: Option<&crate::ImportedClassAccessors>,
+    is_entry_module: bool,
+    is_external_module: bool,
+    platform_globals: &[&str],
+    assign_class_fields: bool,
+    browser_code_type: Option<crate::BrowserCodeType>,
+) -> Result<Module> {
     let native_mode = crate::native_mode::check_module(ast_module, source_file_path)?;
     let _destruct_names = crate::lower_patterns::DestructNumbering::begin();
     crate::patched_builtins::begin_direct_calls(source_file_path);
@@ -683,8 +718,7 @@ pub fn lower_module_full_with_browser_context(
     // #7177: salt on the module NAME (checkout-invariant), not the absolute
     // source path, so the same source compiled from two directories emits the
     // same `__perry_cap_*` symbols.
-    let mut ctx =
-        LoweringContext::with_class_id_start_salted(source_file_path, name, start_class_id);
+    let mut ctx = LoweringContext::with_class_ids_salted(source_file_path, name, class_ids);
     ctx.platform_globals
         .extend(platform_globals.iter().map(|name| (*name).to_string()));
     // Static imports are hoisted. Register `perry/native` type and value
@@ -803,6 +837,7 @@ pub fn lower_module_full_with_browser_context(
     // Class definitions evaluated at most once keep their captured
     // environment with the class (`synthesize_class_captures`).
     ctx.run_once_class_spans = super::run_once::run_once_class_spans(ast_module);
+    ctx.type_only_names = super::type_only_names::find(ast_module);
     let early = super::early_class_use::spans(ast_module);
     ctx.run_once_class_spans
         .retain(|span| !early.contains(span));
@@ -1338,7 +1373,7 @@ pub fn lower_module_full_with_browser_context(
             }
             ctx.module_class_decl_names.insert(name.clone());
             if ctx.lookup_class(&name).is_none() {
-                let id = ctx.fresh_class();
+                let id = ctx.fresh_class(&name);
                 ctx.register_class(name.clone(), id);
             }
             // Collect static field/method names
@@ -1623,34 +1658,14 @@ pub fn lower_module_full_with_browser_context(
         let mut implicit_globals: Vec<Stmt> = ctx
             .sloppy_implicit_globals
             .iter()
-            .map(|(name, id)| {
-                // #5579: a `with`-set FALLBACK sloppy global (`with (o) { p1 =
-                // 'x1'; }`) must hoist as the HOLE sentinel, NOT `undefined`.
-                // The HOLE routes a later bare read through
-                // `js_with_implicit_read`, which resolves the name against the
-                // global object (so `globalThis.p1` set independently reads
-                // back) and only throws when it is genuinely unresolvable. A
-                // plain `undefined` hoist instead makes the read silently yield
-                // `undefined`. This module-scope hoist is the ONLY declaration
-                // site for the slot when the `with` is nested inside a function
-                // (the in-body HOLE init lands in the callee's own frame), so
-                // without this the function-nested cases regress
-                // (S12.10_A1.2/A1.3/A3.2). Plain sloppy implicit globals
-                // (`undeclared = 1` outside any `with`) keep the `undefined`
-                // hoist.
-                if ctx.with_sloppy_implicit_ids.contains_key(id) {
-                    with_implicit_unset_let(*id, name.clone())
-                } else {
-                    Stmt::Let {
-                        lexical: false,
-                        byte_offset: 0, /*HPOS*/
-                        id: *id,
-                        name: name.clone(),
-                        ty: Type::Any,
-                        mutable: true,
-                        init: Some(Expr::Undefined),
-                    }
-                }
+            .map(|(name, id)| Stmt::Let {
+                lexical: false,
+                byte_offset: 0, /*HPOS*/
+                id: *id,
+                name: name.clone(),
+                ty: Type::Any,
+                mutable: true,
+                init: Some(Expr::Undefined),
             })
             .collect();
         implicit_globals.append(&mut module.init);
@@ -1849,5 +1864,5 @@ pub fn lower_module_full_with_browser_context(
     module.local_source_spans = std::mem::take(&mut ctx.local_source_spans);
     module.module_lexical_ids = ctx.module_lexical_ids.clone();
 
-    Ok((module, ctx.next_class_id))
+    Ok(module)
 }

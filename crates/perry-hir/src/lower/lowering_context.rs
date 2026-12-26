@@ -150,8 +150,8 @@ pub struct LoweringContext {
     pub(crate) next_global_id: GlobalId,
     /// Counter for generating unique function IDs
     pub(crate) next_func_id: FuncId,
-    /// Counter for generating unique class IDs
-    pub(crate) next_class_id: ClassId,
+    /// The program's class numbering, for this module's classes
+    pub(crate) class_ids: crate::ModuleClassIds,
     /// Counter for generating unique enum IDs
     pub(crate) next_enum_id: EnumId,
     /// Counter for generating unique interface IDs
@@ -250,6 +250,7 @@ pub struct LoweringContext {
     /// Accessor names of classes other modules declare, shared like
     /// `imported_class_fields`; `class_accessor_names` wins over it.
     pub(crate) imported_class_accessors: Option<crate::ImportedClassAccessors>,
+    pub(crate) asked_classes: crate::class_accessors::AskedClasses,
     /// Enums: name -> (id, members with values)
     pub(crate) enums: Vec<(String, EnumId, Vec<(String, EnumValue)>)>,
     /// Enums declared inside a FUNCTION BODY, awaiting attachment to the
@@ -580,15 +581,6 @@ pub struct LoweringContext {
     /// lowering, so closures and later top-level reads share storage.
     pub(crate) sloppy_implicit_globals: Vec<(String, LocalId)>,
     pub(crate) sloppy_implicit_global_ids: HashSet<LocalId>,
-    /// Sloppy implicit globals minted as `with`-set FALLBACKS. Whether the
-    /// binding ever materialises is a runtime question (the with-env may own
-    /// the property and take the write), so these locals start as a HOLE
-    /// sentinel and bare reads route through `js_with_implicit_read` which
-    /// throws ReferenceError while unset. id → identifier name.
-    pub(crate) with_sloppy_implicit_ids: std::collections::HashMap<LocalId, String>,
-    /// (id, name) pairs whose sentinel-init `Stmt::Let` still needs to be
-    /// emitted ahead of the with statement currently being lowered.
-    pub(crate) pending_with_implicit_inits: Vec<(LocalId, String)>,
     /// Current function/closure nesting depth (`enter_scope` bumps this,
     /// `exit_scope` decrements). 0 == still at module top level.
     pub(crate) scope_depth: usize,
@@ -894,6 +886,8 @@ pub struct LoweringContext {
     /// `lookup_imported_func` does not answer for them; code that asks what a
     /// receiver's annotation names must consult this set too.
     pub(crate) type_only_import_names: HashSet<String>,
+    /// Names whose `export default` exports a type (`type_only_names::find`).
+    pub(crate) type_only_names: HashSet<String>,
     /// Local names the module's `import` declarations bind to a value, native
     /// modules included; see `LoweringContext::import_is_shadowed`.
     pub(crate) import_declaration_names: HashSet<String>,
