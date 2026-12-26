@@ -316,34 +316,6 @@ pub extern "C-unwind" fn js_collection_walk_entry(item: f64, count: i32) -> f64 
     pulled.get_nanbox_f64()
 }
 
-/// The value of the own `@@iterator` of an ordinary object. `None` when it has
-/// none, and for the receivers that [`get_iterator_or_throw`] iterates without
-/// calling a method: an arguments object and a built-in iterator.
-unsafe fn own_iterator_method(value: &crate::gc::RuntimeHandle<'_>) -> Option<f64> {
-    // An embedding host answers for the members of its own objects.
-    #[cfg(feature = "native-host-objects")]
-    if crate::gc::host_active() {
-        return None;
-    }
-    let header = crate::value::addr_class::pointer_value_header(value.get_nanbox_u64())?;
-    if crate::gc_type_is_not_object!(header.obj_type)
-        || header._reserved & crate::gc::OBJ_FLAG_ARGUMENTS != 0
-    {
-        return None;
-    }
-    let symbol = well_known_symbol("iterator");
-    if symbol.is_null() {
-        return None;
-    }
-    let symbol = f64::from_bits(crate::value::JSValue::pointer(symbol as *const u8).bits());
-    let slot = own_symbol_slot(value.get_nanbox_f64(), symbol)?;
-    let object = crate::value::js_nanbox_get_pointer(value.get_nanbox_f64()) as usize;
-    if crate::array::is_builtin_iterator_class_id(object) {
-        return None;
-    }
-    Some(slot.read(value.get_nanbox_f64()))
-}
-
 /// Consumers differ in how they describe a missing method. Probing for it
 /// before GetIterator would run a getter or Proxy trap twice.
 pub(crate) fn get_iterator_or_throw(val_f64: f64, missing: fn(f64) -> !) -> f64 {
@@ -359,11 +331,6 @@ pub(crate) fn get_iterator_or_throw(val_f64: f64, missing: fn(f64) -> !) -> f64 
     // original receiver, before any target or backing-store classification.
     if crate::proxy_hooks::proxy_is_proxy(val_h.get_nanbox_f64()) != 0 {
         return get_iterator_from_method(val_h.get_nanbox_f64())
-            .unwrap_or_else(|| missing(val_h.get_nanbox_f64()));
-    }
-    // An own member decides: no default iteration below applies then.
-    if let Some(method) = unsafe { own_iterator_method(&val_h) } {
-        return iterator_from_method(val_h.get_nanbox_f64(), method)
             .unwrap_or_else(|| missing(val_h.get_nanbox_f64()));
     }
     // `class X extends Array` — the instance is object-backed (a plain

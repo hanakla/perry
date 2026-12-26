@@ -1,1 +1,0 @@
-Opening an iterator on an object with its own `[Symbol.iterator]` reads that member first, before the checks for built-in iterables. A read of any own symbol-keyed property searches the keys of the object once instead of twice.
