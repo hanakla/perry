@@ -36,10 +36,7 @@ fn born(identity: Identity) -> Option<usize> {
 /// Past the unborn prototypes declared by `atoms`, nearest first, whose last
 /// one links to `parent` (`%Object.prototype%` when none).
 fn past(atoms: &[&[LayoutAtom]], parent: Option<usize>, name: &[u8]) -> Past {
-    if atoms
-        .iter()
-        .any(|atoms| declared_key(atoms, name) != DeclaredKey::Absent)
-    {
+    if declared_key(atoms.iter().copied().flatten(), name) != DeclaredKey::Absent {
         return Past::End;
     }
     let object = crate::array::object_prototype_addr_if_resolved();

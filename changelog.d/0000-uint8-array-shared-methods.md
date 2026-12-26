@@ -1,0 +1,1 @@
+A `Uint8Array` runs the methods of every typed-array kind instead of the byte bodies of `Buffer`, and `slice` of a typed array no longer clears the memory that it overwrites. `Buffer.prototype.fill` and `slice` borrowed for a `Uint8Array` are the ones of `Buffer`.

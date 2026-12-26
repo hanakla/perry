@@ -139,29 +139,42 @@ pub(crate) unsafe fn slice_with_length(
     let slice_len = end_idx.saturating_sub(start_idx);
     // 23.2.3.27 step 10: A = TypedArraySpeciesCreate(O, « count »).
     let choice = species::species_constructor(ta as usize, kind);
-    let result = species::species_create_length(&choice, kind, slice_len as usize);
-    if slice_len > 0 {
+    let result = match choice {
+        species::SpeciesChoice::Default => None,
+        species::SpeciesChoice::Custom(_) => Some(species::species_create_length(
+            &choice,
+            kind,
+            slice_len as usize,
+        )),
+    };
+    let ta = receiver.with_const_ptr::<TypedArrayHeader, _>(|ptr| ptr);
+    let count = if slice_len == 0 {
+        0
+    } else {
         // Species access can detach or shrink the source before the copy.
-        let ta = receiver.with_const_ptr::<TypedArrayHeader, _>(|ptr| ptr);
         let live = crate::buffer::store::validated_length(ta as usize);
-        let count = (slice_len as usize).min(live.saturating_sub(start_idx as usize));
-        if count == 0 {
-            return species::result_as_ptr(result);
-        }
-        if let species::SpeciesChoice::Default = choice {
-            // Fast same-kind path: raw byte-copy preserves exact element
-            // bits — e.g. Float NaN payloads (`slice/bit-precision`), which
-            // a load→f64→store round-trip would canonicalize.
-            let out = species::result_as_ptr(result);
-            let esz = elem_size_for_kind(kind);
-            let src = data_ptr(ta).add(start_idx as usize * esz);
-            let dst = data_ptr_mut(out);
-            ptr::copy_nonoverlapping(src, dst, count * esz);
-        } else {
-            species::copy_range_into(result, ta, start_idx as usize, count);
-        }
+        (slice_len as usize).min(live.saturating_sub(start_idx as usize))
+    };
+    if let Some(result) = result {
+        species::copy_range_into(result, ta, start_idx as usize, count);
+        return species::result_as_ptr(result);
     }
-    species::result_as_ptr(result)
+    // Same kind: a raw byte copy preserves exact element bits — e.g. Float NaN
+    // payloads (`slice/bit-precision`), which a load→f64→store round-trip would
+    // canonicalize.
+    use crate::buffer::store::{store_alloc, Init};
+    let init = if count == slice_len as usize {
+        Init::Uninit
+    } else {
+        Init::Zero
+    };
+    let out: *mut TypedArrayHeader = store_alloc(type_for_kind(kind), slice_len, init).cast();
+    if count > 0 {
+        let esz = elem_size_for_kind(kind);
+        let src = data_ptr(ta).add(start_idx as usize * esz);
+        ptr::copy_nonoverlapping(src, data_ptr_mut(out), count * esz);
+    }
+    out
 }
 
 /// `ta.reverse()` — in-place reversal; returns the same typed array.

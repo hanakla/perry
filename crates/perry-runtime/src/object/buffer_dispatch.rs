@@ -881,18 +881,9 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
     // write methods of a zero-length Buffer with a no-op to MEASURE a packet
     // before allocating it; dispatching the native method regardless would
     // write into the empty buffer and throw RangeError [ERR_OUT_OF_RANGE].
-    // The same walk of the bag answers whether the cell owns `constructor` or
-    // a [[Prototype]] link: the cell's half of the species proof that
-    // `slice` / `subarray` below take.
-    let [own_method, own_ctor, own_proto] = crate::buffer::store::bag_holds_each(
-        crate::buffer::store::bag(addr),
-        [
-            method_name.as_bytes(),
-            b"constructor",
-            crate::buffer::store::PROTOTYPE_KEY.as_bytes(),
-        ],
-    );
-    if own_method && own_lookup {
+    let bag = crate::buffer::store::bag(addr);
+    if own_lookup && !bag.is_null() && crate::buffer::store::bag_holds(bag, method_name.as_bytes())
+    {
         let own_scope = crate::gc::RuntimeHandleScope::new();
         let own_receiver = own_scope.root_nanbox_f64(buf_f64);
         let own = crate::buffer::buffer_read_own_prop(addr, method_name)
@@ -911,6 +902,18 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
             Ok(value) => value,
             Err(error) => crate::exception::rethrow_caught(error),
         };
+    }
+    // A `Uint8Array` has the methods of every typed-array kind. The names below
+    // are its own (`toHex`, ...), a missing member, or a `Buffer.prototype`
+    // method the program borrowed for it (`own_lookup` false).
+    if own_lookup && crate::gc::is_typed_array_type((*crate::buffer::store::header(addr)).obj_type)
+    {
+        let ta = addr as *mut crate::typedarray::TypedArrayHeader;
+        if let Some(value) =
+            super::native_call_method::dispatch_typed_array_method(ta, method_name, args)
+        {
+            return value;
+        }
     }
     // #BUFNS: an ArrayBuffer / SharedArrayBuffer / DataView is an ordinary
     // object. Every method call is the receiver's [[Get]] (own, then its
@@ -1024,17 +1027,6 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
         "inspect" => {
             crate::builtins::js_util_inspect(buf_f64, f64::from_bits(crate::value::TAG_UNDEFINED))
         }
-        // A `Uint8Array` takes `%TypedArray%.prototype.slice` / `subarray`
-        // (ToIntegerOrInfinity, TypedArraySpeciesCreate); a Node `Buffer`
-        // keeps its own same-brand result below.
-        "slice" | "subarray" if crate::buffer::is_uint8array_buffer(addr) => {
-            super::typed_array_proto_thunks::uint8_slice_method(
-                addr,
-                method_name,
-                args,
-                !own_ctor && !own_proto,
-            )
-        }
         "slice" | "subarray" => {
             let scope = crate::gc::RuntimeHandleScope::new();
             let buffer = scope.root_raw_mut_ptr(buf_ptr);
@@ -1048,13 +1040,8 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
             } else {
                 len
             };
-            let source_is_uint8array = crate::buffer::is_uint8array_buffer(addr);
             let result = buffer.with_mut_ptr::<crate::buffer::BufferHeader, _>(|buf| {
-                if method_name == "slice" && source_is_uint8array {
-                    crate::buffer::buffer_slice_copy(buf, start, end)
-                } else {
-                    crate::buffer::js_buffer_slice(buf, start, end)
-                }
+                crate::buffer::js_buffer_slice(buf, start, end)
             });
             // #10873 (ES2024 %TypedArray%.prototype.subarray): a subarray of a
             // length-tracking view taken WITHOUT an `end` is itself
@@ -1164,23 +1151,6 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
             let value = args
                 .first()
                 .unwrap_or_else(|| f64::from_bits(crate::value::TAG_UNDEFINED));
-            // A plain Uint8Array is a typed array: %TypedArray%.prototype.fill
-            // (reached through the typed-array hook, so a binary without typed
-            // arrays does not link it), not Buffer.prototype.fill.
-            if !crate::buffer::is_node_buffer(addr) {
-                let arg = |i: usize| args.get(i);
-                let result = crate::typedarray_hook_slots::js_typed_array_fill(
-                    buf_ptr as *mut crate::typedarray::TypedArrayHeader,
-                    value,
-                    arg(1).is_some() as i32,
-                    arg(1).unwrap_or(f64::NAN),
-                    arg(2).is_some() as i32,
-                    arg(2).unwrap_or(f64::NAN),
-                );
-                if !result.is_null() {
-                    return f64::from_bits(JSValue::pointer(result as *mut u8).bits());
-                }
-            }
             // `fill(string, [offset[, end]], encoding)`: the encoding takes the
             // place of the arguments left out before it.
             let is_string = |i: usize| args.get(i).is_some_and(is_buffer_dispatch_string);
@@ -1280,17 +1250,6 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
                 i32_num(crate::buffer::js_buffer_compare(buf_ptr, other))
             }
         }
-        // A plain `Uint8Array` (or a subclass instance) has
-        // `%TypedArray%.prototype`'s search methods: only a Number equal to an
-        // element matches, and the `fromIndex` is ToIntegerOrInfinity.
-        "indexOf" | "lastIndexOf" | "includes" if !crate::buffer::is_node_buffer(addr) => {
-            crate::object::typed_array_proto_thunks::dispatch_uint8_buffer_method(
-                addr,
-                method_name,
-                args,
-            )
-            .unwrap_or_else(|| f64::from_bits(crate::value::TAG_UNDEFINED))
-        }
         "indexOf" | "lastIndexOf" | "includes" => node_buffer_search(addr, method_name, args),
         "at" => crate::buffer::buffer_at(addr, arg_or_zero(0)),
         "swap16" => {
@@ -1383,18 +1342,7 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
         "valueOf" => f64::from_bits(JSValue::pointer(addr as *mut u8).bits()),
         // `buf.toLocaleString()` — Node delegates to toString() with no
         // args, which yields the utf8 decode. Match that.
-        //
-        // #8139: `Buffer.prototype.toLocaleString` is an OWN override on
-        // `Buffer`. A plain `Uint8Array` inherits
-        // `%TypedArray%.prototype.toLocaleString`, which is the element JOIN —
-        // `new Uint8Array([3,1,2]).toLocaleString()` is `"3,1,2"` in node, not
-        // the three raw bytes. Perry backs both with the same `BufferHeader`,
-        // so this arm must not claim a plain `Uint8Array`. Ask the
-        // receiver-kind question ABOVE the arm by declining here: the catch-all
-        // then delegates to `dispatch_uint8_buffer_method`, whose
-        // `toLocaleString` is already `uint8_join` (correct for bytes, which
-        // are all below the first digit-grouping boundary).
-        "toLocaleString" if !crate::buffer::is_uint8array_buffer(addr) => {
+        "toLocaleString" => {
             let str_ptr = crate::buffer::js_buffer_to_string(buf_ptr, 0);
             f64::from_bits(JSValue::string_ptr(str_ptr).bits())
         }
@@ -1402,19 +1350,10 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
         // user code, so this is always false (matches Node when `buf` is
         // a Buffer instance rather than `Buffer.prototype`).
         "isPrototypeOf" => i32_bool(0),
-        // A `Uint8Array` / `Uint8ClampedArray` (and Node `Buffer`, a Uint8Array
-        // subclass) reaches this buffer dispatcher via the dynamic
-        // `(ta as any).method(...)` path — `handle_methods` routes a
-        // registered-buffer receiver here before the `%TypedArray%.prototype`
-        // tower. The arms above only implement the Node `Buffer` API surface, so
-        // the inherited `%TypedArray%.prototype` iteration methods
-        // (`every`/`some`/`map`/`forEach`/`find`/`reduce`/…) fell through to this
-        // catch-all and silently returned `undefined` — never validating the
-        // callback (#5591: `every`/`some` must throw a `TypeError` for a
-        // non-callable callback) nor iterating. Delegate any method the Buffer
-        // API doesn't claim to the shared uint8 typed-array dispatcher (it
-        // validates callbacks and reads the typed store); it returns `None` for
-        // names it doesn't implement.
+        // The arms above are the Node `Buffer` API. The `%TypedArray%.prototype`
+        // iteration methods a Buffer inherits (`every`, `map`, ...) are the byte
+        // dispatcher's, which validates callbacks; it answers `None` for a name
+        // it does not implement.
         _ => {
             if super::typed_array_proto_thunks::is_typed_array_buffer(addr) {
                 if let Some(r) = super::typed_array_proto_thunks::dispatch_uint8_buffer_method(

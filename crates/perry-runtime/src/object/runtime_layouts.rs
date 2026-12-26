@@ -105,25 +105,22 @@ pub(crate) enum DeclaredKey {
     Other,
 }
 
-/// [`DeclaredKey`] of `name` in the declaration `atoms` (a layout's
-/// `ATOMS`). Reads the declaration only: no program definition of the
-/// layout is needed. Allocation-free.
-pub(crate) fn declared_key(atoms: &[LayoutAtom], name: &[u8]) -> DeclaredKey {
+/// [`DeclaredKey`] of `name` in the declaration `atoms`: a layout's `ATOMS`,
+/// or those of a prototype chain, nearest first. Reads the declaration only:
+/// no program definition of the layout is needed. Allocation-free.
+pub(crate) fn declared_key<'a>(
+    atoms: impl IntoIterator<Item = &'a LayoutAtom>,
+    name: &[u8],
+) -> DeclaredKey {
     let hash = atom_hash(name);
-    for &(atom, atom_hash, attrs, _) in atoms {
-        // SAFETY: a declaration's atoms are static image atoms.
-        if atom_hash != hash
-            || unsafe { crate::object::layout_desc::atom_bytes(atom) } != Some(name)
-        {
-            continue;
-        }
-        return if attrs == BUILTIN_METHOD && name != b"constructor" {
-            DeclaredKey::Method
-        } else {
-            DeclaredKey::Other
-        };
+    // SAFETY: a declaration's atoms are static image atoms.
+    match atoms.into_iter().find(|atom| {
+        atom.1 == hash && unsafe { crate::object::layout_desc::atom_bytes(atom.0) } == Some(name)
+    }) {
+        Some(atom) if atom.2 == BUILTIN_METHOD && name != b"constructor" => DeclaredKey::Method,
+        Some(_) => DeclaredKey::Other,
+        None => DeclaredKey::Absent,
     }
-    DeclaredKey::Absent
 }
 
 /// Does a declared key of `atoms` make its layout carry descriptors

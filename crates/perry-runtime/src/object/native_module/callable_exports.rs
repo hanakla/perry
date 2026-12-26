@@ -547,11 +547,6 @@ extern "C" fn buffer_prototype_method_thunk(
     let scope = crate::gc::RuntimeHandleScope::new();
     scope.root_nanbox_f64(f64::from_bits(this.bits()));
     let args = unsafe { scope.root_args_raw(args, argc) };
-    // The search methods keep `Buffer.prototype`'s arguments on a plain
-    // `Uint8Array` receiver too.
-    if matches!(*method, "indexOf" | "lastIndexOf" | "includes") {
-        return unsafe { crate::object::buffer_dispatch::node_buffer_search(addr, method, args) };
-    }
     // The [[Get]] that produced this closure already passed the receiver's
     // own members, so the body runs without consulting them again.
     unsafe {
