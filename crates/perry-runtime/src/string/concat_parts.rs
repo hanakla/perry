@@ -53,6 +53,9 @@ pub const CONCAT_PART_VALUE: u64 = u64::MAX;
 /// Must match `CONCAT_CHAIN_MAX_PARTS` in `perry-codegen`.
 pub(super) const MAX_PARTS: usize = 32;
 
+/// The bits that are clear in five ASCII bytes.
+const HIGH_BITS: u64 = 0x80_8080_8080;
+
 const STRING_HEADER_SIZE: usize = std::mem::size_of::<StringHeader>();
 
 #[inline(always)]
@@ -196,7 +199,7 @@ fn concat_collecting(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy)
     // SAFETY: a heap string and a literal write exactly their length.
     unsafe {
         if len <= SHORT_STRING_MAX_LEN {
-            let mut text = [0u8; 8];
+            let mut text = [0u8; SHORT_STRING_MAX_LEN];
             let written = write_operands(n, current, text.as_mut_ptr());
             if let Some(inline) = inline_string(text.as_ptr(), &written) {
                 return inline;
@@ -254,15 +257,17 @@ unsafe fn write_operands(
             copy_bytes_small(word.as_ptr(), out, word.len());
             (word.len(), word.len())
         } else {
-            let bytes = (slot.word & SHORT_STRING_DATA_MASK).to_le();
+            let bytes = slot.word & SHORT_STRING_DATA_MASK;
             // GC_STORE_AUDIT(POINTER_FREE): the bytes of an inline string.
-            out.cast::<u64>().write_unaligned(bytes);
+            out.cast::<u64>().write_unaligned(bytes.to_le());
             let len = value.short_string_len();
-            let (units, flags) = raw_string_metadata(out, len as u32);
-            if len != 0 {
+            if bytes & HIGH_BITS == 0 {
+                (len, len)
+            } else {
+                let (units, flags) = raw_string_metadata(out, len as u32);
                 written.flags = combine_string_flags(written.flags, flags);
+                (len, units as usize)
             }
-            (len, units as usize)
         };
         written.len += len;
         written.units += units;
@@ -273,15 +278,20 @@ unsafe fn write_operands(
 /// The text as an inline string, when it is ASCII and fits.
 ///
 /// # Safety
-/// `text` is valid for eight bytes.
+/// `text` is what `written` describes.
 #[inline(always)]
 unsafe fn inline_string(text: *const u8, written: &Written) -> Option<f64> {
     let len = written.len;
     if len > SHORT_STRING_MAX_LEN || written.units != len {
         return None;
     }
-    let bytes = u64::from_le(text.cast::<u64>().read_unaligned()) & ((1 << (len * 8)) - 1);
-    (bytes & 0x80_8080_8080 == 0).then(|| {
+    // Byte by byte: a word load would wait for the short stores that have just
+    // written the text.
+    let mut bytes = 0u64;
+    for i in 0..len {
+        bytes |= u64::from(*text.add(i)) << (i * 8);
+    }
+    (bytes & HIGH_BITS == 0).then(|| {
         f64::from_bits(SHORT_STRING_TAG | ((len as u64) << SHORT_STRING_LEN_SHIFT) | bytes)
     })
 }
