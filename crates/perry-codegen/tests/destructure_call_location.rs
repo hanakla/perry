@@ -168,3 +168,18 @@ fn no_call_location_without_debug_symbols() {
         "no js_set_call_location CALL should be emitted without --debug-symbols:\n{ir}"
     );
 }
+
+#[test]
+fn only_a_nullish_source_calls_the_coercible_check() {
+    let ir = String::from_utf8(
+        compile_module(&module_with_destructure_coercible(), base_opts()).unwrap(),
+    )
+    .expect("LLVM IR should be UTF-8");
+    let call = ir
+        .find("call double @js_require_object_coercible")
+        .expect("the throwing call");
+    let block = ir[..call].rfind("\ncoercible.throw").expect("its block");
+    assert!(!ir[block..call].contains("br "), "{ir}");
+    let after = ir[call..].lines().nth(1).unwrap_or_default();
+    assert!(after.contains("unreachable"), "{ir}");
+}
