@@ -1023,21 +1023,18 @@ pub(super) unsafe fn dispatch_handle(
             // above). #9098: do not claim `return`, `throw`, or another
             // non-intrinsic method here. They must reach the ordinary field /
             // prototype scans below so a user-installed method is invoked.
-            if (*obj).class_id == crate::collection_iter_object::MAP_ITERATOR_CLASS_ID
-                && crate::collection_iter_object::is_intrinsic_iterator_method(method_name)
+            if matches!(
+                (*obj).class_id,
+                crate::collection_iter_object::MAP_ITERATOR_CLASS_ID
+                    | crate::collection_iter_object::SET_ITERATOR_CLASS_ID
+            ) && crate::collection_iter_object::is_intrinsic_iterator_method(method_name)
             {
-                return Some(crate::collection_iter_object::dispatch_map_iterator_method(
-                    obj as *mut ObjectHeader,
-                    method_name,
-                ));
-            }
-            if (*obj).class_id == crate::collection_iter_object::SET_ITERATOR_CLASS_ID
-                && crate::collection_iter_object::is_intrinsic_iterator_method(method_name)
-            {
-                return Some(crate::collection_iter_object::dispatch_set_iterator_method(
-                    obj as *mut ObjectHeader,
-                    method_name,
-                ));
+                return Some(
+                    crate::collection_iter_object::dispatch_collection_iterator_method(
+                        obj as *mut ObjectHeader,
+                        method_name,
+                    ),
+                );
             }
             if (*obj).class_id == crate::string::STRING_ITERATOR_CLASS_ID {
                 return Some(crate::string::dispatch_string_iterator_method(
