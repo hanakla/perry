@@ -872,16 +872,62 @@ fn throw_iterator_method_not_callable() -> ! {
     crate::exception::throw_core(crate::error::CoreError::type_error(msg_str));
 }
 
-/// Is the builtin `%ArrayIteratorPrototype%` walk of an arguments object,
-/// typed array or byte view unobservable? The program's array-iteration
-/// facts prove no `Symbol.iterator` member was written and the iterator
-/// prototype was never named; with either bit set only the canonical `next`
-/// (and, for a member write, the protocol) keeps the element copy honest.
-pub(crate) fn intrinsic_array_like_iteration(member_is_own_intrinsic: bool) -> bool {
-    let facts = super::array_iteration_facts();
-    (member_is_own_intrinsic || facts & super::ITERATION_MEMBER_WRITABLE == 0)
-        && (facts & super::ITERATION_NEXT_REACHABLE == 0
-            || crate::object::iterator_prototypes::array_iterator_next_is_canonical())
+/// Is `%ArrayIteratorPrototype%.next` the builtin? A walk of an array-like by
+/// index then stands in for its `Array.prototype.values` iterator. The caller
+/// proves that its receiver's `@@iterator` is that function.
+pub(crate) fn intrinsic_array_like_iteration() -> bool {
+    super::array_iteration_facts() & super::ITERATION_NEXT_REACHABLE == 0
+        || crate::object::iterator_prototypes::array_iterator_next_is_canonical()
+}
+
+/// May the elements of the typed array or Buffer at `addr` be copied in place
+/// of its iteration? The program's facts cover the shared prototypes, but not
+/// a write to the cell itself: its own `@@iterator` and its own
+/// `[[Prototype]]` are in its property bag. Reading `.buffer` makes a bag too,
+/// and an instance of a subclass has a prototype there, so the keys on the way
+/// to a builtin prototype decide. Runs no program code: a link that is no
+/// ordinary object ends the walk.
+///
+/// # Safety
+/// `addr` is a live typed array or byte cell.
+pub(super) unsafe fn typed_array_iterates_as_born(addr: usize) -> bool {
+    use crate::buffer::store::{bag, bag_get, PROTOTYPE_KEY};
+    use crate::object::shaped_symbols::position;
+    if super::array_iteration_facts() & super::ITERATION_MEMBER_WRITABLE != 0
+        || !intrinsic_array_like_iteration()
+    {
+        return false;
+    }
+    let bag = bag(addr);
+    if bag.is_null() {
+        return true;
+    }
+    let iterator = crate::symbol::well_known_symbol_if_cached("iterator") as usize;
+    if position(bag, iterator).is_some() {
+        return false;
+    }
+    let mut link = bag_get(addr, PROTOTYPE_KEY).map(f64::to_bits);
+    if link.is_none() {
+        return true;
+    }
+    for _ in 0..32 {
+        let object = link.filter(|&bits| {
+            crate::value::addr_class::pointer_value_header(bits)
+                .is_some_and(|header| crate::gc_type_is_object!(header.obj_type))
+        });
+        let Some(bits) = object else {
+            return false;
+        };
+        let proto = (bits & crate::value::POINTER_MASK) as usize;
+        if crate::object::is_typed_array_prototype(proto) {
+            return true;
+        }
+        if position(proto as *const crate::object::ObjectHeader, iterator).is_some() {
+            return false;
+        }
+        link = crate::object::prototype_chain::object_static_prototype(proto);
+    }
+    false
 }
 
 /// May the elements of arguments object `obj` be copied in place of its
@@ -891,7 +937,7 @@ pub(crate) fn intrinsic_array_like_iteration(member_is_own_intrinsic: bool) -> b
 /// # Safety
 /// `obj` is a live arguments object.
 pub(super) unsafe fn arguments_walk_is_intrinsic(obj: *const crate::object::ObjectHeader) -> bool {
-    crate::object::arguments_iterate_as_born(obj) && intrinsic_array_like_iteration(true)
+    crate::object::arguments_iterate_as_born(obj) && intrinsic_array_like_iteration()
 }
 
 pub(crate) fn array_from_spread_value(value: f64) -> *mut ArrayHeader {
@@ -1092,7 +1138,7 @@ fn spread_values_into(
     // the builtin walk only while the program's iteration facts prove it;
     // otherwise the view takes the protocol like any other iterable.
     if crate::buffer::is_byte_indexed_buffer(raw_ptr()) {
-        if intrinsic_array_like_iteration(false) {
+        if unsafe { typed_array_iterates_as_born(raw_ptr()) } {
             return (
                 crate::buffer::buffer_to_array(raw_ptr() as *const crate::buffer::BufferHeader),
                 false,
@@ -1179,7 +1225,7 @@ fn spread_values_into(
         );
     }
     if crate::typedarray_hook_slots::lookup_typed_array_kind(raw_ptr()).is_some()
-        && intrinsic_array_like_iteration(false)
+        && unsafe { typed_array_iterates_as_born(raw_ptr()) }
     {
         return (
             crate::typedarray_hook_slots::typed_array_to_array(
