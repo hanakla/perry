@@ -59,11 +59,10 @@ console.log(parts.join(","));
 "#;
 
 /// The fused `"literal" + value` helper a site without the lane calls: the
-/// literal-operand form (`js_string_concat_lit_value_box`, rodata prefix,
-/// b1293bcd2d) where the left operand is a source literal, the boxed-prefix
-/// form otherwise.
+/// register form for a prefix of at most eight ASCII bytes, the boxed-prefix
+/// form where the left operand is no source literal.
 fn fused_literal_prefix_calls(ir: &str) -> usize {
-    call_count(ir, "js_string_concat_lit_value_box") + call_count(ir, "js_string_concat_value_box")
+    call_count(ir, "js_string_concat_parts_short_2") + call_count(ir, "js_string_concat_value_box")
 }
 
 fn compile(dir: &Path, source: &str, extra_env: &[(&str, &str)]) -> (PathBuf, String) {

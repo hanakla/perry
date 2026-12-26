@@ -22,7 +22,7 @@ fn make_ir(source: &str) -> String {
 fn concatenations(ir: &str) -> (usize, usize) {
     let results: Vec<&str> = ir
         .lines()
-        .filter(|line| line.contains("@js_dynamic_string_or_number_add("))
+        .filter(|line| line.contains("call double @js_string_concat_parts"))
         .filter_map(|line| line.trim().split(" = ").next())
         .collect();
     let used = results

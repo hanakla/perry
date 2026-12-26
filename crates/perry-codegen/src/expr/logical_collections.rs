@@ -986,6 +986,31 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
         }
 
         // -------- String(value) coercion --------
+        // A direct operand of a concatenation chain keeps a number as it is
+        // (`lower_string_concat/concat_operand.rs`).
+        Expr::StringCoerce(operand)
+            if crate::lower_string_concat::concat_operand::is_chain_operand(expr) =>
+        {
+            let v = lower_expr(ctx, operand)?;
+            Ok(crate::lower_string_concat::emit_convert_tested(
+                ctx,
+                &v,
+                "js_string_coerce_box",
+            ))
+        }
+        // A declared string is almost never a number, so it takes the shorter
+        // test of the general arm below.
+        Expr::TemplateStringCoerce(operand)
+            if crate::lower_string_concat::concat_operand::is_chain_operand(expr)
+                && !crate::type_analysis::is_declared_string_expr(ctx, operand) =>
+        {
+            let v = lower_expr(ctx, operand)?;
+            Ok(crate::lower_string_concat::emit_convert_tested(
+                ctx,
+                &v,
+                "js_template_string_coerce_box",
+            ))
+        }
         // The `_box` twins return the result NaN-boxed (#10762): a number whose
         // text fits `SHORT_STRING_MAX_LEN` is an SSO immediate, so `String(i)`
         // and `${i}` allocate nothing for it. The result is therefore

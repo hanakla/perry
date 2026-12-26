@@ -174,6 +174,72 @@ pub(crate) fn arena_alloc_gc_no_collect(size: usize, align: usize, obj_type: u8)
     unsafe { init_young_header(raw, total, obj_type) }
 }
 
+/// The cell the next nursery birth will occupy, for a caller that learns the
+/// cell's size by writing its payload. Nothing is allocated until
+/// [`OpenYoungCell::claim`]; a cell that is dropped leaves no trace.
+pub(crate) struct OpenYoungCell {
+    state: *mut InlineArenaState,
+    raw: *mut u8,
+    room: usize,
+    birth_flags: u8,
+}
+
+/// The open nursery cell when `room` bytes, header included, are free in the
+/// block. The contract is [`arena_alloc_gc_no_collect`]'s: this neither
+/// collects nor reserves, and the caller falls back on `None`.
+#[inline(always)]
+pub(crate) fn open_young_cell(room: usize) -> Option<OpenYoungCell> {
+    #[cfg(feature = "external-gc")]
+    if crate::gc::host_active() {
+        return None;
+    }
+    if !super::alloc_sample::runtime_bump_permitted()
+        || crate::gc::hot_arena_free_list_nonempty().get()
+    {
+        return None;
+    }
+    let state = crate::arena::hot_inline_state();
+    // SAFETY: `state` is this thread's own bump cursor, and `raw` stays inside
+    // the block because `offset + room` does.
+    unsafe {
+        if (*state).data.is_null() || (*state).offset.saturating_add(room) > (*state).size {
+            return None;
+        }
+        Some(OpenYoungCell {
+            state,
+            raw: (*state).data.add((*state).offset),
+            room,
+            birth_flags: crate::gc::gc_birth_extra_flags(),
+        })
+    }
+}
+
+impl OpenYoungCell {
+    /// Where the payload goes: `room - GC_HEADER_SIZE` writable bytes.
+    #[inline(always)]
+    pub(crate) fn payload(&self) -> *mut u8 {
+        // SAFETY: `room` covers the header.
+        unsafe { self.raw.add(crate::gc::GC_HEADER_SIZE) }
+    }
+
+    /// Allocate the cell with a payload of `size` bytes and return the payload.
+    ///
+    /// # Safety
+    /// The padded size is at most `room` and below the large-object cutoff, and
+    /// no allocation or collection ran since [`open_young_cell`].
+    #[inline(always)]
+    pub(crate) unsafe fn claim(self, size: usize, obj_type: u8) -> *mut u8 {
+        let total = gc_padded_total_size(size, 8);
+        debug_assert!(total <= self.room);
+        debug_assert!(!crate::gc::is_large_object_total_size_for_type(
+            total, obj_type
+        ));
+        debug_assert_eq!((*self.state).data.add((*self.state).offset), self.raw);
+        (*self.state).offset += total;
+        init_young_header_coloured(self.raw, total, obj_type, self.birth_flags)
+    }
+}
+
 /// [`arena_alloc`] minus its collection point: serve the request from the
 /// block that is already open, or return null.
 ///
@@ -821,12 +887,22 @@ thread_local! {
 /// and kinds requiring exact starts still update the R2 region bitmap.
 #[inline(always)]
 unsafe fn init_young_header(raw: *mut u8, total: usize, obj_type: u8) -> *mut u8 {
+    init_young_header_coloured(raw, total, obj_type, crate::gc::gc_birth_extra_flags())
+}
+
+/// [`init_young_header`] for a caller that has read the live birth colour.
+#[inline(always)]
+unsafe fn init_young_header_coloured(
+    raw: *mut u8,
+    total: usize,
+    obj_type: u8,
+    birth_flags: u8,
+) -> *mut u8 {
     use crate::gc::{GcHeader, GC_FLAG_ARENA, GC_HEADER_SIZE};
     let header = raw as *mut GcHeader;
     // GcHeader is exactly eight initialized bytes with no padding. Write its
     // native image as one aligned word, as generated class births do; an
     // aggregate write otherwise lowers to four separate stores on x86-64.
-    let birth_flags = crate::gc::gc_birth_extra_flags();
     let image = std::mem::transmute::<GcHeader, u64>(GcHeader {
         obj_type,
         gc_flags: GC_FLAG_ARENA | birth_flags,

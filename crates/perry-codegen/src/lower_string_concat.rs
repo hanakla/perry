@@ -12,6 +12,8 @@
 //! is `pub(crate)` rather than private because three of the dispatch arms above
 //! call it.
 
+pub(crate) mod concat_operand;
+
 use anyhow::{anyhow, Result};
 use perry_hir::Expr;
 
@@ -717,6 +719,16 @@ fn coerce_concat_body(
         if let Expr::String(prefix) = left {
             if !prefix.is_empty() && prefix.is_ascii() && prefix.len() < (1 << 31) {
                 if let Some(literal) = chain_literal_part(ctx, left) {
+                    // A literal that fits a register takes the entry that
+                    // reads none of its bytes from memory. The memo belongs to
+                    // the other one.
+                    if literal.short_word.is_some() && !literal.memo_eligible {
+                        let args = [
+                            ConcatPartArg::Literal(literal),
+                            ConcatPartArg::Value(r_box.to_string()),
+                        ];
+                        return emit_chain_parts(ctx, &[left, right], &args);
+                    }
                     return Ok(ctx.block().call(
                         DOUBLE,
                         "js_string_concat_lit_value_box",
@@ -916,62 +928,25 @@ pub(crate) fn flatten_string_add_chain<'a>(
 /// One per-function buffer is shared across all chain call sites — fine
 /// because each chain call writes its parts and immediately calls into
 /// the runtime helper before any other call site can clobber the slots.
-/// Drop a `StringCoerce` wrapper the chain helper's own formatting makes
-/// redundant.
+/// Drop a `ToString` wrapper the parts entry's own formatting makes redundant.
 ///
 /// The template desugaring wraps every substitution in `TemplateStringCoerce` so it is
-/// toString-first rather than `+`'s valueOf-first (#6078). But
-/// `js_string_concat_chain` formats each part itself, and for two kinds of part
-/// its formatting IS `ToString`: a value already proven a string (the coercion
-/// is the identity) and a number that cannot be a heap pointer — the helper
-/// runs `format_number_into`, which `stack_number_formatting_matches_js_format_f64`
-/// pins to `js_format_f64`, i.e. `Number::toString` including the ryu-js
-/// tie-break and the exponent thresholds (#3987).
+/// toString-first rather than `+`'s valueOf-first (#6078). For a value already
+/// proven a string the coercion is the identity, and for a number that cannot
+/// be a heap pointer the parts entry writes `Number::toString` itself
+/// (`stack_number_formatting_matches_js_format_f64` pins the text).
 ///
-/// For those, the wrapper only mints an intermediate heap string for the helper
-/// to copy and immediately drop: `` `${s}:${n}` `` spent 338 instructions per
-/// call in `js_number_to_string` -> `js_string_from_bytes_with_capacity` ->
-/// `string_storage_alloc` doing exactly that.
-///
-/// The non-pointer-by-construction arm covers a value the codegen dataflow
-/// itself proved numeric (an integer-range local, a raw i32 counter slot).
-/// [`crate::type_analysis::is_declared_number_expr`] widens this to a
-/// DECLARED-only `number` local too — a plain `n: number` parameter that
-/// codegen has no runtime or dataflow proof for, only the erased annotation
-/// (#8105-shaped: the overwhelmingly common template-substitution shape, and
-/// the one `stable_local_type_proof` never covers for an ordinary
-/// unspecialized function body, since that map starts empty precisely so a
-/// lying annotation can't be mistaken for a proof). Trusting it here is sound
-/// for the SAME reason `is_declared_string_expr` already trusts a declared
-/// `string` a few call sites up the stack (`expr/binary.rs`): the receiving
-/// helper does its own tag dispatch, not `js_string_concat_chain`'s directly.
-/// Every one of `js_string_coerce`'s non-plain-number arms — pointer,
-/// short-string, BigInt, int32 class-ref — either returns a literal
-/// ("undefined"/"null"/"true"/"false") that `js_string_concat_chain`'s
-/// classify loop's fallback ALSO returns, or forwards to the exact same
-/// `js_jsvalue_to_string`/`js_string_materialize_to_heap` that classify loop
-/// fallback calls too. So for a lying `number` annotation whose runtime value
-/// is anything else, `js_string_concat_chain` reproduces `js_string_coerce`'s
-/// output byte-for-byte via that shared fallback — only a genuine number (the
-/// overwhelmingly common case) additionally gets the fast, allocation-free
-/// `format_number_into` path instead of a throwaway heap string. Only an
-/// object with `valueOf`/`toString` needs its own live-dataflow proof rather
-/// than the declared check, because `String(obj)` and `+`'s ToPrimitive can
-/// disagree — but `js_string_coerce`'s object arm ITSELF forwards to
-/// `js_jsvalue_to_string`, matching classify loop's fallback exactly, so even
-/// that case stays correct for explicit String coercion. Template coercion
-/// cannot use declared-number trust: a lying annotation may contain a Symbol,
-/// which implicit ToString must reject before the concat helper sees it.
+/// Only a proof drops the wrapper. An erased `number` annotation may hold an
+/// object, whose `toString` has to run before the next operand is evaluated,
+/// or a Symbol; such an operand is tested where it is evaluated instead
+/// (`concat_operand.rs`).
 fn chain_part_without_redundant_coerce<'a>(ctx: &FnCtx<'_>, part: &'a Expr) -> &'a Expr {
-    let (inner, is_template) = match part {
-        Expr::StringCoerce(inner) => (inner, false),
-        Expr::TemplateStringCoerce(inner) => (inner, true),
-        _ => return part,
+    let (Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner)) = part else {
+        return part;
     };
     let is_string = crate::type_analysis::string_value_is_runtime_guaranteed(ctx, inner);
-    let is_plain_number = (crate::type_analysis::is_numeric_expr(ctx, inner)
-        && crate::expr::expr_produces_non_pointer_bits_by_construction(ctx, inner))
-        || (!is_template && crate::type_analysis::is_declared_number_expr(ctx, inner));
+    let is_plain_number = crate::type_analysis::is_numeric_expr(ctx, inner)
+        && crate::expr::expr_produces_non_pointer_bits_by_construction(ctx, inner);
     if is_string || is_plain_number {
         inner
     } else {
@@ -1001,6 +976,8 @@ pub(crate) struct LiteralPart {
     /// The literal's header would pass the concat memo's admission test: it is
     /// created at run time, not placed in the program image.
     memo_eligible: bool,
+    /// The text as a little-endian word, when it is at most eight ASCII bytes.
+    short_word: Option<u64>,
 }
 
 /// One operand of `js_string_concat_parts`.
@@ -1039,13 +1016,61 @@ pub(crate) fn chain_literal_part(ctx: &mut FnCtx<'_>, part: &Expr) -> Option<Lit
         byte_len: entry.byte_len,
         utf16_len,
         memo_eligible: !ctx.strings.image_literals(),
+        short_word: short_ascii_word(text),
     })
+}
+
+fn short_ascii_word(text: &str) -> Option<u64> {
+    if !text.is_ascii() || text.len() > 8 {
+        return None;
+    }
+    let mut bytes = [0; 8];
+    bytes[..text.len()].copy_from_slice(text.as_bytes());
+    Some(u64::from_le_bytes(bytes))
+}
+
+/// The arguments of `js_string_concat_parts_short_{2,3}`: two words per
+/// operand, `{bits, -1}` for a value and `{text, length}` for a literal. `None`
+/// when the entries do not take this many operands or a literal this long.
+fn short_parts_args(ctx: &mut FnCtx<'_>, parts: &[ConcatPartArg]) -> Option<Vec<String>> {
+    let long_literal = |part: &ConcatPartArg| matches!(part, ConcatPartArg::Literal(literal) if literal.short_word.is_none());
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(long_literal) {
+        return None;
+    }
+    let mut args = Vec::with_capacity(2 * parts.len());
+    for part in parts {
+        match part {
+            ConcatPartArg::Value(value) => {
+                args.push(ctx.block().bitcast_double_to_i64(value));
+                args.push("-1".to_string());
+            }
+            ConcatPartArg::Literal(literal) => {
+                args.push((literal.short_word? as i64).to_string());
+                args.push(literal.byte_len.to_string());
+            }
+        }
+    }
+    Some(args)
 }
 
 /// Whether `part` is a source string literal `chain_literal_part` accepts.
 pub(crate) fn is_chain_literal(part: &Expr) -> bool {
     matches!(part, Expr::String(text)
         if text.len() < (1 << 31) && text.encode_utf16().count() < (1 << 31))
+}
+
+/// A non-empty literal operand of a two-operand `+`. The empty string is left
+/// out: `"" + s` is `s` itself, and the parts entry would copy it.
+pub(crate) fn is_text_literal(part: &Expr) -> bool {
+    is_chain_literal(part) && !matches!(part, Expr::String(text) if text.is_empty())
+}
+
+/// Two strings of which one is a `ToString` result: the parts entry writes a
+/// number's text without building that string.
+pub(crate) fn pair_has_coercion(parts: &[&Expr]) -> bool {
+    parts
+        .iter()
+        .any(|part| matches!(part, Expr::StringCoerce(_) | Expr::TemplateStringCoerce(_)))
 }
 
 /// The literal's address as a constant operand.
@@ -1085,9 +1110,10 @@ fn emit_value_needs_conversion(ctx: &mut FnCtx<'_>, bits: &str) -> String {
     blk.xor(crate::types::I1, &skip, "true")
 }
 
-/// `js_to_primitive_default_for_add(raw)` behind one inline test of the live
-/// bits: a plain number, heap string or inline string is its own primitive.
-fn emit_to_primitive_for_add_tested(ctx: &mut FnCtx<'_>, raw: &str) -> String {
+/// `convert(raw)` behind one inline test of the live bits: a plain number, heap
+/// string or inline string is its own primitive, and the parts entry takes it
+/// as it is.
+pub(crate) fn emit_convert_tested(ctx: &mut FnCtx<'_>, raw: &str, convert: &str) -> String {
     let bits = ctx.block().bitcast_double_to_i64(raw);
     let needs = emit_value_needs_conversion(ctx, &bits);
     let call_idx = ctx.new_block("cat.prim.call");
@@ -1098,9 +1124,7 @@ fn emit_to_primitive_for_add_tested(ctx: &mut FnCtx<'_>, raw: &str) -> String {
     ctx.block().cond_br(&needs, &call_label, &merge_label);
 
     ctx.current_block = call_idx;
-    let converted = ctx
-        .block()
-        .call(DOUBLE, "js_to_primitive_default_for_add", &[(DOUBLE, raw)]);
+    let converted = ctx.block().call(DOUBLE, convert, &[(DOUBLE, raw)]);
     let call_pred = ctx.block().label.clone();
     ctx.block().br(&merge_label);
 
@@ -1135,6 +1159,10 @@ fn chain_part_cannot_be_symbol(ctx: &FnCtx<'_>, part: &Expr, literal: bool) -> b
 }
 
 pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
+    concat_operand::with_chain_operands(parts, || lower_chain_parts(ctx, parts))
+}
+
+fn lower_chain_parts(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
     debug_assert!(parts.len() >= 2);
     debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
     let needs_primitive: Vec<bool> = parts
@@ -1182,7 +1210,7 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
                         lower_expr(ctx, parts[i])?
                     };
                     let value = if needs_primitive[i] {
-                        emit_to_primitive_for_add_tested(ctx, &raw)
+                        emit_convert_tested(ctx, &raw, "js_to_primitive_default_for_add")
                     } else {
                         raw
                     };
@@ -1221,7 +1249,7 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
                     ),
                 });
             }
-            Ok(emit_string_concat_parts(ctx, &lowered))
+            emit_chain_parts(ctx, parts, &lowered)
         });
     }
 
@@ -1240,18 +1268,123 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
                 None => ConcatPartArg::Value(value.clone()),
             })
             .collect();
-        Ok(emit_string_concat_parts(ctx, &args))
+        emit_chain_parts(ctx, parts, &args)
     })
 }
 
-/// Emit the parts buffer for `js_string_concat_parts`: two words per operand,
-/// `{bits, -1}` for a value and `{rodata address, byte_len | utf16_len << 32}`
-/// for a literal. The buffer is hoisted to the entry block like the chain's
-/// (issue #167).
+/// The operand of a `ToString` coercion, or the part itself.
+fn uncoerced(part: &Expr) -> &Expr {
+    match part {
+        Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner) => inner,
+        plain => plain,
+    }
+}
+
+/// The concatenation of `parts`, whose values are `args`. Two operands whose
+/// result may fit an inline string are joined at the site when it does: that
+/// needs no allocation, so it should not pay a call either.
+fn emit_chain_parts(
+    ctx: &mut FnCtx<'_>,
+    parts: &[&Expr],
+    args: &[ConcatPartArg],
+) -> Result<String> {
+    if !crate::expr::short_string::enabled() {
+        return Ok(emit_string_concat_parts(ctx, args));
+    }
+    match (parts, args) {
+        ([Expr::String(text), part], [_, ConcatPartArg::Value(value)]) => {
+            Ok(emit_literal_and_value(ctx, text, true, part, value, args))
+        }
+        ([part, Expr::String(text)], [ConcatPartArg::Value(value), _]) => {
+            Ok(emit_literal_and_value(ctx, text, false, part, value, args))
+        }
+        ([left, right], [ConcatPartArg::Value(a), ConcatPartArg::Value(b)]) => {
+            let a = emit_small_integer_as_text(ctx, left, a)?;
+            let b = emit_small_integer_as_text(ctx, right, b)?;
+            Ok(crate::expr::short_string::emit_concat_pair_or(
+                ctx,
+                &a,
+                &b,
+                |ctx| {
+                    let args = [a.clone(), b.clone()].map(ConcatPartArg::Value);
+                    emit_string_concat_parts(ctx, &args)
+                },
+            ))
+        }
+        _ => Ok(emit_string_concat_parts(ctx, args)),
+    }
+}
+
+/// `value`, or its text when `part` is a number and that text is an inline
+/// string.
+fn emit_small_integer_as_text(ctx: &mut FnCtx<'_>, part: &Expr, value: &str) -> Result<String> {
+    if !crate::type_analysis::is_numeric_expr(ctx, uncoerced(part)) {
+        return Ok(value.to_string());
+    }
+    let bits = crate::expr::number_to_string_inline::emit_small_integer_text_or_bits(ctx, value)?;
+    Ok(ctx.block().bitcast_i64_to_double(&bits))
+}
+
+/// `text + value` or `value + text`. The site tests `value` for what `part`
+/// may be, a small integer or an inline string. The operand of a plain `+` with
+/// no proof is not tested, which keeps those many sites small.
+fn emit_literal_and_value(
+    ctx: &mut FnCtx<'_>,
+    text: &str,
+    text_first: bool,
+    part: &Expr,
+    value: &str,
+    args: &[ConcatPartArg],
+) -> String {
+    // Five bytes leave no room for the operand.
+    let literal = crate::expr::short_string::canonical_literal(text).filter(|_| text.len() <= 4);
+    let Some(literal) = literal else {
+        return emit_string_concat_parts(ctx, args);
+    };
+    let inner = uncoerced(part);
+    let is_number = crate::type_analysis::is_numeric_expr(ctx, inner);
+    let is_coerced = matches!(part, Expr::StringCoerce(_) | Expr::TemplateStringCoerce(_));
+    let may_be_integer =
+        is_number || is_coerced && !crate::type_analysis::is_declared_string_expr(ctx, inner);
+    let may_be_text =
+        !is_number && crate::type_analysis::string_value_is_runtime_guaranteed(ctx, part);
+
+    let join_text = |ctx: &mut FnCtx<'_>| {
+        if !may_be_text {
+            return emit_string_concat_parts(ctx, args);
+        }
+        let (a, b) = if text_first {
+            (literal.as_str(), value)
+        } else {
+            (value, literal.as_str())
+        };
+        crate::expr::short_string::emit_concat_pair_or(ctx, a, b, |ctx| {
+            emit_string_concat_parts(ctx, args)
+        })
+    };
+    if !may_be_integer {
+        return join_text(ctx);
+    }
+    crate::expr::number_to_string_inline::emit_short_text_and_number(
+        ctx, text, text_first, value, join_text,
+    )
+}
+
+/// Emit the N-way concatenation of `parts`. Two or three operands whose
+/// literals are short travel in registers. Any others go through a buffer of
+/// two words per operand, `{bits, -1}` for a value and
+/// `{rodata address, byte_len | utf16_len << 32}` for a literal, hoisted to the
+/// entry block like the chain's (issue #167).
 pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartArg]) -> String {
     debug_assert!(parts.len() >= 2);
     debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
     let n = parts.len();
+    if let Some(args) = short_parts_args(ctx, parts) {
+        let args: Vec<_> = args.iter().map(|arg| (I64, arg.as_str())).collect();
+        return ctx
+            .block()
+            .call(DOUBLE, &format!("js_string_concat_parts_short_{n}"), &args);
+    }
     let buf_reg = ctx.func.alloca_entry_array(I64, 2 * CONCAT_CHAIN_MAX_PARTS);
     let blk = ctx.block();
     for (i, part) in parts.iter().enumerate() {
@@ -1273,20 +1406,19 @@ pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartA
     blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
     // A count the runtime has a specialized entry for takes it (the count is
     // then a constant of the callee); any other count takes the generic entry.
-    let result_handle = if (2..=5).contains(&n) {
+    if (2..=5).contains(&n) {
         blk.call(
-            I64,
+            DOUBLE,
             &format!("js_string_concat_parts_{n}"),
             &[(I64, &base_i64)],
         )
     } else {
         blk.call(
-            I64,
+            DOUBLE,
             "js_string_concat_parts",
             &[(I64, &base_i64), (I32, &n.to_string())],
         )
-    };
-    crate::expr::nanbox_string_result(blk, &result_handle)
+    }
 }
 
 /// Emit the shared stack-buffer + runtime-call core for values that have
