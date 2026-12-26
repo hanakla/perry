@@ -26,7 +26,7 @@ use anyhow::Result;
 use perry_hir::Expr;
 
 use super::own_override_guard::emit_own_override_branch;
-use crate::expr::{lower_expr, nanbox_string_inline, unbox_to_i64, FnCtx};
+use crate::expr::{lower_expr, nanbox_string_inline, FnCtx};
 use crate::rooting::{any_operand_may_collect, open_rooted_group, Repr};
 use crate::type_analysis::{
     is_array_expr, is_native_module_dynamic_index, is_numeric_expr, is_string_expr,
@@ -579,22 +579,14 @@ fn emit_receiver_kind_branch(
         // header-less Buffer whose preceding byte happens to match reaches
         // helpers that dispatch on Buffer / typed-array receivers first.)
         ReceiverKind::Array => {
-            const POINTER_TAG_TOP16: &str = "32765"; // 0x7FFD
-            const HANDLE_BAND_TOP: &str = crate::expr::receiver_range::HANDLE_BAND_TOP_LITERAL;
-            const HEAP_LIMIT: &str = "140737488355328"; // 2^47
             const GC_FLAG_FORWARDED_I8: &str = "-128"; // 0x80 as i8
             let header_idx = ctx.new_block("kindguard.array_header");
             let header_label = ctx.block_label(header_idx);
             let blk = ctx.block();
             let bits = blk.bitcast_double_to_i64(recv);
-            let tag = blk.lshr(I64, &bits, "48");
-            let is_pointer = blk.icmp_eq(I64, &tag, POINTER_TAG_TOP16);
-            let handle = unbox_to_i64(blk, recv);
-            let above_band = blk.icmp_ugt(I64, &handle, HANDLE_BAND_TOP);
-            let below_limit = blk.icmp_ult(I64, &handle, HEAP_LIMIT);
-            let in_heap = blk.and(I1, &above_band, &below_limit);
-            let candidate = blk.and(I1, &is_pointer, &in_heap);
-            blk.cond_br(&candidate, &header_label, generic_label);
+            let receiver = crate::expr::receiver_range::emit_fused_receiver_test(blk, &bits);
+            let handle = crate::expr::receiver_range::emit_handle(blk, &receiver.biased);
+            blk.cond_br(&receiver.is_object_pointer, &header_label, generic_label);
 
             ctx.current_block = header_idx;
             let blk = ctx.block();
