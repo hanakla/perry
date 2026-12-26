@@ -67,7 +67,9 @@ mod plan;
 mod verify;
 
 use self::bare::note;
-pub(crate) use self::bare::{try_lower_bare_get, try_lower_bare_put, try_lower_fact_add_tree};
+pub(crate) use self::bare::{
+    nothing_collects_since, try_lower_bare_get, try_lower_bare_put, try_lower_fact_add_tree,
+};
 use self::guard::{
     decode_slots, emit_body_guard_direct, emit_guard, emit_guard_word, emit_recheck_eq,
     emit_value_tests, field_i32, handle_of, has_static_supplier, lower_recv, static_class_name,
