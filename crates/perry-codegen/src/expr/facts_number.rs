@@ -139,7 +139,9 @@ pub(crate) fn operand(ctx: &FnCtx<'_>, e: &Expr) -> Option<Operand> {
     // That proof is stronger than the facts' kind mask, so the read must not
     // take the `Prim` lowering, whose `js_number_coerce` leaf is a call the
     // region verifier counts as one that may run JS.
-    if crate::stmt::region_loop::is_f64_read(ctx, e) {
+    if crate::stmt::region_loop::is_f64_read(ctx, e)
+        || crate::stmt::stable_packed_loop::has_numeric_index_fact(ctx, e)
+    {
         return Some(Operand::Number);
     }
     if super::number_shadow::is_shadowed(ctx, e) {
