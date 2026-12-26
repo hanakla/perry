@@ -263,10 +263,10 @@ fn binds_names_only(arr_pat: &ast::ArrayPat) -> bool {
 
 /// #10524: can `arr_pat` read its elements from `expr` without an iterator, by
 /// the static type of `expr`? A type whose value can still be an Array can. A
-/// `Set` can where the pattern is one that is read at once. Any other type (a
-/// primitive, a `Map`/generator instantiation, …) keeps the plain protocol:
-/// the runtime guard would always decline for it, so the fast arm would be
-/// dead code.
+/// `Set` or a string can where the pattern is one that is read at once. Any
+/// other type (a Number, a `Map`/generator instantiation, …) keeps the plain
+/// protocol: the runtime guard would always decline for it, so the fast arm
+/// would be dead code.
 fn may_be_read_without_iterator(
     ctx: &LoweringContext,
     arr_pat: &ast::ArrayPat,
@@ -290,12 +290,11 @@ fn may_be_read_without_iterator(
         | Type::Number
         | Type::Int32
         | Type::BigInt
-        | Type::String
-        | Type::StringLiteral(_)
         | Type::Symbol
         | Type::Never
         | Type::Function(_)
         | Type::Promise(_) => false,
+        Type::String | Type::StringLiteral(_) => binds_names_only(arr_pat),
         Type::Generic { base, .. } => match base.as_str() {
             "Array" | "ReadonlyArray" => true,
             "Set" | "ReadonlySet" => binds_names_only(arr_pat),

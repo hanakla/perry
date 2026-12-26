@@ -22,9 +22,9 @@
 //! read is then enough (`guarded_array::emit_dense_prefix_elements`). A default
 //! that runs no user code, or that belongs to the last element, is evaluated
 //! behind it; an `undefined` element with any other default fails the check as
-//! well. A `Set` with the intrinsic iterator is read at once under the same
-//! conditions (`js_iterable_pattern_elements`). When both fail, the statements above run
-//! unchanged. Where nothing can fail, they are not emitted.
+//! well. A string, or a `Set` with the intrinsic iterator, is read at once under
+//! the same conditions (`js_iterable_pattern_elements`). When both fail, the
+//! statements above run unchanged. Where nothing can fail, they are not emitted.
 
 use perry_hir::{CompareOp, Expr, Stmt};
 
@@ -325,8 +325,8 @@ fn is_private(ctx: &FnCtx<'_>, id: u32) -> bool {
         && crate::scope_env::access::slot(ctx, id).is_none()
 }
 
-/// What the pulls at `positions`, each below `count`, give for a `Set` with the
-/// intrinsic iterator. Every other source branches to `miss`.
+/// What the pulls at `positions`, each below `count`, give for a string or for a
+/// `Set` with the intrinsic iterator. Every other source branches to `miss`.
 fn emit_iterable_elements(
     ctx: &mut FnCtx<'_>,
     source: &str,
