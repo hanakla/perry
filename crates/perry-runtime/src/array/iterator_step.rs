@@ -154,17 +154,17 @@ pub unsafe extern "C-unwind" fn js_iterator_next_method(iter: f64) -> f64 {
 /// Get(iter, "next") of a rooted iterator. The answer is the member itself,
 /// never a method bound to `iter`: the Call that follows supplies the receiver.
 pub(super) unsafe fn iterator_next_method_rooted(iter: &crate::gc::RuntimeHandle<'_>) -> f64 {
-    use crate::object::field_get_set::runtime_read_site::object_receiver;
+    use crate::object::field_get_set::runtime_read_site::{object_receiver, probe, Answer, Key};
     if let Some(object) = object_receiver(iter.get_nanbox_f64()) {
-        let next = crate::runtime_state_key!(b"next");
         // Nothing before `%GeneratorPrototype%` on the chain has a property.
         if let Some(holder) = crate::object::sync_generator_next_owner(object) {
-            if let Some(method) = next.read_own(holder.cast_mut()) {
-                return method;
+            // A getter needs the iterator as its receiver: the read below runs it.
+            if let Some(Answer::Data(method)) = probe(holder, Key::Name(b"next")) {
+                return f64::from_bits(method);
             }
         }
         if !super::is_builtin_iterator_class_id(object as usize) {
-            return next.read_object(object);
+            return crate::runtime_state_key!(b"next").read_object(object);
         }
     }
     let raw = js_nanbox_get_pointer(iter.get_nanbox_f64()) as usize;
