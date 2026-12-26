@@ -195,10 +195,9 @@ fn drain_whole_buffer(stream: &RuntimeHandle<'_>, values: &RuntimeHandle<'_>) ->
         if count == 1 {
             return rooted_array_at(&decoded, 0);
         }
-        // `js_string_concat_chain` roots its parts before it allocates.
+        // `concat_values` roots its parts before it allocates.
         let parts: Vec<f64> = (0..count).map(|i| rooted_array_at(&decoded, i)).collect();
-        let result = crate::string::js_string_concat_chain(parts.as_ptr(), parts.len() as i32);
-        return f64::from_bits(JSValue::string_ptr(result).bits());
+        return crate::string::concat_values(&parts);
     }
 
     let mut bytes = Vec::new();

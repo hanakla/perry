@@ -6,7 +6,7 @@ fn inline(text: &[u8]) -> f64 {
 }
 
 fn chain(parts: &[f64]) -> *mut StringHeader {
-    js_string_concat_chain(parts.as_ptr(), parts.len() as i32)
+    crate::value::js_jsvalue_to_string(concat_values(parts))
 }
 
 fn bytes(s: *const StringHeader) -> Vec<u8> {
@@ -29,14 +29,11 @@ fn numeric_and_inline_operands_reach_no_collection_point() {
     // Warm the allocator using exactly the result size, then reload roots.
     let _ = chain(&parts());
     let parts = parts();
-    let hits = CONCAT_CHAIN_NO_COLLECT_HITS.with(|c| c.get());
     crate::arena::reset_gc_trigger_arena_probe();
     let before = crate::arena::gc_trigger_arena_calls();
-    let result = concat_chain_primitives::<4>(parts.as_ptr(), 4)
-        .expect("test premise: the warmed nursery must serve the result");
+    let result = chain(&parts);
     assert_eq!(bytes(result), "number=123456;é".as_bytes());
     assert_eq!(crate::arena::gc_trigger_arena_calls(), before);
-    assert_eq!(CONCAT_CHAIN_NO_COLLECT_HITS.with(|c| c.get()), hits + 1);
 }
 
 #[test]
@@ -112,16 +109,6 @@ fn primitive_chains_keep_wtf8_repair_and_raw_provenance() {
             assert_eq!(js_string_length(result), expected_len);
         }
     }
-}
-
-#[test]
-fn unsupported_values_are_refused_before_allocating_or_converting() {
-    let parts = [inline(b"x"), f64::from_bits(crate::value::TAG_UNDEFINED)];
-    crate::arena::reset_gc_trigger_arena_probe();
-    let before = crate::arena::gc_trigger_arena_calls();
-    assert!(concat_chain_primitives::<4>(parts.as_ptr(), 2).is_none());
-    assert_eq!(crate::arena::gc_trigger_arena_calls(), before);
-    assert_eq!(bytes(chain(&parts)), b"xundefined");
 }
 
 #[test]

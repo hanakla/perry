@@ -953,7 +953,7 @@ fn dynamic_add_leaf_windows(
 }
 
 /// May the flattened `p1 + p2 + … + pN` chain be handed to
-/// `js_string_concat_chain`, which formats EVERY part as a string? (#7837)
+/// `js_string_concat_parts`, which formats EVERY part as a string? (#7837)
 ///
 /// The fold reproduces the source tree `(((p1 + p2) + p3) …)` only when that
 /// tree really is all-concat. Exactly one node can fail that: `p1 + p2`. If
@@ -1610,7 +1610,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // N-way string concat fold (v0.5.771): when this is a
                 // chain of `a + b + c + ...` where every Add node has at
                 // least one statically-string operand, flatten the entire
-                // left-spine and emit a single `js_string_concat_chain`
+                // left-spine and emit a single `js_string_concat_parts`
                 // call. Saves N-1 intermediate StringHeader allocations
                 // per row in mixed-type CSV / log-line / template
                 // patterns. Only fires for chains of 3+ parts; smaller

@@ -1,5 +1,6 @@
 //! String concatenation: pairwise, fused with NaN-boxed value, and n-way chain.
 
+use super::concat_parts::{concat_values, MAX_PARTS};
 use super::intern::{
     concat_content_matches, fnv1a_concat, intern_slot, with_intern_table, INTERN_MAX_BYTE_LEN,
 };
@@ -1100,81 +1101,27 @@ pub extern "C" fn js_string_concat_value_box(prefix: *const StringHeader, value:
     f64::from_bits(crate::value::js_nanbox_string(ptr as i64).to_bits())
 }
 
-/// Ceiling on the per-call part count. Must match `CONCAT_CHAIN_MAX_PARTS` in
-/// `perry-codegen/src/lower_string_concat.rs`. The cap keeps the stack scratch
-/// bounded so a pathological fold cannot overflow the stack.
-const CONCAT_CHAIN_MAX_PARTS: usize = 32;
-
-/// N-way string concatenation.
-///
-/// Replaces a left-spine of `Binary { Add }` string-concat nodes with a
-/// single allocation. The pairwise form of `id + "," + name + "," + email + "," + score
-/// + "," + ternary + ",2026-05-09"` is nine nested `js_string_concat`
-/// calls — each allocates a fresh StringHeader, copies the accumulating
-/// prefix, then copies the next part. Total work is quadratic in the
-/// number of parts: 9 allocs, ~225 bytes copied per row for the
-/// `string_concat_csv` kernel.
-///
-/// This function does the entire chain in one pass:
-///   1. Walk the parts, recording (data_ptr, byte_len) for strings and
-///      formatting numbers into a small-int cache or per-part stack buffer.
-///   2. Sum the byte lengths.
-///   3. One arena allocation sized to the total.
-///   4. Copy each part's bytes into the destination.
-///
-/// `parts` is an array of `n` NaN-boxed `f64` values. The codegen-side
-/// fold in `Expr::Binary { Add }` flattens left-spines of string-typed
-/// adds and emits this call instead of the pairwise chain.
-///
-/// Returns a fresh shared (refcount=0) StringHeader. Callers NaN-box
-/// with STRING_TAG via the standard `nanbox_string_inline` helper.
-#[unsafe(no_mangle)]
-pub extern "C" fn js_string_concat_chain(parts: *const f64, n: i32) -> *mut StringHeader {
-    if crate::hot_diag::enum_on() {
-        crate::hot_diag::enum_with(|d| d.concat_chain_calls += 1);
-    }
-    let n = (n as usize).min(CONCAT_CHAIN_MAX_PARTS);
-    if n == 0 || parts.is_null() {
-        return crate::string::js_string_from_bytes(b"".as_ptr(), 0);
-    }
-
-    // ★ Size the stack scratch to the chain actually being built. One
-    // `MAX_PARTS = 32` shape made EVERY call pay ~2 KB of stack
-    // initialisation — the release disassembly opens `sub sp, sp, #0x7e0`,
-    // then `memset(sp+0x20, _, 0x400)` for `num_bufs`, then 32 `str xzr` for
-    // the handle array — whether the chain had 32 parts or 2. Real chains are
-    // 2-4 parts: `seen = seen + "[" + names[i] + "]"` in an environment-lookup
-    // loop is four, and was memsetting 2 KB per append.
-    if n <= 4 {
-        concat_chain_sized::<4>(parts, n)
-    } else if n <= 8 {
-        concat_chain_sized::<8>(parts, n)
-    } else {
-        concat_chain_sized::<CONCAT_CHAIN_MAX_PARTS>(parts, n)
-    }
-}
-
 /// N-way concat for `s = s + a + b + ...`, where `parts[0]` is an owner read
 /// of `s`. An all-heap-string chain can copy the suffix pieces straight into a
 /// unique accumulator, or allocate the complete result once when it cannot.
 /// Other value shapes retain the ordinary concat-chain semantics.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_append_chain(parts: *const f64, n: i32) -> *mut StringHeader {
-    let n = (n as usize).min(CONCAT_CHAIN_MAX_PARTS);
+    let n = (n as usize).min(MAX_PARTS);
     if n < 2 || parts.is_null() {
-        return js_string_concat_chain(parts, n as i32);
+        return concat_to_heap(parts, n);
     }
     if n <= 4 {
         append_chain_all_heap_strings::<4>(parts, n)
     } else if n <= 8 {
         append_chain_all_heap_strings::<8>(parts, n)
     } else {
-        append_chain_all_heap_strings::<CONCAT_CHAIN_MAX_PARTS>(parts, n)
+        append_chain_all_heap_strings::<MAX_PARTS>(parts, n)
     }
 }
 
 /// All-heap-string fast path for [`js_string_append_chain`]. Falling back to
-/// `js_string_concat_chain` preserves dynamic/SSO coercion and the `s + s`
+/// [`concat_values`] preserves dynamic/SSO coercion and the `s + s`
 /// overlap case without adding those branches to the hot copy loop.
 fn append_chain_all_heap_strings<const MAX_PARTS: usize>(
     parts: *const f64,
@@ -1189,11 +1136,11 @@ fn append_chain_all_heap_strings<const MAX_PARTS: usize>(
     for i in 0..n {
         let bits = unsafe { *parts.add(i) }.to_bits();
         if bits >> 48 != 0x7FFF {
-            return js_string_concat_chain(parts, n as i32);
+            return concat_to_heap(parts, n);
         }
         let piece = (bits & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader;
         if !is_valid_string_ptr(piece) || (i > 0 && piece == piece_ptrs[0]) {
-            return js_string_concat_chain(parts, n as i32);
+            return concat_to_heap(parts, n);
         }
         let blen = unsafe { (*piece).byte_len };
         piece_ptrs[i] = piece;
@@ -1283,6 +1230,16 @@ fn append_chain_all_heap_strings<const MAX_PARTS: usize>(
     }
 }
 
+/// The concatenation of `parts[..n]` as a heap string.
+fn concat_to_heap(parts: *const f64, n: usize) -> *mut StringHeader {
+    let values = if parts.is_null() {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(parts, n) }
+    };
+    crate::value::js_jsvalue_to_string(concat_values(values))
+}
+
 unsafe fn copy_heap_chain<const MAX_PARTS: usize>(
     piece_ptrs: &[*const StringHeader; MAX_PARTS],
     piece_lens: &[u32; MAX_PARTS],
@@ -1298,377 +1255,6 @@ unsafe fn copy_heap_chain<const MAX_PARTS: usize>(
             ptr::copy_nonoverlapping(string_data(piece_ptrs[i]), cursor, len);
             cursor = cursor.add(len);
         }
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-/// #7912 counter: how many chains took the unrooted fast path below. A gate
-/// that cannot see its subject run is not a gate — the unit tests assert this
-/// moves, so a refactor that quietly stops taking the fast path is red rather
-/// than "still correct, just slow again".
-    pub(crate) static CONCAT_CHAIN_NO_COLLECT_HITS: std::cell::Cell<u64> =
-        const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-#[inline]
-fn note_no_collect_hit() {
-    CONCAT_CHAIN_NO_COLLECT_HITS.with(|c| c.set(c.get() + 1));
-}
-
-#[cfg(not(test))]
-#[inline(always)]
-fn note_no_collect_hit() {}
-
-// Keep the established heap-only path ahead of primitive conversion: callers
-// with heap strings pay exactly its original admission and copy work.
-#[inline]
-fn concat_chain_all_heap_strings_no_collect<const MAX_PARTS: usize>(
-    parts: *const f64,
-    n: usize,
-) -> Option<*mut StringHeader> {
-    let mut piece_ptrs: [*const StringHeader; MAX_PARTS] = [std::ptr::null(); MAX_PARTS];
-    let mut piece_lens: [u32; MAX_PARTS] = [0; MAX_PARTS];
-    let mut piece_flags: u32 = STRING_FLAG_WTF8_VALIDATED;
-    let mut total_blen: u32 = 0;
-    let mut total_u16: u32 = 0;
-
-    // Admission scan FIRST, and it touches nothing but `parts`. A chain with
-    // a number, an SSO value or an object in it needs a different conversion
-    // path. It must reach that path having paid only n register compares,
-    // not n cold
-    // `StringHeader` loads it is about to throw away and redo.
-    // STRING_TAG = 0x7FFF; `is_valid_string_ptr` is a range test, no deref.
-    for i in 0..n {
-        let bits = unsafe { *parts.add(i) }.to_bits();
-        if bits >> 48 != 0x7FFF {
-            return None;
-        }
-        let ptr = (bits & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader;
-        if !is_valid_string_ptr(ptr) {
-            return None;
-        }
-        piece_ptrs[i] = ptr;
-    }
-
-    for i in 0..n {
-        // Mirrors the rooted loop exactly, including that an EMPTY part
-        // contributes no flags: `piece_flags |= flags` sits inside its
-        // `blen > 0` guard there, and a divergence here would be a
-        // silent WTF-8 behaviour change rather than a slowdown.
-        let ptr = piece_ptrs[i];
-        let blen = unsafe { (*ptr).byte_len };
-        if blen > 0 {
-            piece_lens[i] = blen;
-            piece_flags = combine_string_flags(piece_flags, unsafe { (*ptr).flags });
-            total_blen = total_blen.saturating_add(blen);
-            total_u16 = total_u16.saturating_add(unsafe { (*ptr).utf16_len });
-        }
-    }
-
-    super::check_string_length(total_u16 as usize);
-    let (ptr, mut cursor) = string_storage_alloc_no_collect(total_blen)?;
-    note_no_collect_hit();
-
-    unsafe {
-        init_string_header(ptr, total_u16, total_blen, total_blen, 0, piece_flags);
-        for i in 0..n {
-            let l = piece_lens[i] as usize;
-            if l == 0 {
-                continue;
-            }
-            ptr::copy_nonoverlapping(string_data(piece_ptrs[i]), cursor, l);
-            cursor = cursor.add(l);
-        }
-        Some(canonicalize_surrogate_pairs(ptr))
-    }
-}
-
-/// Primitive operands can be sized and converted without invoking user code
-/// or allocating a GC object. Keep numeric/inline-string bytes on the stack
-/// and borrow heap-string bytes until the no-collect allocation answers.
-/// A block-boundary refusal roots/reloads heap operands and reuses the stack
-/// conversions. Unsupported kinds retain the original general rooted path.
-#[inline]
-fn concat_chain_primitives<const MAX_PARTS: usize>(
-    parts: *const f64,
-    n: usize,
-) -> Option<*mut StringHeader> {
-    // Reject user conversions before touching headers or formatting numbers.
-    // Tagged integers retain the rooted path: they can represent class IDs.
-    for i in 0..n {
-        let bits = unsafe { *parts.add(i) }.to_bits();
-        let value = crate::value::JSValue::from_bits(bits);
-        if bits >> 48 == 0x7FFF {
-            if !is_valid_string_ptr((bits & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader) {
-                return None;
-            }
-        } else if !value.is_number() && !value.is_short_string() {
-            return None;
-        }
-    }
-
-    let mut scratch: [core::mem::MaybeUninit<[u8; 32]>; MAX_PARTS] =
-        [core::mem::MaybeUninit::uninit(); MAX_PARTS];
-    let mut piece_ptrs: [*const u8; MAX_PARTS] = [std::ptr::null(); MAX_PARTS];
-    let mut piece_lens: [u32; MAX_PARTS] = [0; MAX_PARTS];
-    let mut piece_flags = STRING_FLAG_WTF8_VALIDATED;
-    let mut total_blen: u32 = 0;
-    let mut total_u16: u32 = 0;
-    for i in 0..n {
-        let raw = unsafe { *parts.add(i) };
-        let value = crate::value::JSValue::from_bits(raw.to_bits());
-        let (blen, u16len) = if raw.to_bits() >> 48 == 0x7FFF {
-            let ptr = (raw.to_bits() & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader;
-            let blen = unsafe { (*ptr).byte_len };
-            // Empty operands contribute neither bytes nor provenance flags,
-            // exactly as in the rooted path.
-            if blen == 0 {
-                continue;
-            }
-            piece_ptrs[i] = string_data(ptr);
-            piece_flags = combine_string_flags(piece_flags, unsafe { (*ptr).flags });
-            (blen, unsafe { (*ptr).utf16_len })
-        } else {
-            let buf = scratch[i].write([0u8; 32]);
-            let (len, u16len) = if value.is_short_string() {
-                let mut bytes = [0u8; crate::value::SHORT_STRING_MAX_LEN];
-                let len = value.short_string_to_buf(&mut bytes);
-                buf[..len].copy_from_slice(&bytes[..len]);
-                let (units, flags) = raw_string_metadata(buf.as_ptr(), len as u32);
-                if len != 0 {
-                    piece_flags = combine_string_flags(piece_flags, flags);
-                }
-                (len, units)
-            } else {
-                let len = format_number_into(raw, buf);
-                (len, len as u32) // NumberToString is ASCII.
-            };
-            piece_ptrs[i] = buf.as_ptr();
-            (len as u32, u16len)
-        };
-        piece_lens[i] = blen;
-        total_blen = total_blen.saturating_add(blen);
-        total_u16 = total_u16.saturating_add(u16len);
-    }
-
-    // Some proves that the borrowed payloads remain valid. A refusal has
-    // moved nothing; root every heap operand before the collecting allocation
-    // and reuse the numeric/inline bytes instead of converting them again.
-    // The saturating sums keep an over-long total over the limit; it throws
-    // before any storage is reserved (the rooted copy below included).
-    super::check_string_length(total_u16 as usize);
-    let (ptr, mut cursor) = match string_storage_alloc_no_collect(total_blen) {
-        Some(result) => {
-            note_no_collect_hit();
-            result
-        }
-        None => {
-            return Some(concat_primitive_rooted_copy::<MAX_PARTS>(
-                parts,
-                n,
-                &mut piece_ptrs,
-                &piece_lens,
-                total_blen,
-                total_u16,
-                piece_flags,
-            ))
-        }
-    };
-    unsafe {
-        init_string_header(ptr, total_u16, total_blen, total_blen, 0, piece_flags);
-        for i in 0..n {
-            let len = piece_lens[i] as usize;
-            if len != 0 {
-                ptr::copy_nonoverlapping(piece_ptrs[i], cursor, len);
-                cursor = cursor.add(len);
-            }
-        }
-        // Joining primitive strings can create a surrogate pair; raw inputs
-        // can also contain interior pairs. Preserve the complete repair.
-        Some(canonicalize_surrogate_pairs(ptr))
-    }
-}
-
-/// The converted primitive bytes are stack-owned. Only heap-string payloads
-/// can move, so root their headers before allocation and reload them after it.
-#[cold]
-fn concat_primitive_rooted_copy<const MAX_PARTS: usize>(
-    parts: *const f64,
-    n: usize,
-    piece_ptrs: &mut [*const u8; MAX_PARTS],
-    piece_lens: &[u32; MAX_PARTS],
-    total_blen: u32,
-    total_u16: u32,
-    flags: u32,
-) -> *mut StringHeader {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let mut handles = [None; MAX_PARTS];
-    for i in 0..n {
-        let bits = unsafe { *parts.add(i) }.to_bits();
-        if bits >> 48 == 0x7FFF && piece_lens[i] != 0 {
-            handles[i] =
-                Some(scope.root_string_ptr((bits & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader));
-        }
-    }
-    let (result, mut cursor) = string_storage_alloc(total_blen);
-    unsafe {
-        init_string_header(result, total_u16, total_blen, total_blen, 0, flags);
-        for i in 0..n {
-            let len = piece_lens[i] as usize;
-            if len == 0 {
-                continue;
-            }
-            if let Some(handle) = handles[i] {
-                piece_ptrs[i] =
-                    handle.with_const_ptr::<StringHeader, _>(|piece| string_data(piece));
-            }
-            ptr::copy_nonoverlapping(piece_ptrs[i], cursor, len);
-            cursor = cursor.add(len);
-        }
-        canonicalize_surrogate_pairs(result)
-    }
-}
-
-/// The body of [`js_string_concat_chain`], monomorphised on the scratch-array
-/// size. `0 < n <= MAX_PARTS` and `!parts.is_null()` are preconditions the
-/// dispatcher establishes.
-///
-/// Heap strings first use their established no-collect path. Known primitive
-/// conversions are formatted once; other kinds use the general rooted path.
-fn concat_chain_sized<const MAX_PARTS: usize>(parts: *const f64, n: usize) -> *mut StringHeader {
-    debug_assert!(n > 0 && n <= MAX_PARTS);
-    if let Some(result) = concat_chain_all_heap_strings_no_collect::<MAX_PARTS>(parts, n) {
-        return result;
-    }
-    if let Some(result) = concat_chain_primitives::<MAX_PARTS>(parts, n) {
-        return result;
-    }
-    // Per-part scratch buffer for number formatting. 32 bytes is enough
-    // for any f64 string representation (max ~24 chars). Left UNINITIALISED:
-    // a slot becomes readable only via `MaybeUninit::write`, on exactly the
-    // two numeric arms, which are also the only arms that publish a
-    // `piece_ptrs[i]` into it — so the copy loop can never read an
-    // uninitialised slot.
-    let mut num_bufs: [core::mem::MaybeUninit<[u8; 32]>; MAX_PARTS] =
-        [core::mem::MaybeUninit::uninit(); MAX_PARTS];
-    // For each part: (ptr, len, flags). ptr is either a pointer into
-    // num_bufs[i] (numeric path) or null for a rooted string handle;
-    // len is the byte count; flags carries STRING_FLAG_HAS_LONE_SURROGATES
-    // if the part is a string with that flag set.
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let mut piece_string_handles = [None; MAX_PARTS];
-    let mut piece_ptrs: [*const u8; MAX_PARTS] = [std::ptr::null(); MAX_PARTS];
-    let mut piece_lens: [u32; MAX_PARTS] = [0; MAX_PARTS];
-    let mut piece_u16: [u32; MAX_PARTS] = [0; MAX_PARTS];
-    let mut piece_flags: u32 = STRING_FLAG_WTF8_VALIDATED;
-    let mut total_blen: u32 = 0;
-    let mut total_u16: u32 = 0;
-
-    // Slow-path string headers from js_jsvalue_to_string (need to keep
-    // the StringHeader alive for the duration; arena strings stay live
-    // since the GC won't run mid-FFI-call, and we won't trigger more
-    // allocations between formatting and copying).
-    for i in 0..n {
-        let value = unsafe { *parts.add(i) };
-        let bits = value.to_bits();
-        let tag = bits >> 48;
-
-        // STRING_TAG = 0x7FFF — heap string pointer in lower 48 bits.
-        if tag == 0x7FFF {
-            let ptr = (bits & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader;
-            if is_valid_string_ptr(ptr) {
-                let blen = unsafe { (*ptr).byte_len };
-                let u16len = unsafe { (*ptr).utf16_len };
-                let flags = unsafe { (*ptr).flags };
-                if blen > 0 {
-                    piece_string_handles[i] = Some(scope.root_string_ptr(ptr));
-                    piece_lens[i] = blen;
-                    piece_u16[i] = u16len;
-                    piece_flags = combine_string_flags(piece_flags, flags);
-                    total_blen = total_blen.saturating_add(blen);
-                    total_u16 = total_u16.saturating_add(u16len);
-                }
-                continue;
-            }
-        }
-
-        // SHORT_STRING_TAG = 0x7FF9 — payload encoded inline. Materialize
-        // through the slow path (rare in hot loops).
-        if tag == 0x7FF9 {
-            let s = crate::value::js_jsvalue_to_string(value);
-            if is_valid_string_ptr(s) {
-                let blen = unsafe { (*s).byte_len };
-                let u16len = unsafe { (*s).utf16_len };
-                let flags = unsafe { (*s).flags };
-                if blen > 0 {
-                    piece_string_handles[i] = Some(scope.root_string_ptr(s));
-                    piece_lens[i] = blen;
-                    piece_u16[i] = u16len;
-                    piece_flags = combine_string_flags(piece_flags, flags);
-                    total_blen = total_blen.saturating_add(blen);
-                    total_u16 = total_u16.saturating_add(u16len);
-                }
-            }
-            continue;
-        }
-
-        // All IEEE f64 numbers use inline formatting, including negatives.
-        let is_number = crate::value::JSValue::from_bits(bits).is_number();
-        if is_number {
-            let len = format_number_into(value, num_bufs[i].write([0u8; 32]));
-            piece_ptrs[i] = num_bufs[i].as_ptr() as *const u8;
-            piece_lens[i] = len as u32;
-            piece_u16[i] = len as u32; // ASCII for all formatted numbers
-            total_blen = total_blen.saturating_add(len as u32);
-            total_u16 = total_u16.saturating_add(len as u32);
-            continue;
-        }
-
-        // Anything else (bool, null, undefined, object, etc.) — slow path.
-        let s = crate::value::js_jsvalue_to_string(value);
-        if is_valid_string_ptr(s) {
-            let blen = unsafe { (*s).byte_len };
-            let u16len = unsafe { (*s).utf16_len };
-            let flags = unsafe { (*s).flags };
-            if blen > 0 {
-                piece_string_handles[i] = Some(scope.root_string_ptr(s));
-                piece_lens[i] = blen;
-                piece_u16[i] = u16len;
-                piece_flags = combine_string_flags(piece_flags, flags);
-                total_blen = total_blen.saturating_add(blen);
-                total_u16 = total_u16.saturating_add(u16len);
-            }
-        }
-    }
-
-    // Single allocation for the entire result, once its length is known to
-    // be valid.
-    super::check_string_length(total_u16 as usize);
-    let (ptr, mut cursor) = string_storage_alloc(total_blen);
-
-    unsafe {
-        init_string_header(ptr, total_u16, total_blen, total_blen, 0, piece_flags);
-        for i in 0..n {
-            let l = piece_lens[i] as usize;
-            if l == 0 {
-                continue;
-            }
-            if let Some(handle) = piece_string_handles[i] {
-                handle.with_const_ptr::<StringHeader, _>(|piece| {
-                    if is_valid_string_ptr(piece) {
-                        ptr::copy_nonoverlapping(string_data(piece), cursor, l);
-                        cursor = cursor.add(l);
-                    }
-                });
-            } else if !piece_ptrs[i].is_null() {
-                ptr::copy_nonoverlapping(piece_ptrs[i], cursor, l);
-                cursor = cursor.add(l);
-            }
-        }
-
-        canonicalize_surrogate_pairs(ptr)
     }
 }
 

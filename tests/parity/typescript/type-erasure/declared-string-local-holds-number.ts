@@ -32,7 +32,7 @@ const b2: string = lie99;
 console.log("lie pairwise both", b1 + b2);
 
 // ---- lie: the N-way chain fold ----
-// `js_string_concat_chain` formats every part as a string, so it reproduces
+// `js_string_concat_parts` formats every part as a string, so it reproduces
 // the source tree only when the FIRST node really concatenates.
 console.log("lie chain tail-lit", b1 + b2 + "x");
 console.log("lie chain no-lit", b1 + b2 + b1);

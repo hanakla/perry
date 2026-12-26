@@ -314,16 +314,14 @@ fn a_string_method_name_on_an_unproven_receiver_is_guarded() {
 
 // -------------------------------------------------------------- chain fold
 
-/// The N-way fold's runtime entry: the generic chain, or the literal-operand
-/// entry that carries literals as constant data (JST slice 3).
+/// The chain reaches the runtime as one concatenation.
 fn has_nway_fold(ir: &str) -> bool {
-    ir.contains("call i64 @js_string_concat_chain(")
-        || ir.contains("call i64 @js_string_concat_parts")
+    ir.contains("call double @js_string_concat_parts(")
 }
 
 #[test]
 fn a_chain_whose_head_pair_is_all_declared_does_not_fold() {
-    // `s + t + "x"`. `js_string_concat_chain` formats EVERY part as a string,
+    // `s + t + "x"`. `js_string_concat_parts` formats EVERY part as a string,
     // so it reproduces the source tree only when `s + t` really concatenates.
     // With both holding numbers Node answers "141x"; the fold answers
     // "4299x".
@@ -335,8 +333,7 @@ fn a_chain_whose_head_pair_is_all_declared_does_not_fold() {
         ),
     );
     assert!(
-        !ir.contains("call i64 @js_string_concat_chain(")
-            && !ir.contains("call i64 @js_string_concat_parts"),
+        !has_nway_fold(&ir),
         "the head pair carries no proof, so the N-way fold is unsound \
          here:\n{ir}"
     );
@@ -379,7 +376,7 @@ fn a_chain_whose_second_part_is_proven_still_folds() {
 #[test]
 fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
     // `s = s + "[" + name + "]"` is the #8394 accumulator shape. Folding
-    // all four parts into `js_string_concat_chain` copies the growing `s`
+    // all four parts into `js_string_concat_parts` copies the growing `s`
     // prefix on every iteration. Building a three-part suffix first still
     // creates short-lived garbage; the append-chain lowering must hand all
     // four parts to one helper whose unique-owner path grows geometrically.
@@ -407,8 +404,7 @@ fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
         "the growing prefix must reach the amortized append path:\n{ir}"
     );
     assert_eq!(
-        ir.matches("call i64 @js_string_concat_chain(").count()
-            + ir.matches("call i64 @js_string_concat_parts").count(),
+        ir.matches("call double @js_string_concat_parts(").count(),
         0,
         "the suffix must not be allocated before it is appended:\n{ir}"
     );
@@ -437,7 +433,7 @@ fn string_concat_method_fuses_four_arguments_into_one_chain_call() {
     );
 
     assert_eq!(
-        ir.matches("call i64 @js_string_concat_chain(").count(),
+        ir.matches("call double @js_string_concat_parts(").count(),
         1,
         "a four-argument String.concat should allocate one chain result:\n{ir}"
     );
@@ -829,7 +825,7 @@ fn literal_parts_get_no_symbol_check_and_the_value_part_is_tested_inline() {
     // check each have exactly one site, for the one value part, and each sits
     // in a block reached only through the inline test of the live bits.
     let ir = literal_chain(Expr::LocalGet(1), vec![param(1, "n", Type::Number)]);
-    assert!(ir.contains("call i64 @js_string_concat_parts"), "{ir}");
+    assert!(ir.contains("call double @js_string_concat_parts("), "{ir}");
     assert_eq!(
         ir.matches("call void @js_add_throw_if_symbol(").count(),
         1,
@@ -901,7 +897,7 @@ fn an_operand_that_cannot_be_a_symbol_carries_no_check_at_all() {
             Expr::String("z".to_string()),
         ),
     );
-    assert!(ir.contains("call i64 @js_string_concat_parts"), "{ir}");
+    assert!(ir.contains("call double @js_string_concat_parts("), "{ir}");
     assert_eq!(
         ir.matches("call void @js_add_throw_if_symbol(").count(),
         1,

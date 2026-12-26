@@ -839,7 +839,7 @@ pub(crate) fn lower_string_concat(
 }
 
 /// Cap the per-call part count for the n-way fold. Must match the
-/// runtime's `MAX_PARTS` in `js_string_concat_chain`. 32 covers every
+/// runtime's `MAX_PARTS` in `string/concat_parts.rs`. 32 covers every
 /// realistic CSV / log-line / template chain in user code.
 pub(crate) const CONCAT_CHAIN_MAX_PARTS: usize = 32;
 
@@ -903,7 +903,7 @@ pub(crate) fn flatten_string_add_chain<'a>(
     Some(parts)
 }
 
-/// Lower a flat parts list to a single `js_string_concat_chain` call.
+/// Lower a flat parts list to a single `js_string_concat_parts` call.
 /// Each part is lowered to its NaN-boxed value, then stored into a
 /// stack-allocated `[CONCAT_CHAIN_MAX_PARTS x double]` buffer; we pass
 /// the base pointer + N to the runtime helper, which produces a single
@@ -1239,54 +1239,11 @@ pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartA
     }
     let base_i64 = blk.next_reg();
     blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
-    // A count the runtime has a specialized entry for takes it (the count is
-    // then a constant of the callee); any other count takes the generic entry.
-    let result_handle = if (2..=5).contains(&n) {
-        blk.call(
-            I64,
-            &format!("js_string_concat_parts_{n}"),
-            &[(I64, &base_i64)],
-        )
-    } else {
-        blk.call(
-            I64,
-            "js_string_concat_parts",
-            &[(I64, &base_i64), (I32, &n.to_string())],
-        )
-    };
-    crate::expr::nanbox_string_result(blk, &result_handle)
-}
-
-/// Emit the shared stack-buffer + runtime-call core for values that have
-/// already been lowered, coerced where required, and re-read from their roots.
-///
-/// `String.prototype.concat` needs this lower-level entry point because its
-/// arguments are evaluated first and then `ToString`-coerced left-to-right.
-/// Each coercion needs a fresh root re-read of the raw value, which is more
-/// than `with_operands_rooted`'s single re-read point can provide.
-pub(crate) fn emit_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[String]) -> String {
-    debug_assert!(parts.len() >= 2);
-    debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
-
-    let n = parts.len();
-    // Hoist the buffer to the function entry block. Issue #167.
-    let buf_reg = ctx.func.alloca_entry_array(DOUBLE, CONCAT_CHAIN_MAX_PARTS);
-    let blk = ctx.block();
-    for (i, val) in parts.iter().enumerate() {
-        let slot = blk.gep(DOUBLE, &buf_reg, &[(I64, &format!("{}", i))]);
-        blk.store(DOUBLE, val, &slot);
-    }
-    // Pass the array's base pointer as i64 (codegen ABI uses i64 for
-    // raw pointer args matching the existing `js_string_concat` shape).
-    let base_i64 = blk.next_reg();
-    blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
-
-    let result_handle = blk.call(
-        I64,
-        "js_string_concat_chain",
-        &[(I64, &base_i64), (I32, &format!("{}", n))],
-    );
-    crate::expr::nanbox_string_result(blk, &result_handle)
+    blk.call(
+        DOUBLE,
+        "js_string_concat_parts",
+        &[(I64, &base_i64), (I32, &n.to_string())],
+    )
 }
 
 /// Emit the shared parts buffer for an accumulator chain. `parts[0]` is the

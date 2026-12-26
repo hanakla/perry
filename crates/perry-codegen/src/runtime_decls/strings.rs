@@ -55,18 +55,9 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     module.declare_function("js_string_add_value", DOUBLE, &[DOUBLE, DOUBLE]);
     module.declare_function("js_value_add_string", DOUBLE, &[DOUBLE, DOUBLE]);
 
-    // N-way string concat (v0.5.769): collapses a left-spine of pairwise
-    // string-typed Add nodes (`a + b + c + ...`) into a single allocation.
-    // First arg is a stack-allocated array of N NaN-boxed `f64` values;
-    // second arg is the count. Returns a raw string handle.
-    // (`crates/perry-runtime/src/string.rs::js_string_concat_chain`)
-    module.declare_function("js_string_concat_chain", I64, &[I64, I32]);
-    // Literal operands as constant data (`string/concat_parts.rs`).
-    module.declare_function("js_string_concat_parts", I64, &[I64, I32]);
-    // The same operation for a part count the compiler knows (2..=5).
-    for n in 2..=5 {
-        module.declare_function(&format!("js_string_concat_parts_{n}"), I64, &[I64]);
-    }
+    // Any number of operands (`string/concat_parts.rs`): a stack array of
+    // operand slots and their count.
+    module.declare_function("js_string_concat_parts", DOUBLE, &[I64, I32]);
     module.declare_function(
         "js_string_concat_lit_value_box",
         DOUBLE,

@@ -172,6 +172,34 @@ pub(crate) fn arena_alloc_gc_no_collect(size: usize, align: usize, obj_type: u8)
     unsafe { init_young_header(raw, total, obj_type) }
 }
 
+/// Where the payload of the next nursery birth will be, when a payload of
+/// `size` bytes fits the open block. A caller that learns the size by writing
+/// the payload writes it there and then allocates with
+/// [`arena_alloc_gc_no_collect`]: a request of at most `size` bytes, with no
+/// other allocation in between, is served at this address. Nothing is allocated
+/// or reserved here.
+#[inline(always)]
+pub(crate) fn open_block_room(size: usize) -> Option<*mut u8> {
+    #[cfg(feature = "external-gc")]
+    if crate::gc::host_active() {
+        return None;
+    }
+    let total = gc_padded_total_size(size, 8);
+    // The refusals of `arena_alloc_gc_no_collect` and `try_inline_bump`.
+    if total >= 16 * 1024
+        || !super::alloc_sample::runtime_bump_permitted()
+        || crate::gc::hot_arena_free_list_nonempty().get()
+    {
+        return None;
+    }
+    // SAFETY: this thread's own bump state; `offset + total` is inside the block.
+    unsafe {
+        let state = &*crate::arena::hot_inline_state();
+        (!state.data.is_null() && state.offset + total <= state.size)
+            .then(|| state.data.add(state.offset + crate::gc::GC_HEADER_SIZE))
+    }
+}
+
 /// [`arena_alloc`] minus its collection point: serve the request from the
 /// block that is already open, or return null.
 ///
