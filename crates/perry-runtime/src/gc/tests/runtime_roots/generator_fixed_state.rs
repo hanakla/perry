@@ -157,3 +157,34 @@ fn generator_fixed_state_record_and_capture_follow_a_copying_minor() {
         73.0
     );
 }
+
+/// IteratorClose drops the result of `return`, so the body of a generator is
+/// resumed with no IteratorResult around it. An own `return` is still called.
+#[test]
+fn closing_a_generator_allocates_nothing() {
+    let _stable = crate::gc::GcSuppressScope::new();
+    let open = f64::from_bits(crate::value::TAG_FALSE);
+    let done = |generator: f64| {
+        let record = crate::object::fixed_generator_state(generator).unwrap();
+        crate::closure::js_closure_get_capture_f64(record, 1)
+    };
+    // The first close makes the shared atom of the method name.
+    crate::array::js_iterator_close_if_not_done(make_generator(), open);
+    let generator = make_generator();
+    let record = crate::object::fixed_generator_state(generator).unwrap();
+    // The start state: `return` marks the generator done and runs no body.
+    crate::closure::js_closure_set_capture_f64(record.cast_mut(), 0, 0.0);
+    let bytes = crate::arena::arena_in_use_bytes();
+    crate::array::js_iterator_close_if_not_done(generator, open);
+    assert_eq!(crate::arena::arena_in_use_bytes(), bytes);
+    assert_eq!(done(generator).to_bits(), crate::value::TAG_TRUE);
+
+    let own = make_generator();
+    crate::object::js_object_set_field_by_name(
+        crate::value::js_nanbox_get_pointer(own) as *mut _,
+        crate::string::intern_ascii_literal(b"return"),
+        f64::from_bits(crate::value::TAG_NULL),
+    );
+    crate::array::js_iterator_close_if_not_done(own, open);
+    assert_ne!(done(own).to_bits(), crate::value::TAG_TRUE);
+}

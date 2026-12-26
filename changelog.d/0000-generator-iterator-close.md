@@ -1,0 +1,1 @@
+An array pattern or a `for...of` that stops early closes its iterator with less work: a generator with the built-in `return` is resumed directly, with no result object, and no iterator allocates the name `return` anew for each close.
