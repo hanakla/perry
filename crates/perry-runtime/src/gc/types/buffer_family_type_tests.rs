@@ -1,8 +1,8 @@
 use super::*;
 
 /// #10694: every buffer-family flavor is the same GC kind under another
-/// brand. If one ever diverged (a different descriptor, finalize hook or
-/// movability), the brand would change how the collector treats the cell.
+/// brand. If one ever diverged (a different descriptor or movability), the
+/// brand would change how the collector treats the cell. Only owners finalize.
 #[test]
 fn buffer_family_flavors_share_one_gc_kind() {
     let base = *gc_type_info(GC_TYPE_BUFFER).expect("buffer type info");
@@ -16,8 +16,17 @@ fn buffer_family_flavors_share_one_gc_kind() {
         let same_kind = GcTypeInfo {
             type_id: base.type_id,
             name: base.name,
+            finalize_hook_kind: base.finalize_hook_kind,
             ..*info
         } == base;
+        if is_byte_family_type(t) {
+            let expected = if is_byte_view_type(t) {
+                GcFinalizeHookKind::None
+            } else {
+                GcFinalizeHookKind::ByteStore
+            };
+            assert_eq!(info.finalize_hook_kind, expected, "type {t:#x}");
+        }
         assert_eq!(
             is_byte_family_type(t),
             same_kind,

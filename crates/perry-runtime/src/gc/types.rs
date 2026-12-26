@@ -1283,7 +1283,10 @@ const _: () = {
 };
 
 /// One `GcTypeInfo` for every buffer-family flavor: the flavors differ only in
-/// the brand the type byte carries, never in layout, tracing or lifetime.
+/// the brand the type byte carries, never in layout, tracing or lifetime. Only
+/// an owner has something to release when it dies (native backing, a foreign
+/// finalizer); a view has one traced link and nothing else, so a block of dead
+/// views is reclaimed whole.
 const fn buffer_family_type_info(type_id: u8, name: &'static str) -> GcTypeInfo {
     gc_type_info_entry(
         type_id,
@@ -1298,7 +1301,11 @@ const fn buffer_family_type_info(type_id: u8, name: &'static str) -> GcTypeInfo 
         false,
         GcMoveHookKind::None,
         GcRewriteHookKind::None,
-        GcFinalizeHookKind::ByteStore,
+        if is_byte_view_type(type_id) {
+            GcFinalizeHookKind::None
+        } else {
+            GcFinalizeHookKind::ByteStore
+        },
     )
 }
 
