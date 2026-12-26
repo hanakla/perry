@@ -45,9 +45,7 @@ pub(crate) fn lower_destructuring_assignment_stmt(
     // #10086: `[x, y] = [y, x]` and `[a, b] = <proven array>` do not need the
     // iterator protocol unless `Array.prototype[Symbol.iterator]` is patched.
     if let ast::AssignTargetPat::Array(arr_pat) = pat {
-        if let Some((mut result, plan)) =
-            array_fast::plan_for_source(ctx, &arr_pat.elems, rhs, arr_pat.span.lo.0)?
-        {
+        if let Some((mut result, plan)) = array_fast::plan_for_source(ctx, arr_pat, rhs)? {
             result.extend(lower_array_assignment_from_expr(
                 ctx,
                 arr_pat,

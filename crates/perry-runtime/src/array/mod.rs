@@ -457,6 +457,8 @@ pub(crate) use self::named_props::{array_named_props_install, NamedPropertyKeys}
 
 pub(crate) use iter_object::dispatch_array_iterator_step;
 
+mod iterable_pattern;
+pub use iterable_pattern::js_iterable_pattern_elements;
 mod iterator_method;
 mod iterator_record_cleanup;
 mod iterator_stack_record;
