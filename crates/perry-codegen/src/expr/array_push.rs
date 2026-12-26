@@ -204,6 +204,31 @@ fn push_slot(blk: &mut LlBlock, arr_handle: &str) -> (String, String) {
     (length, element_addr)
 }
 
+/// `_reserved` bits in which a plain Number appended to an array changes a
+/// declaration: [`ARRAY_PUSH_NUMERIC_CLEAN_I16`]'s three layout states and the
+/// precise pointer mask (`GC_LAYOUT_SIDE_MASK`, 0x8000).
+const ARRAY_PUSH_NUMBER_NOTE_MASK_I16: &str = "47104"; // 0xB800
+
+/// The `i1` "the live value is a plain Number and appending it owes the array
+/// no note": no NaN (every tagged word is one), no word that reads as a bare
+/// heap address, and none of [`ARRAY_PUSH_NUMBER_NOTE_MASK_I16`]. A raw-f64
+/// layout stays true: the word is a canonical double.
+fn emit_number_append_is_noop(
+    blk: &mut LlBlock,
+    value_double: &str,
+    value_bits: &str,
+    object_flags: &str,
+) -> String {
+    let ordered = blk.fcmp("ord", value_double, value_double);
+    // 0x1000..2^48, wrapped to start at 0.
+    let biased = blk.sub(I64, value_bits, "4096");
+    let no_address = blk.icmp_uge(I64, &biased, "281474976706560");
+    let watched = blk.and(I16, object_flags, ARRAY_PUSH_NUMBER_NOTE_MASK_I16);
+    let unwatched = blk.icmp_eq(I16, &watched, "0");
+    let number = blk.and(I1, &ordered, &no_address);
+    blk.and(I1, &number, &unwatched)
+}
+
 /// The bookkeeping of a dynamically typed append, all of it before the store
 /// (the caller writes the slot and the length in the continuation): the kind
 /// note, the generation-tested write barrier, then the layout note. Both notes
@@ -217,8 +242,7 @@ fn emit_dynamic_pointer_push_bookkeeping(
     value_double: &str,
     value_bits_override: Option<&str>,
     object_flags: &str,
-    layout_note_needed: bool,
-    write_barrier_needed: bool,
+    facts: AppendFacts,
 ) -> (String, String) {
     let (length, element_addr, value_bits) = {
         let blk = ctx.block();
@@ -250,14 +274,28 @@ fn emit_dynamic_pointer_push_bookkeeping(
     // joint live proof fails.
     let kind_idx = ctx.new_block("apush.pointer_layout.kind");
     let kind_done_idx = ctx.new_block("apush.pointer_layout.kind_done");
+    let done_idx = ctx.new_block("apush.pointer_layout.done");
     let kind_label = ctx.block_label(kind_idx);
     let kind_done_label = ctx.block_label(kind_done_idx);
-    ctx.block().cond_br(&fast, &kind_done_label, &kind_label);
+    let done_label = ctx.block_label(done_idx);
+    if facts.value_may_be_number {
+        // Asked only once the pointer proof failed, so a pointer append pays
+        // nothing for it. An admitted Number owes neither note nor barrier.
+        let number_idx = ctx.new_block("apush.pointer_layout.kind.number");
+        let number_label = ctx.block_label(number_idx);
+        ctx.block().cond_br(&fast, &kind_done_label, &number_label);
+        ctx.current_block = number_idx;
+        let blk = ctx.block();
+        let noop = emit_number_append_is_noop(blk, value_double, &value_bits, object_flags);
+        blk.cond_br(&noop, &done_label, &kind_label);
+    } else {
+        ctx.block().cond_br(&fast, &kind_done_label, &kind_label);
+    }
     ctx.current_block = kind_idx;
     emit_array_numeric_write_note_on_block(ctx.block(), arr_handle, &value_bits);
     ctx.block().br(&kind_done_label);
     ctx.current_block = kind_done_idx;
-    if write_barrier_needed {
+    if facts.write_barrier_needed {
         // `arr_handle` reached this block through the `nofwd` header test, so
         // it is a live, non-forwarded GC array user pointer, the precondition
         // for reading its header byte.
@@ -270,18 +308,16 @@ fn emit_dynamic_pointer_push_bookkeeping(
             "apush",
         );
     }
-    if layout_note_needed {
+    if facts.layout_note_needed {
         // Last: it describes the array with the pushed element in it.
         let note_idx = ctx.new_block("apush.pointer_layout.bookkeeping");
-        let done_idx = ctx.new_block("apush.pointer_layout.done");
         let note_label = ctx.block_label(note_idx);
-        let done_label = ctx.block_label(done_idx);
         ctx.block().cond_br(&fast, &done_label, &note_label);
         ctx.current_block = note_idx;
         emit_layout_note_slot_on_block(ctx.block(), arr_handle, &length, &value_bits);
-        ctx.block().br(&done_label);
-        ctx.current_block = done_idx;
     }
+    ctx.block().br(&done_label);
+    ctx.current_block = done_idx;
     (length, element_addr)
 }
 
@@ -505,6 +541,8 @@ struct AppendFacts {
     layout_note_needed: bool,
     write_barrier_needed: bool,
     value_is_statically_numeric: bool,
+    /// Neither a string nor a fresh heap object by construction.
+    value_may_be_number: bool,
     /// #7839: the bookkeeping calls sit behind one live test of the value.
     guarded_numeric_bookkeeping: bool,
     /// The receiver is typed a dense raw-f64 array and the value is only
@@ -874,6 +912,34 @@ fn emit_field_push_writeback(
     Ok(())
 }
 
+/// The header word `{obj_type, gc_flags, _reserved}` of the live heap
+/// allocation `handle`, and the `i1` "a plain, unforwarded array with a null
+/// named layout, its own prototype untouched, whose `_reserved` word passes the
+/// admission `facts` asks for" (the masks of the `apush.nofwd` test).
+fn emit_plain_receiver_word(
+    blk: &mut LlBlock,
+    handle: &str,
+    facts: AppendFacts,
+) -> (String, String) {
+    let (mask, expect) = if facts.declared_all_pointer {
+        (0xF087, 0xA000)
+    } else if facts.guarded_numeric_bookkeeping {
+        (0x3807, 0)
+    } else {
+        (0x0007, 0)
+    };
+    // `GC_ARRAY_CUSTOM_PROTO`, then the type byte and `GC_FLAG_FORWARDED`.
+    let mask = ((mask | 0x40_u32) << 16) | 0x80FF;
+    let expect = (expect << 16) | u32::from(crate::runtime_abi::GC_TYPE_ARRAY);
+    let word = super::index_get::guarded_array::emit_array_guard_word(blk, handle);
+    let masked = blk.and(I32, &word, &mask.cast_signed().to_string());
+    let plain = blk.icmp_eq(I32, &masked, &expect.cast_signed().to_string());
+    let has_named = crate::expr::array_proto_guard::emit_array_has_named_layout(blk, handle);
+    let no_named = blk.xor(I1, &has_named, "true");
+    let ok = blk.and(I1, &plain, &no_named);
+    (word, ok)
+}
+
 /// The inline append of `value` (its box, and its bits where the lowering
 /// already has them) to the array behind `arr_box`:
 ///
@@ -911,6 +977,7 @@ fn lower_inline_append(
         value_is_statically_numeric,
         guarded_numeric_bookkeeping,
         test_plain_number,
+        ..
     } = facts;
     let apush_meta_offset = crate::target_layout::object_meta_slot_offset_bytes(
         ctx.target_triple,
@@ -965,6 +1032,7 @@ fn lower_inline_append(
     let elem_store_idx = ctx.new_block("apush.elements.store");
     let elem_check_idx = ctx.new_block("apush.elements.check");
     let nofwd_idx = ctx.new_block("apush.nofwd");
+    let room_idx = ctx.new_block("apush.room");
     let inbounds_idx = ctx.new_block("apush.inbounds");
     let realloc_idx = ctx.new_block("apush.realloc");
     let replaced_idx = ctx.new_block("apush.replaced");
@@ -976,6 +1044,7 @@ fn lower_inline_append(
     let elem_store_label = ctx.block_label(elem_store_idx);
     let elem_check_label = ctx.block_label(elem_check_idx);
     let nofwd_label = ctx.block_label(nofwd_idx);
+    let room_label = ctx.block_label(room_idx);
     let inbounds_label = ctx.block_label(inbounds_idx);
     let realloc_label = ctx.block_label(realloc_idx);
     let replaced_label = ctx.block_label(replaced_idx);
@@ -983,6 +1052,31 @@ fn lower_inline_append(
     // The heads the runtime pushes returned, with their blocks.
     let mut replaced: Vec<(String, String)> = Vec::with_capacity(2);
 
+    // The common receiver, a plain array the tests below would all admit, is
+    // decided by its header word alone and skips them.
+    //
+    // `GetValue(a.push)` precedes the argument list, and this test follows it.
+    // Every mark it reads (a named layout, a custom prototype, a modified
+    // default chain) is set once and never cleared, so an array admitted here
+    // had the built-in `push` before the argument ran too.
+    let plain_word = (!owned).then(|| {
+        let probe_idx = ctx.new_block("apush.probe");
+        let probe_label = ctx.block_label(probe_idx);
+        let blk = ctx.block();
+        let (word, plain) = emit_plain_receiver_word(blk, &arr_handle, facts);
+        let chain_pristine = crate::expr::array_proto_guard::emit_default_chain_pristine(blk);
+        let mut ok = blk.and(I1, &plain, &chain_pristine);
+        if test_plain_number {
+            let plain_number = blk.fcmp("ord", v, v);
+            ok = blk.and(I1, &ok, &plain_number);
+        }
+        let reserved = blk.lshr(I32, &word, "16");
+        let reserved = blk.trunc(I32, &reserved, I16);
+        let end = blk.label.clone();
+        blk.cond_br(&ok, &room_label, &probe_label);
+        ctx.current_block = probe_idx;
+        (reserved, end)
+    });
     let gc_type = {
         let blk = ctx.block();
         let gc_type_addr = blk.sub(I64, &arr_handle, "8");
@@ -1103,16 +1197,16 @@ fn lower_inline_append(
     // gc_flags u8 at -7, `_reserved` u16 at -6): mask
     // FROZEN|SEALED|NO_EXTEND = 0x7, plus a null named layout.
     ctx.current_block = nofwd_idx;
-    let payload = ctx.block().phi(
+    let probed_payload = ctx.block().phi(
         I64,
         &[
             (&arr_handle, &elem_probe_end),
             (&elem_store, &elem_check_end),
         ],
     );
-    let (live_object_flags, admitted) = {
+    let (probed_flags, probed_clean) = {
         let blk = ctx.block();
-        let flags_addr = blk.sub(I64, &payload, "6");
+        let flags_addr = blk.sub(I64, &probed_payload, "6");
         let flags_ptr = blk.inttoptr(I64, &flags_addr);
         let obj_flags = blk.load(I16, &flags_ptr);
         let clean = if declared_all_pointer {
@@ -1191,11 +1285,29 @@ fn lower_inline_append(
             clean
         } else {
             let has_named =
-                crate::expr::array_proto_guard::emit_array_has_named_layout(blk, &payload);
+                crate::expr::array_proto_guard::emit_array_has_named_layout(blk, &probed_payload);
             let no_named = blk.xor(I1, &has_named, "true");
             blk.and(I1, &clean, &no_named)
         };
+        blk.br(&room_label);
         (obj_flags, clean)
+    };
+    let probed_end = ctx.block_label(nofwd_idx);
+
+    ctx.current_block = room_idx;
+    let (payload, live_object_flags, admitted) = match &plain_word {
+        Some((reserved, end)) => {
+            let blk = ctx.block();
+            let mut join = |ty, plain: &str, probed: &str| {
+                blk.phi(ty, &[(plain, end.as_str()), (probed, probed_end.as_str())])
+            };
+            (
+                join(I64, &arr_handle, &probed_payload),
+                join(I16, reserved, &probed_flags),
+                join(I1, "true", &probed_clean),
+            )
+        }
+        None => (probed_payload.clone(), probed_flags, probed_clean),
     };
     {
         let blk = ctx.block();
@@ -1259,7 +1371,7 @@ fn lower_inline_append(
             .func
             .block_mut(nofwd_idx)
             .expect("apush.nofwd exists")
-            .add_phi_incoming(&payload, &grown, &grown_end);
+            .add_phi_incoming(&probed_payload, &grown, &grown_end);
         assert!(patched, "apush.nofwd opens with the payload phi");
         full_idx
     } else {
@@ -1289,15 +1401,7 @@ fn lower_inline_append(
             write_barrier_needed,
         )
     } else if dynamic_pointer_bookkeeping {
-        emit_dynamic_pointer_push_bookkeeping(
-            ctx,
-            &payload,
-            v,
-            v_bits,
-            &live_object_flags,
-            layout_note_needed,
-            write_barrier_needed,
-        )
+        emit_dynamic_pointer_push_bookkeeping(ctx, &payload, v, v_bits, &live_object_flags, facts)
     } else {
         let (length, element_addr) = push_slot(ctx.block(), &payload);
         // #7469: provably dead under `declared_all_pointer` — the
@@ -1459,6 +1563,8 @@ fn lower_inner(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> Resul
                 layout_note_needed,
                 write_barrier_needed,
                 value_is_statically_numeric,
+                value_may_be_number: !crate::expr::expr_produces_fresh_heap_allocation(value)
+                    && !crate::type_analysis::string_value_is_runtime_guaranteed(ctx, value),
                 guarded_numeric_bookkeeping,
                 test_plain_number: require_numeric_layout
                     && !crate::type_analysis::expr_produces_canonical_raw_f64(ctx, value),
