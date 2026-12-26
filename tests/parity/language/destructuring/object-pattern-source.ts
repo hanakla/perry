@@ -1,3 +1,4 @@
+// parity-env: PERRY_VERIFY_FACTS=1
 // The source of an object pattern: null and undefined throw before any name,
 // default or key of the pattern is evaluated, and every other value is read.
 const log: string[] = [];
