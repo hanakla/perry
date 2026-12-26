@@ -93,6 +93,30 @@ function lateDefault(source: any): string {
 }
 show("late default", lateDefault([1]), lateDefault([1, 2]), lateDefault("x"));
 
+// Nothing is read after the default of the last element, whatever it runs.
+function lastDefault(source: any): string {
+  const [a, b = (source.push("added"), a + source.length)] = source;
+  return `${a},${b},${source.length}`;
+}
+show("last default", lastDefault([1]), lastDefault([1, undefined]), lastDefault([1, 2]));
+function lastDefaultThrows(source: any): string {
+  let a: any = "before";
+  let b: any = "before";
+  const fail = (): any => { throw new Error("default"); };
+  try {
+    [a, b = fail()] = source;
+  } catch (error) {
+    return `${(error as Error).message} ${a},${b}`;
+  }
+  return `${a},${b}`;
+}
+show("last default throws", lastDefaultThrows([1]), lastDefaultThrows([1, 2]), lastDefaultThrows("x"));
+function elisionAfterDefault(source: any): string {
+  const [a = (source.length = 0, "default"), ,] = source;
+  return `${a},${source.length}`;
+}
+show("elision after a default", elisionAfterDefault([undefined, 5]), elisionAfterDefault([1, 5]));
+
 // A setter that changes the array between two reads.
 {
   const log: string[] = [];
