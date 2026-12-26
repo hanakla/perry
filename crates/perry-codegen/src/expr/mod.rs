@@ -139,7 +139,7 @@ pub(crate) fn literal_descriptor_worker_ir() -> String {
     literal_descriptor::tests::worker_program_ir()
 }
 #[cfg(test)]
-mod map_entry_at_tests;
+mod collection_walk_tests;
 #[cfg(test)]
 mod member_update_class_field_tests;
 #[cfg(test)]
@@ -3577,6 +3577,7 @@ pub(crate) mod class_env;
 pub(crate) mod class_field_push;
 pub(crate) mod class_first_evaluation;
 mod closure;
+pub(crate) mod collection_walk;
 #[cfg(test)]
 mod sort_numeric_codegen_tests;
 pub(crate) use closure::{plain_async_step_release_ids, push_capture_word};

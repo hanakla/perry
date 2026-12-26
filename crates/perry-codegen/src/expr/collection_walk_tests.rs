@@ -1,4 +1,4 @@
-//! The inline `for (const [k, v] of map)` entry read (`lower_map_entry_at_inline`).
+//! The IR of the `for…of` index walk's inline entry reads (`collection_walk`).
 
 use crate::{compile_module, CompileOptions};
 use perry_hir::types::Type;
@@ -29,6 +29,10 @@ fn entry_read_ir(value_slot: bool) -> String {
             idx: Box::new(Expr::LocalGet(11)),
         }
     };
+    ir_of_body(vec![Stmt::Return(Some(read), 0)])
+}
+
+fn ir_of_body(body: Vec<Stmt>) -> String {
     let f = Function {
         byte_offset: 0,
         id: 1,
@@ -36,7 +40,7 @@ fn entry_read_ir(value_slot: bool) -> String {
         type_params: Vec::new(),
         params: vec![param(10, "m"), param(11, "i")],
         return_type: Type::Any,
-        body: vec![Stmt::Return(Some(read), 0)],
+        body,
         is_async: false,
         is_generator: false,
         is_strict: true,
