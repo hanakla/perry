@@ -1,1 +1,1 @@
-Opening an iterator written in JavaScript reads its `next` through the property probe that compiled code uses, and a generator's from `%GeneratorPrototype%` directly.
+Opening an iterator reads its `next` through the property probe that compiled code uses, for iterators written in JavaScript, generators and built-in iterators alike.

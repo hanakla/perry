@@ -154,49 +154,20 @@ pub unsafe extern "C-unwind" fn js_iterator_next_method(iter: f64) -> f64 {
 /// Get(iter, "next") of a rooted iterator. The answer is the member itself,
 /// never a method bound to `iter`: the Call that follows supplies the receiver.
 pub(super) unsafe fn iterator_next_method_rooted(iter: &crate::gc::RuntimeHandle<'_>) -> f64 {
+    use super::iterator_method::{read_method, IteratorMethod};
     use crate::object::field_get_set::runtime_read_site::{object_receiver, probe, Answer, Key};
     if let Some(object) = object_receiver(iter.get_nanbox_f64()) {
-        // Nothing before `%GeneratorPrototype%` on the chain has a property.
-        if let Some(holder) = crate::object::sync_generator_next_owner(object) {
-            // A getter needs the iterator as its receiver: the read below runs it.
-            if let Some(Answer::Data(method)) = probe(holder, Key::Name(b"next")) {
-                return f64::from_bits(method);
-            }
-        }
-        if !super::is_builtin_iterator_class_id(object as usize) {
+        // `holder` is the prototype that a built-in iterator or a generator
+        // with no property of its own reads `next` from.
+        let Some(holder) = crate::object::iterator_next_property_owner(object) else {
             return crate::runtime_state_key!(b"next").read_object(object);
-        }
-    }
-    let raw = js_nanbox_get_pointer(iter.get_nanbox_f64()) as usize;
-    if crate::value::addr_class::pointer_value_header(iter.get_nanbox_u64())
-        .is_some_and(|h| crate::gc_type_is_object!(h.obj_type))
-    {
-        let obj = raw as *const ObjectHeader;
-        // A built-in iterator: its own keys, then (with none) the prototype
-        // of its family, including a replacement or an accessor there.
-        let mut holder = crate::object::shapes::object_shape_record(obj).map(|_| obj);
-        if holder.is_none() {
-            holder = crate::object::iterator_next_property_owner(obj);
-        }
-        while let Some(h) = holder {
-            let keys = crate::object::object_keys(h);
-            let (slots, count) = keys.dense_slots();
-            if let Some(slot) = (0..count).find(|&i| {
-                crate::string::js_string_key_matches_bytes(
-                    JSValue::from_bits((*slots.add(i)).to_bits()),
-                    b"next",
-                )
-            }) {
-                return super::iterator_method::read_method(
-                    iter,
-                    super::iterator_method::property_at(h, slot as u32),
-                );
+        };
+        match probe(holder, Key::Name(b"next")) {
+            Some(Answer::Data(method)) => return f64::from_bits(method),
+            Some(Answer::Getter(getter)) => {
+                return read_method(iter, IteratorMethod::Getter(f64::from_bits(getter)));
             }
-            holder = if h == obj {
-                crate::object::iterator_next_property_owner(obj)
-            } else {
-                None
-            };
+            None => {}
         }
     }
     let key = crate::string::intern_ascii_literal(b"next");
