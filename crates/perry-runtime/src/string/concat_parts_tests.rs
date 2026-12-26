@@ -190,6 +190,9 @@ fn results_of_any_length_keep_every_operand() {
         assert_eq!(unsafe { (*a).byte_len } as usize, len + 5 + 1 + 1);
         let out = bytes(a);
         assert!(out.starts_with(b"item-q") && out.ends_with(b"q;7"));
+        // The first operand can fit the open block when the next one does not.
+        let twice = parts_call(&[value(long), value(long)]);
+        assert_eq!(bytes(twice), text.repeat(2).as_bytes());
     }
 }
 
