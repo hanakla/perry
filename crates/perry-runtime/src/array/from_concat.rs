@@ -76,10 +76,10 @@ fn throw_map_fn_not_callable(map_fn: f64) -> ! {
 ///
 /// Takes the raw NaN-boxed f64 value (NOT a pre-unboxed pointer) so it can
 /// inspect the tag bits before stripping.
-/// #9846: is `value` a String / Set / Map whose `Array.from` element copy is
-/// observable: its iterator prototype has escaped to user code, or (a Set /
-/// Map) its `@@iterator` may not be the intrinsic one? See the call site in
-/// [`js_array_from_value`].
+/// #9846: is `value` a String / Set / Map / typed array / Buffer whose
+/// `Array.from` element copy is observable: its iterator prototype has escaped
+/// to user code, or (all but a String) its `@@iterator` may not be the
+/// intrinsic one? See the call site in [`js_array_from_value`].
 fn array_from_family_not_pristine(value: f64) -> bool {
     let jsv = crate::value::JSValue::from_bits(value.to_bits());
     if jsv.is_any_string() {
@@ -88,8 +88,8 @@ fn array_from_family_not_pristine(value: f64) -> bool {
     collection_iteration_not_pristine(value)
 }
 
-/// [`array_from_family_not_pristine`] of a Set or a Map; false for any other
-/// value.
+/// [`array_from_family_not_pristine`] of a Set, a Map, a typed array or a
+/// Buffer; false for any other value.
 fn collection_iteration_not_pristine(value: f64) -> bool {
     let raw = crate::value::js_nanbox_get_pointer(value) as usize;
     if raw == 0 {
@@ -100,7 +100,9 @@ fn collection_iteration_not_pristine(value: f64) -> bool {
     } else if crate::map::is_registered_map(raw) {
         crate::object::iterator_prototypes::map_iteration_not_pristine()
     } else {
-        return false;
+        let typed = crate::typedarray_hook_slots::lookup_typed_array_kind(raw).is_some()
+            || crate::buffer::is_byte_indexed_buffer(raw);
+        return typed && !unsafe { super::iterator::typed_array_iterates_as_born(raw) };
     };
     dirty || crate::object::map_set_subclass::plain_collection_default_iteration(value).is_none()
 }
@@ -155,22 +157,12 @@ pub extern "C" fn js_array_from_value(boxed: f64) -> *mut ArrayHeader {
         let result = array_from_full(undefined, boxed, undefined, undefined);
         return crate::value::js_nanbox_get_pointer(result) as *mut ArrayHeader;
     }
-    // #9846: the Map / Set / String families have the same hole. Their arms end
-    // in `js_array_clone`'s element copies (the Set backing, the Map entry
-    // pairs, the string's codepoint cut), none of which calls `.next()`, so a
-    // patched `%SetIteratorPrototype%.next` was invisible to `Array.from(set)`
-    // exactly as it was to `[...set]`. `array_from_spread_value` is the one
-    // implementation that declines those copies on the escape signal; delegate
-    // to it rather than restate the decision here. A Map or a Set whose
-    // `@@iterator` is nullish is array-like here and an error there, so it
-    // takes the complete algorithm.
-    if collection_iteration_not_pristine(boxed) {
+    // #9846: the copies below never call `.next()`, so a source whose
+    // iteration the program can observe takes the steps of the specification.
+    if array_from_family_not_pristine(boxed) {
         let undefined = f64::from_bits(TAG_UNDEFINED);
         let result = array_from_full(undefined, boxed, undefined, undefined);
         return crate::value::js_nanbox_get_pointer(result) as *mut ArrayHeader;
-    }
-    if array_from_family_not_pristine(boxed) {
-        return crate::array::js_array_clone_for_spread(boxed);
     }
 
     let jsval = crate::value::JSValue::from_bits(bits);
@@ -1004,7 +996,7 @@ pub fn array_from_full(c: f64, items: f64, mapfn: f64, this_arg: f64) -> f64 {
     // Array GetMethod reads the fixed member once, before Construct. Retain
     // a custom method across that call; nullish methods choose array-like
     // access, and only the intrinsic permits the live element walk. The member
-    // of an arguments object, a Map or a Set is read the same way.
+    // of an arguments object, a Map, a Set or a typed array is read the same way.
     let read_once = |value: f64| {
         let value = scope.root_nanbox_f64(value);
         let nullish = matches!(value.get_nanbox_u64(), TAG_UNDEFINED | TAG_NULL);
