@@ -1244,6 +1244,25 @@ pub(crate) unsafe fn iterator_next_property_owner(
         .or_else(|| super::global_this::sync_generator_next_owner(obj))
 }
 
+/// Does IteratorClose find no `return` on `iter`? True of a Map, Set or String
+/// iterator that has no own property and still inherits its family's intrinsic
+/// prototype: no prototype on that chain can gain a `return`
+/// (`LockHolder::close_locked`) or another parent.
+pub(crate) unsafe fn collection_iterator_has_no_return(iter: f64) -> bool {
+    if !crate::value::addr_class::pointer_value_header(iter.to_bits())
+        .is_some_and(|h| crate::gc_type_is_object!(h.obj_type))
+    {
+        return false;
+    }
+    let obj = crate::value::js_nanbox_get_pointer(iter) as *const ObjectHeader;
+    matches!(
+        (*obj).class_id,
+        crate::collection_iter_object::MAP_ITERATOR_CLASS_ID
+            | crate::collection_iter_object::SET_ITERATOR_CLASS_ID
+            | crate::string::STRING_ITERATOR_CLASS_ID
+    ) && iterator_family_owner(obj).is_some()
+}
+
 /// Would a record opened on `obj` now step natively? Its `next` read, then
 /// the identity of what was read.
 #[cfg(test)]
@@ -1806,6 +1825,36 @@ mod native_step_tests {
                     17.0,
                     "own next must run its getter on every family"
                 );
+            }
+            build_iterator_prototypes();
+        }
+    }
+
+    #[test]
+    fn close_skips_the_return_lookup_only_on_a_pristine_collection_iterator() {
+        unsafe {
+            let _stable = crate::gc::GcSuppressScope::new();
+            for kind in [
+                crate::collection_iter_object::MAP_ITERATOR_CLASS_ID,
+                crate::collection_iter_object::SET_ITERATOR_CLASS_ID,
+                crate::string::STRING_ITERATOR_CLASS_ID,
+            ] {
+                assert!(collection_iterator_has_no_return(fixture(kind)));
+
+                let own = fixture(kind);
+                super::super::js_object_set_field_by_name(
+                    crate::value::js_nanbox_get_pointer(own) as *mut ObjectHeader,
+                    crate::string::intern_ascii_literal(b"return"),
+                    1.0,
+                );
+                assert!(!collection_iterator_has_no_return(own));
+
+                let moved = fixture(kind);
+                crate::object::js_object_set_prototype_of(
+                    moved,
+                    js_nanbox_pointer(js_object_alloc(0, 0) as i64),
+                );
+                assert!(!collection_iterator_has_no_return(moved));
             }
             build_iterator_prototypes();
         }
