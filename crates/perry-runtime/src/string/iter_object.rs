@@ -16,7 +16,7 @@
 //! to the array iterator one.
 
 use crate::array::ArrayHeader;
-use crate::object::{js_object_alloc, js_object_get_field, js_object_set_field, ObjectHeader};
+use crate::object::{js_object_get_field, js_object_set_field, ObjectHeader};
 use crate::value::{js_nanbox_get_pointer, js_nanbox_pointer, JSValue, TAG_UNDEFINED};
 use crate::StringHeader;
 
@@ -35,52 +35,23 @@ use crate::StringHeader;
 /// [`ITERATOR_HELPER_CLASS_ID`]: crate::iterator_helpers::ITERATOR_HELPER_CLASS_ID
 pub const STRING_ITERATOR_CLASS_ID: u32 = 0xFFFF_0009;
 
-unsafe fn alloc_iterator(cp_array: *mut ArrayHeader, prototype: Option<f64>) -> f64 {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let cp_h = scope.root_raw_mut_ptr(cp_array);
-    let prototype = prototype.map(|value| scope.root_nanbox_f64(value));
-    let obj_h = scope.root_raw_mut_ptr(js_object_alloc(STRING_ITERATOR_CLASS_ID, 2));
-    // Field 0: backing codepoint array (NaN-boxed pointer for the GC scanner).
-    obj_h.with_mut_ptr(|obj| {
-        cp_h.with_mut_ptr::<ArrayHeader, _>(|cp| {
-            js_object_set_field(
-                obj,
-                0,
-                JSValue::from_bits(js_nanbox_pointer(cp as i64).to_bits()),
-            )
-        })
-    });
-    // Field 1: cursor index, starts at 0.
-    obj_h.with_mut_ptr(|obj| js_object_set_field(obj, 1, JSValue::number(0.0)));
-    if let Some(prototype) = prototype {
-        obj_h.with_mut_ptr(|obj: *mut ObjectHeader| {
-            crate::object::prototype_chain::object_set_static_prototype(
-                obj as usize,
-                prototype.get_nanbox_u64(),
-            )
-        });
-    } else {
-        obj_h.with_mut_ptr(|obj| {
-            crate::object::attach_iterator_prototype(obj, STRING_ITERATOR_CLASS_ID)
-        });
-    }
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| js_nanbox_pointer(obj as i64))
-}
-
 /// `''[Symbol.iterator]()` — build a String iterator over `s`'s code points.
 /// Returns a NaN-boxed pointer to the iterator object (or undefined on null).
 pub fn string_values_iter(s: *const StringHeader) -> f64 {
     if s.is_null() {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    unsafe {
-        // Use the bounded WTF-8 iterator shared with string spread. A JS
-        // string may contain lone surrogates, so `str::chars()`-based
-        // materialization would reject the entire payload and produce an
-        // empty iterator.
-        let cp_array = crate::string::js_string_to_char_array(s as i64) as *mut ArrayHeader;
-        alloc_iterator(cp_array, None)
-    }
+    // Use the bounded WTF-8 iterator shared with string spread. A JS
+    // string may contain lone surrogates, so `str::chars()`-based
+    // materialization would reject the entire payload and produce an
+    // empty iterator.
+    let cp_array = crate::string::js_string_to_char_array(s as i64) as *mut ArrayHeader;
+    // Field 0: the code points. Field 1: the cursor.
+    crate::object::new_builtin_iterator(
+        STRING_ITERATOR_CLASS_ID,
+        js_nanbox_pointer(cp_array as i64),
+        &[0.0],
+    )
 }
 
 /// Native method creation realm selects the actual prototype before allocation.
@@ -93,7 +64,12 @@ pub(crate) fn string_values_iter_with_prototype(s: *const StringHeader, prototyp
     let array = source.with_const_ptr(|s: *const StringHeader| {
         crate::string::js_string_to_char_array(s as i64) as *mut ArrayHeader
     });
-    unsafe { alloc_iterator(array, Some(prototype.get_nanbox_f64())) }
+    crate::object::iterator_prototypes::new_host_iterator(
+        STRING_ITERATOR_CLASS_ID,
+        js_nanbox_pointer(array as i64),
+        &[0.0],
+        Some(prototype.get_nanbox_f64()),
+    )
 }
 
 /// Build the `{ value, done }` iterator-result object. Mirrors

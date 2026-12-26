@@ -19,7 +19,7 @@
 
 use crate::array::ArrayHeader;
 use crate::map::MapHeader;
-use crate::object::{js_object_alloc, js_object_get_field, js_object_set_field, ObjectHeader};
+use crate::object::{js_object_get_field, js_object_set_field, ObjectHeader};
 use crate::set::SetHeader;
 use crate::value::{js_nanbox_get_pointer, js_nanbox_pointer, JSValue, TAG_UNDEFINED};
 
@@ -68,37 +68,18 @@ fn iterator_class_id(addr: usize) -> Option<u32> {
     }
 }
 
-unsafe fn alloc_iterator(class_id: u32, coll_nanboxed: f64, kind: i32) -> f64 {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let coll_h = scope.root_nanbox_f64(coll_nanboxed);
-    let obj_h = scope.root_raw_mut_ptr(js_object_alloc(class_id, 4));
-    // Field 0: backing collection (NaN-boxed pointer so the GC scanner keeps it).
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| {
-        js_object_set_field(
-            obj,
-            0,
-            JSValue::from_bits(coll_h.get_nanbox_f64().to_bits()),
-        )
-    });
-    // Field 1: cursor index (index just past the last-returned entry), starts at 0.
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| js_object_set_field(obj, 1, JSValue::number(0.0)));
-    // Field 2: iterator kind.
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| {
-        js_object_set_field(obj, 2, JSValue::number(kind as f64))
-    });
-    // Field 3: the backing collection's compaction epoch this iterator last
-    // synchronised with (starts at 0 — a cursor of 0 rebases to 0 through any
-    // history). `next()` rebases the cursor through every squeeze recorded
-    // since, so a compaction below the cursor can never skip an entry (#6075,
-    // #6165 — and the multi-hole squeeze the key-based re-derive got wrong).
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| js_object_set_field(obj, 3, JSValue::number(0.0)));
-    // Link `[[Prototype]]` to the shared `%MapIteratorPrototype%` /
-    // `%SetIteratorPrototype%` singleton so `Object.getPrototypeOf(it)` and the
-    // inherited `.next` read resolve.
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| {
-        crate::object::attach_iterator_prototype(obj, class_id)
-    });
-    obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| js_nanbox_pointer(obj as i64))
+/// A new iterator of `kind` over the Map or Set `backing`. Field 0 is the
+/// collection, field 1 the cursor (the index just past the last-returned
+/// entry), field 2 the kind. Field 3 is the collection's compaction epoch this
+/// iterator last synchronised with: `next()` rebases the cursor through every
+/// squeeze recorded since, so a compaction below the cursor can never skip an
+/// entry (#6075, #6165). A cursor of 0 rebases to 0 through any history.
+fn alloc_iterator(class_id: u32, backing: i64, kind: i32) -> i64 {
+    js_nanbox_get_pointer(crate::object::new_builtin_iterator(
+        class_id,
+        js_nanbox_pointer(backing),
+        &[0.0, kind as f64, 0.0],
+    ))
 }
 
 /// Build a fresh Map iterator object for `map` (raw pointer) of the given
@@ -116,8 +97,7 @@ unsafe fn map_iter_obj_raw(map: *const MapHeader, kind: i32) -> i64 {
     if map.is_null() {
         return 0;
     }
-    let nanboxed = alloc_iterator(MAP_ITERATOR_CLASS_ID, js_nanbox_pointer(map as i64), kind);
-    js_nanbox_get_pointer(nanboxed)
+    alloc_iterator(MAP_ITERATOR_CLASS_ID, map as i64, kind)
 }
 
 unsafe fn set_iter_obj_raw(set: *const SetHeader, kind: i32) -> i64 {
@@ -126,8 +106,7 @@ unsafe fn set_iter_obj_raw(set: *const SetHeader, kind: i32) -> i64 {
     if set.is_null() {
         return 0;
     }
-    let nanboxed = alloc_iterator(SET_ITERATOR_CLASS_ID, js_nanbox_pointer(set as i64), kind);
-    js_nanbox_get_pointer(nanboxed)
+    alloc_iterator(SET_ITERATOR_CLASS_ID, set as i64, kind)
 }
 
 // ---------------------------------------------------------------------------

@@ -38,38 +38,13 @@ pub(crate) const KIND_ENTRIES: i32 = 2;
 pub(crate) fn url_search_params_iterator(params: *mut ObjectHeader, kind: i32) -> f64 {
     let scope = RuntimeHandleScope::new();
     let target = scope.root_nanbox_f64(js_nanbox_pointer(params as i64));
-    // The prototype's lazy setup can collect: build it before the iterator.
+    // The prototype's lazy setup can collect.
     crate::object::ensure_url_search_params_iterator_prototype();
-    let iter = scope.root_raw_mut_ptr(crate::object::object_alloc_unpublished(
+    crate::object::new_builtin_iterator(
         URL_SEARCH_PARAMS_ITERATOR_CLASS_ID,
-        FIELD_COUNT,
-    ));
-    {
-        // Publish the live slot bound and the intrinsic prototype together.
-        // The prototype slot is a realm root. Reload it after allocation.
-        let _no_move = crate::gc::GcSuppressScope::new();
-        let proto = crate::object::iterator_prototypes::URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE_PTR
-            .load(std::sync::atomic::Ordering::Acquire);
-        iter.with_mut_ptr::<ObjectHeader, _>(|obj| unsafe {
-            let bits = js_nanbox_pointer(proto).to_bits();
-            let id = crate::object::shapes::object_proto_id_for(obj, bits);
-            crate::object::shapes::write_identity_word(id, bits);
-            crate::object::shapes::birth_publish_object_shape_as(obj, FIELD_COUNT, id);
-            crate::gc::runtime_shade_external_edge(bits);
-
-            let slots = crate::meta_slots_of!(crate::meta_obj_runtime_born!(obj));
-            crate::gc::runtime_store_object_jsvalue_slot(
-                obj as usize,
-                slots.add(TARGET as usize) as usize,
-                TARGET as usize,
-                target.get_nanbox_u64(),
-            );
-            // GC_STORE_AUDIT(POINTER_FREE): reserved REP_ANY slots hold numbers.
-            slots.add(INDEX as usize).write(0.0_f64.to_bits());
-            slots.add(KIND as usize).write(f64::from(kind).to_bits());
-        });
-    }
-    iter.with_mut_ptr::<ObjectHeader, _>(|obj| js_nanbox_pointer(obj as i64))
+        target.get_nanbox_f64(),
+        &[0.0, f64::from(kind)],
+    )
 }
 
 /// `%URLSearchParamsIteratorPrototype%.next` on a branded `iter`.
