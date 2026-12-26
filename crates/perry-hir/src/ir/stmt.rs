@@ -67,8 +67,8 @@ pub enum Stmt {
         body: Vec<Stmt>,
         catch: Option<CatchClause>,
         finally: Option<Vec<Stmt>>,
-        /// Set only on the try that lowers a synchronous `for...of` body or an
-        /// array pattern.
+        /// How this try closes an iterator. Set only on the try that lowers a
+        /// synchronous `for...of` body or an array pattern.
         forof_completion: Option<IteratorClose>,
         /// Source byte offset (`span.lo.0`) of the `try` statement, or of the
         /// construct a synthesized try desugars.
@@ -122,27 +122,30 @@ pub struct SwitchCase {
     pub body: Vec<Stmt>,
 }
 
-/// How a try closes the iterator it guards. Its `catch` does nothing but
-/// close that iterator and throw the same error again, also behind the exit
-/// test that inlining a `finally` puts around it.
+/// How a try closes the iterator it guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IteratorClose {
-    /// An array pattern with no `finally`.
+    /// An array pattern. The try has no `finally`, and its `catch` does nothing
+    /// but close the iterator and throw the same error again, also behind the
+    /// exit test that inlining an outer `finally` puts around it. Codegen may
+    /// lower the body without the try when there is no iterator to close; it
+    /// may do so for no other try.
     Catch,
     /// A `for...of` body, or an array pattern holding a `yield` (which uses
     /// states 0 and 1): the loop-completion local (0 normal, 1 outgoing
-    /// break/return, 2 close started) its `finally` reads. A generator
-    /// `return()` completion that leaves the try from a yield sets it to 1
-    /// before running that `finally` (ECMA-262 14.7.5.7 IteratorClose with a
-    /// return completion).
+    /// break/return, 2 close started) that the `finally` reads, and the `catch`
+    /// of a `for...of` too. A generator `return()` completion that leaves the
+    /// try from a yield sets it to 1 before running that `finally` (ECMA-262
+    /// 14.7.5.7 IteratorClose with a return completion).
     Completion(LocalId),
 }
 
 impl IteratorClose {
-    pub fn completion(self) -> Option<LocalId> {
-        match self {
-            Self::Catch => None,
-            Self::Completion(local) => Some(local),
+    /// The loop-completion local of a try, if it has one.
+    pub fn completion(close: Option<Self>) -> Option<LocalId> {
+        match close {
+            Some(Self::Completion(local)) => Some(local),
+            Some(Self::Catch) | None => None,
         }
     }
 }

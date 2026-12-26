@@ -122,9 +122,10 @@ fn completions(body: &[Stmt], out: &mut Vec<Option<u32>>) {
             ..
         } = stmt
         {
-            let close = forof_completion.expect("the try of a pattern says how it closes");
-            assert_eq!(finally.is_some(), close.completion().is_some());
-            out.push(close.completion());
+            assert!(forof_completion.is_some(), "a pattern says how it closes");
+            let completion = crate::IteratorClose::completion(*forof_completion);
+            assert_eq!(finally.is_some(), completion.is_some());
+            out.push(completion);
         }
         crate::walker::stmt_for_each_child(stmt, &mut |s| {
             completions(std::slice::from_ref(s), out)

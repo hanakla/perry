@@ -225,6 +225,28 @@ fn a_short_array_stays_in_the_arm() {
     assert_eq!(own.count(), 2, "each pull has a test of the length\n{f}");
 }
 
+/// An empty pattern makes no `try`. The one after its record belongs to the
+/// next pattern, which has to close its iterator.
+#[test]
+fn an_empty_pattern_does_not_take_the_try_of_the_next_one() {
+    for first in ["const [] = p;", "[] = p;", "const [] = [g()];"] {
+        let f = ir(
+            &format!(
+                "declare function g(): any;\n\
+                 export function f(p: any, q: any, o: any): any \
+                 {{ let b; {first} [o.x, b] = q; return b; }}\n"
+            ),
+            false,
+        );
+        assert!(!has_arm(&f), "{first}\n{f}");
+        let mut calls = f.lines().filter(|l| !l.starts_with("declare"));
+        assert!(
+            calls.any(|l| l.contains("@js_iterator_close_on_throw(")),
+            "{first}\n{f}"
+        );
+    }
+}
+
 #[test]
 fn a_try_that_the_program_wrote_is_kept() {
     let src = "export function f(a: any): any { let x, y; [x, y] = a; return x + y; }\n";

@@ -1460,7 +1460,7 @@ pub fn linearize_body(
                 || finally.as_ref().is_some_and(|f| body_contains_yield(f))
                 || catch.as_ref().is_some_and(|c| body_contains_yield(&c.body)) =>
             {
-                let forof_completion = forof_completion.and_then(IteratorClose::completion);
+                let forof_completion = IteratorClose::completion(*forof_completion);
                 // #4438: flush any pending pre-try code (e.g. a `throw` or
                 // assignment sitting between a preceding `yield` and this `try`)
                 // as its own state, so the try's protected interval starts

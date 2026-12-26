@@ -322,8 +322,8 @@ impl Walk<'_> {
                 forof_completion,
                 ..
             } => {
-                if let Some(IteratorClose::Completion(id)) = forof_completion {
-                    self.kill(*id);
+                if let Some(id) = IteratorClose::completion(*forof_completion) {
+                    self.kill(id);
                 }
                 self.stmts(body, local);
                 if let Some(c) = catch {

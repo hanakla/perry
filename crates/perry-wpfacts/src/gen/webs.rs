@@ -300,9 +300,9 @@ impl EligWalk {
                 forof_completion,
                 ..
             } => {
-                if let Some(IteratorClose::Completion(id)) = forof_completion {
-                    self.occur(b, *id);
-                    self.exclude(*id, Excl::Opaque);
+                if let Some(id) = IteratorClose::completion(*forof_completion) {
+                    self.occur(b, id);
+                    self.exclude(id, Excl::Opaque);
                 }
                 self.stmts(b, body);
                 if let Some(c) = catch {

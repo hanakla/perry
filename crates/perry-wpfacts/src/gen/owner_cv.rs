@@ -181,8 +181,8 @@ fn clean_owners(m: &Module, bodies: &[&[Stmt]]) -> FxHashMap<u32, String> {
                 if let Some(Some((p, _))) = catch.as_ref().map(|c| c.param.as_ref()) {
                     dirty.insert(*p);
                 }
-                if let Some(IteratorClose::Completion(c)) = forof_completion {
-                    dirty.insert(*c);
+                if let Some(c) = IteratorClose::completion(*forof_completion) {
+                    dirty.insert(c);
                 }
             }
             Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {

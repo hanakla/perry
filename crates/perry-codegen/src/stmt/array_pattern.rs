@@ -24,9 +24,9 @@
 //! any other default fails the check as well. When it fails, the statements
 //! above run unchanged. Where nothing can fail, they are not emitted.
 
-use perry_hir::{CompareOp, Expr, Stmt};
+use perry_hir::{CompareOp, Expr, IteratorClose, Stmt};
 
-use super::iterator_record::{guarded_body, is_set, let_init, runtime};
+use super::iterator_record::{is_set, let_init, runtime};
 use super::*;
 
 /// One element of the pattern: the statement that declares its temporary, and
@@ -235,7 +235,14 @@ fn pattern(stmts: &[Stmt]) -> Option<Pattern<'_>> {
     runtime(index, "arrayRecordIndex")?;
     runtime(taken, "arrayRecordPayload")?;
 
-    let guarded = stmts.get(5).and_then(guarded_body);
+    let guarded = match stmts.get(5) {
+        Some(Stmt::Try {
+            body,
+            forof_completion: Some(IteratorClose::Catch),
+            ..
+        }) => Some(body.as_slice()),
+        _ => None,
+    };
     let (groups, mut at) = match guarded {
         // A completion flag of the `try` precedes the groups.
         Some(body) => {
