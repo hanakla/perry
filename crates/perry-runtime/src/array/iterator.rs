@@ -1414,47 +1414,6 @@ fn throw_iterator_result_not_object() -> ! {
     crate::exception::throw_core(crate::error::CoreError::type_error(msg_str))
 }
 
-/// `IteratorNext(iterator)` for assignment destructuring lowering.
-#[unsafe(no_mangle)]
-pub extern "C" fn js_iterator_next_result(iter_f64: f64) -> f64 {
-    let next = named_field(iter_f64, b"next");
-    let result = if is_callable_value(next) {
-        unsafe {
-            crate::closure::native_call_value_this(
-                next,
-                crate::closure::JsThis::from_f64(iter_f64),
-                std::ptr::null(),
-                0,
-            )
-        }
-    } else if next.to_bits() == crate::value::TAG_UNDEFINED
-        && is_builtin_iterator_class_id(crate::value::js_nanbox_get_pointer(iter_f64) as usize)
-    {
-        // Buffer iterators expose `next` through the native class-id tower,
-        // rather than as a stored closure.  The general iterator drain uses
-        // this same fallback; without it IteratorNext (and therefore
-        // Uint8Array destructuring) treats an ordinary buffer iterator as if
-        // it had no callable `next` at all.  Native dispatch still checks an
-        // own `next` override before advancing the builtin iterator.
-        unsafe {
-            crate::object::js_native_call_method(
-                iter_f64,
-                b"next".as_ptr() as *const i8,
-                4,
-                std::ptr::null(),
-                0,
-            )
-        }
-    } else {
-        crate::closure::throw_not_callable();
-    };
-    if !is_object_like_value(result) {
-        iter_bt_dump("js_iterator_next_result", result);
-        throw_iterator_result_not_object();
-    }
-    result
-}
-
 /// Convert any iterator-protocol object (has `.next()` method) to an array.
 /// #7562: the drain loops below were bounded at a hardcoded 100,000 and
 /// **silently returned a short array** when a longer iterator hit it —
@@ -1678,23 +1637,6 @@ fn drain_iterator_into(dest: *mut ArrayHeader, iter_f64: f64) -> *mut ArrayHeade
     }
 
     read_result()
-}
-
-/// `BindingRestElement` / `AssignmentRestElement` iterator drain for
-/// destructuring (`let [...rest] = src`, `method([...rest]) {}`). Spec §8.5.3
-/// ArrayBindingPattern step for a rest element: if the iterator is already
-/// done, the rest is an empty array; otherwise drain the remaining values into
-/// a fresh array (which leaves the iterator exhausted). `done_f64` carries the
-/// destructuring `[[Done]]` flag so a rest after an exhausted iterator
-/// (`let [a, b, ...r] = [1]`) yields `[]` without re-invoking `next()`.
-#[unsafe(no_mangle)]
-pub extern "C" fn js_iterator_rest_to_array(iter_f64: f64, done_f64: f64) -> f64 {
-    if crate::value::js_is_truthy(done_f64) != 0 {
-        let arr = js_array_alloc(0);
-        return crate::value::js_nanbox_pointer(arr as i64);
-    }
-    let arr = js_iterator_to_array(iter_f64);
-    crate::value::js_nanbox_pointer(arr as i64)
 }
 
 fn js_async_iterator_to_array(iter_f64: f64) -> *mut ArrayHeader {
