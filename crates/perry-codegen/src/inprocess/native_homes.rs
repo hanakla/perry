@@ -363,7 +363,9 @@ unsafe fn home_word_count(home: LLVMValueRef) -> Option<u64> {
 // LLVM's TailCallElim walks the entire body once per alloca (#8883); late
 // publication alone would leave that walk quadratic. An empty asm use makes
 // the aggregate address observable to LLVM, so SROA cannot split it back into
-// one alloca per local. It emits no call or runtime rooting operation.
+// one alloca per local. It emits no call or runtime rooting operation. A single
+// home needs it as well: SROA makes a new alloca without the metadata, and
+// `publish` would not find the root.
 fn merge_before_optimization(
     module: &inkwell::module::Module<'_>,
     function: inkwell::values::FunctionValue<'_>,
@@ -384,7 +386,7 @@ fn merge_before_optimization(
                 }
             }
         }
-        if slots.len() < 2 {
+        if slots.is_empty() {
             return;
         }
         let builder = LLVMCreateBuilderInContext(context);
