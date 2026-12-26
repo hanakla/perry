@@ -139,12 +139,19 @@ pub(super) fn packed_f64_range_loop_dense_body_collect(
     pending_accumulators: &mut std::collections::BTreeSet<u32>,
 ) -> bool {
     let mut written: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut writes = std::collections::BTreeMap::new();
+    super::stable_packed_accumulator::collect_local_writes(body, &mut writes);
+    let assigned = writes
+        .into_keys()
+        .filter(|id| *id != counter_id && Some(*id) != bound_local)
+        .collect();
     packed_f64_range_loop_dense_stmts_collect(
         ctx,
         body,
         counter_id,
         bound_local,
         accesses,
+        &assigned,
         &mut written,
         pending_accumulators,
     )
@@ -166,6 +173,7 @@ fn packed_f64_range_loop_dense_stmts_collect(
     counter_id: u32,
     bound_local: Option<u32>,
     accesses: &mut std::collections::BTreeMap<u32, PackedF64RangeArrayAccess>,
+    assigned: &std::collections::BTreeSet<u32>,
     written: &mut std::collections::HashSet<u32>,
     pending_accumulators: &mut std::collections::BTreeSet<u32>,
 ) -> bool {
@@ -193,18 +201,12 @@ fn packed_f64_range_loop_dense_stmts_collect(
                 if *id == counter_id || Some(*id) == bound_local {
                     return false;
                 }
-                // First try the plain proof; a self-accumulating write whose
-                // only unprovable leaf is the target itself retries with the
-                // target treated as numeric and records it as PENDING. The
-                // caller then verifies every pending id against
+                // The caller verifies every pending id against
                 // `collect_numeric_accumulators` -- the same walk the lowering
                 // runs -- and rejects the whole dense match otherwise, so the
                 // clone never contains a write this assumption cannot cover.
-                if masked_window_expression_proof(ctx, value, None).is_none() {
-                    if masked_window_expression_proof(ctx, value, Some(*id)).is_none() {
-                        return false;
-                    }
-                    pending_accumulators.insert(*id);
+                if !is_non_collecting_over_numbers(ctx, value, assigned, pending_accumulators) {
+                    return false;
                 }
                 if !packed_f64_range_loop_pure_expr_collect(value, counter_id, true, accesses, None)
                 {
@@ -234,7 +236,7 @@ fn packed_f64_range_loop_dense_stmts_collect(
             }) if matches!(object.as_ref(), Expr::This) => {
                 let lane = this_raw_f64_field(ctx, property);
                 let i32_value = crate::expr::is_known_i32_range(ctx, value);
-                let proof = masked_window_expression_proof(ctx, value, None)
+                let proof = masked_window_expression_proof(ctx, value, &Default::default())
                     .is_some_and(|p| p.inert && p.numeric);
                 if !lane || !i32_value || !proof {
                     range_loop_reject(if !lane {
@@ -344,7 +346,7 @@ fn packed_f64_range_loop_dense_stmts_collect(
                 then_branch,
                 else_branch,
             } => {
-                if !masked_window_expression_is_non_collecting(ctx, condition)
+                if !is_non_collecting_over_numbers(ctx, condition, assigned, pending_accumulators)
                     || !packed_f64_range_loop_pure_expr_collect(
                         condition, counter_id, true, accesses, None,
                     )
@@ -357,6 +359,7 @@ fn packed_f64_range_loop_dense_stmts_collect(
                     counter_id,
                     bound_local,
                     accesses,
+                    assigned,
                     written,
                     pending_accumulators,
                 ) {
@@ -369,6 +372,7 @@ fn packed_f64_range_loop_dense_stmts_collect(
                         counter_id,
                         bound_local,
                         accesses,
+                        assigned,
                         written,
                         pending_accumulators,
                     ) {

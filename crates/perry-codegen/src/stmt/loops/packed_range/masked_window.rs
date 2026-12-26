@@ -19,20 +19,19 @@ pub(in crate::stmt) fn masked_window_expression_is_non_collecting(
     ctx: &FnCtx<'_>,
     expr: &perry_hir::Expr,
 ) -> bool {
-    masked_window_expression_proof(ctx, expr, None).is_some()
+    masked_window_expression_proof(ctx, expr, &Default::default()).is_some()
 }
 
-/// [`clone_body::expression_proof`] with at most one pending accumulator: it is
-/// numeric BY CONTRACT, not by static proof. The clone's entry emits a
-/// genuine-double tag check on it and branches to the slow copy otherwise, and
-/// the caller verifies (with the same collector the lowering runs) that every
-/// in-clone write keeps it numeric.
+/// [`clone_body::expression_proof`] with the locals `numbers` numeric BY
+/// CONTRACT, not by static proof. The clone's entry emits a genuine-double tag
+/// check on each and branches to the slow copy otherwise, and the caller
+/// verifies (with the same collector the lowering runs) that every in-clone
+/// write keeps it numeric.
 pub(super) fn masked_window_expression_proof(
     ctx: &FnCtx<'_>,
     expr: &perry_hir::Expr,
-    accumulator: Option<u32>,
+    numbers: &std::collections::BTreeSet<u32>,
 ) -> Option<clone_body::ExpressionProof> {
-    let numbers = accumulator.into_iter().collect();
     let arrays = indexed_locals(expr);
     clone_body::expression_proof(
         ctx,
@@ -41,9 +40,36 @@ pub(super) fn masked_window_expression_proof(
             arrays: &arrays,
             counter: None,
             length_of: &[],
-            numbers: &numbers,
+            numbers,
         },
     )
+}
+
+/// `expr` is non-collecting once the locals of `assigned` it reads hold
+/// Numbers. Those whose own proof does not say so join `pending`.
+pub(super) fn is_non_collecting_over_numbers(
+    ctx: &FnCtx<'_>,
+    expr: &perry_hir::Expr,
+    assigned: &std::collections::BTreeSet<u32>,
+    pending: &mut std::collections::BTreeSet<u32>,
+) -> bool {
+    if masked_window_expression_is_non_collecting(ctx, expr) {
+        return true;
+    }
+    if masked_window_expression_proof(ctx, expr, assigned).is_none() {
+        return false;
+    }
+    let proven = |id: u32| {
+        masked_window_expression_proof(ctx, &perry_hir::Expr::LocalGet(id), &Default::default())
+            .is_some_and(|p| p.numeric)
+    };
+    pending.extend(
+        assigned
+            .iter()
+            .copied()
+            .filter(|id| expr_mentions_local(expr, *id) && !proven(*id)),
+    );
+    true
 }
 
 /// The locals `expr` indexes.
