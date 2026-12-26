@@ -412,6 +412,35 @@ fn body_has_safe_leading_read(
     false
 }
 
+/// `body` holds no loop, and reads `id` only to assign it: no other lowering,
+/// which might load the slot of `id`, meets it.
+fn only_accumulates(body: &[Stmt], id: u32) -> bool {
+    fn reads_elsewhere(e: &Expr, id: u32) -> bool {
+        match e {
+            Expr::LocalSet(target, _) if *target == id => false,
+            Expr::LocalGet(read) => *read == id,
+            _ => {
+                let mut found = false;
+                perry_hir::walker::walk_expr_children(e, &mut |child| {
+                    found = found || reads_elsewhere(child, id);
+                });
+                found
+            }
+        }
+    }
+    fn is_loop_free(s: &Stmt) -> bool {
+        let mut free = !matches!(
+            s,
+            Stmt::For { .. } | Stmt::While { .. } | Stmt::DoWhile { .. }
+        );
+        perry_hir::walker::stmt_for_each_child(s, &mut |child| free = free && is_loop_free(child));
+        free
+    }
+    body.iter().all(|s| {
+        is_loop_free(s) && !perry_hir::walker::stmt_any_expr(s, &mut |e| reads_elsewhere(e, id))
+    })
+}
+
 fn stmt_contains_break(stmt: &Stmt) -> bool {
     match stmt {
         Stmt::Break | Stmt::LabeledBreak(_) => true,
@@ -1706,8 +1735,10 @@ pub(super) fn lower(
     } else {
         Vec::new()
     };
+    let mut accumulators = super::loops::PackedAccumulatorScope::empty();
     if !numeric_accumulators.is_empty() {
         let mut all_numbers: Option<String> = None;
+        let mut loaded = Vec::new();
         for id in &numeric_accumulators {
             let slot = ctx
                 .locals
@@ -1720,6 +1751,7 @@ pub(super) fn lower(
                 Some(prev) => ctx.block().and(I1, &prev, &is_number),
                 None => is_number,
             });
+            loaded.push((*id, slot, value));
         }
         let all_numbers = all_numbers.expect("at least one accumulator");
         let acc_ok_idx = ctx.new_block("stable_packed.acc.ok");
@@ -1730,6 +1762,19 @@ pub(super) fn lower(
         ctx.block()
             .cond_br(&all_numbers, &acc_ok_label, &slow_pre_label);
         ctx.current_block = acc_ok_idx;
+        // While the value is unboxed its slot is stale, and a `catch` around
+        // the loop would see it.
+        if ctx.try_depth == 0 {
+            loaded.retain(|(id, _, _)| only_accumulates(body, *id));
+            accumulators = super::loops::PackedAccumulatorScope::unbox(
+                ctx,
+                body,
+                loaded,
+                Vec::new(),
+                &slow_pre_label,
+                "stable_packed",
+            );
+        }
     }
     let revalidation_dirty_slot = candidate
         .nested_requires_access_revalidation
@@ -1768,7 +1813,7 @@ pub(super) fn lower(
     ctx.stable_packed_loop_facts.push(StablePackedLoopFact {
         counter_local_id: candidate.counter_id,
         array_local_id: candidate.array_id,
-        side_exit_label: slow_pre_label.clone(),
+        side_exit_label: accumulators.fact_side_exit(&slow_pre_label),
         descriptor,
         bound: bound_box,
         admitted_bound: bound64,
@@ -1814,6 +1859,7 @@ pub(super) fn lower(
             .reg_counter()
             .pop_stable_packed_revalidation_slot(slot);
     }
+    accumulators.finish(ctx);
     if !ctx.block().is_terminated() {
         // A call-free clone cannot grow or shrink its receiver, so exhausting
         // the admitted bound is also the exact live-length loop exit.

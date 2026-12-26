@@ -12,7 +12,7 @@ use crate::types::{DOUBLE, I1, I32};
 /// unboxed subset (id, F64 alloca, real slot) whose reads/writes redirect
 /// through `ctx.numeric_accumulator_f64_slots`, and the side-exit trampoline
 /// that writes the live values back before entering the slow clone.
-pub(super) struct PackedAccumulatorScope {
+pub(in crate::stmt) struct PackedAccumulatorScope {
     pub(super) accumulators: Vec<u32>,
     pub(super) unboxed: Vec<(u32, String, String)>,
     /// Update-only integer accumulators deferred to the i32 slot for the
@@ -29,7 +29,7 @@ pub(super) struct PackedAccumulatorScope {
 }
 
 impl PackedAccumulatorScope {
-    pub(super) fn empty() -> Self {
+    pub(in crate::stmt) fn empty() -> Self {
         Self {
             accumulators: Vec::new(),
             unboxed: Vec::new(),
@@ -205,7 +205,7 @@ impl PackedAccumulatorScope {
     /// The label packed facts should carry as their side exit: the
     /// write-back trampoline when unboxed accumulators exist, else the slow
     /// preheader itself.
-    pub(super) fn fact_side_exit(&self, slow_pre_label: &str) -> String {
+    pub(in crate::stmt) fn fact_side_exit(&self, slow_pre_label: &str) -> String {
         self.side_exit_override
             .clone()
             .unwrap_or_else(|| slow_pre_label.to_string())
@@ -215,7 +215,7 @@ impl PackedAccumulatorScope {
     /// end the redirect scope. Must run right after the fast clone's
     /// lowering, BEFORE the slow clone is lowered (the slow clone reads and
     /// writes the real slots).
-    pub(super) fn finish(self, ctx: &mut FnCtx<'_>) {
+    pub(in crate::stmt) fn finish(self, ctx: &mut FnCtx<'_>) {
         let emit_writeback = !ctx.block().is_terminated();
         for (id, alloca, real_slot) in &self.unboxed {
             if emit_writeback {
@@ -408,61 +408,82 @@ pub(super) fn emit_packed_numeric_accumulator_admission(
     ctx.block()
         .cond_br(&all_numbers, &acc_ok_label, slow_pre_label);
     ctx.current_block = acc_ok_idx;
-
-    // Unbox LocalSet-only accumulators into plain F64 allocas (mem2reg
-    // promotes them to registers — the GC-root slot's per-iteration
-    // store-to-load-forward chain was the reduce rows' latency floor).
-    // Update-written accumulators (`c++`) keep the slot: the Update lowering
-    // does not consult the redirect, and the int-slot machinery already
-    // serves counters well.
-    let mut writes = std::collections::BTreeMap::new();
-    super::stable_packed_accumulator::collect_local_writes(body, &mut writes);
-    let declared = super::stable_packed_accumulator::declared_locals(body);
-    let mut unboxed: Vec<(u32, String, String)> = Vec::new();
-    for (id, slot, value) in loaded {
-        let localset_only = !declared.contains_key(&id)
-            && writes
-                .get(&id)
-                .is_some_and(|ws| ws.iter().all(|w| w.is_some()));
-        if !localset_only {
-            continue;
-        }
-        let alloca = ctx.func.alloca_entry(DOUBLE);
-        ctx.block().store(DOUBLE, &value, &alloca);
-        ctx.numeric_accumulator_f64_slots.insert(id, alloca.clone());
-        unboxed.push((id, alloca, slot));
-    }
-    let side_exit_override = if unboxed.is_empty() && scope_deferred_integer.is_empty() {
-        None
-    } else {
-        // Side-exit trampoline: any mid-iteration exit (a hole-checked load,
-        // a masked store's value check) lands here, writes the live values
-        // back, and only then enters the slow clone — which re-executes the
-        // current iteration against correct slot state.
-        let tramp_idx = ctx.new_block(&format!("{block_prefix}.acc.writeback_exit"));
-        let saved = ctx.current_block;
-        ctx.current_block = tramp_idx;
-        for (_, alloca, real_slot) in &unboxed {
-            let value = ctx.block().load(DOUBLE, alloca);
-            ctx.block().store(DOUBLE, &value, real_slot);
-        }
-        for (_, i32_slot, dbl_slot) in &scope_deferred_integer {
-            let blk = ctx.block();
-            let value = blk.load(I32, i32_slot);
-            let as_double = blk.sitofp(I32, &value, DOUBLE);
-            blk.store(DOUBLE, &as_double, dbl_slot);
-        }
-        ctx.block().br(slow_pre_label);
-        ctx.current_block = saved;
-        Some(ctx.block_label(tramp_idx))
-    };
     PackedAccumulatorScope {
         accumulators: number_scope(),
-        unboxed,
-        deferred_integer: scope_deferred_integer,
-        side_exit_override,
-        hoisted_receivers: Vec::new(),
-        element_slots: Vec::new(),
+        ..PackedAccumulatorScope::unbox(
+            ctx,
+            body,
+            loaded,
+            scope_deferred_integer,
+            slow_pre_label,
+            block_prefix,
+        )
     }
     .with_element_slots(ctx, &element_lets)
+}
+
+impl PackedAccumulatorScope {
+    /// Unbox LocalSet-only accumulators into plain F64 allocas (mem2reg
+    /// promotes them to registers — the GC-root slot's per-iteration
+    /// store-to-load-forward chain was the reduce rows' latency floor).
+    /// Update-written accumulators (`c++`) keep the slot: the Update lowering
+    /// does not consult the redirect, and the int-slot machinery already
+    /// serves counters well. `loaded` holds each accumulator, its slot and the
+    /// Number it has at entry.
+    pub(in crate::stmt) fn unbox(
+        ctx: &mut FnCtx<'_>,
+        body: &[Stmt],
+        loaded: Vec<(u32, String, String)>,
+        scope_deferred_integer: Vec<(u32, String, String)>,
+        slow_pre_label: &str,
+        block_prefix: &str,
+    ) -> Self {
+        let mut writes = std::collections::BTreeMap::new();
+        super::stable_packed_accumulator::collect_local_writes(body, &mut writes);
+        let declared = super::stable_packed_accumulator::declared_locals(body);
+        let mut unboxed: Vec<(u32, String, String)> = Vec::new();
+        for (id, slot, value) in loaded {
+            let localset_only = !declared.contains_key(&id)
+                && writes
+                    .get(&id)
+                    .is_some_and(|ws| ws.iter().all(|w| w.is_some()));
+            if !localset_only {
+                continue;
+            }
+            let alloca = ctx.func.alloca_entry(DOUBLE);
+            ctx.block().store(DOUBLE, &value, &alloca);
+            ctx.numeric_accumulator_f64_slots.insert(id, alloca.clone());
+            unboxed.push((id, alloca, slot));
+        }
+        let side_exit_override = if unboxed.is_empty() && scope_deferred_integer.is_empty() {
+            None
+        } else {
+            // Side-exit trampoline: any mid-iteration exit (a hole-checked load,
+            // a masked store's value check) lands here, writes the live values
+            // back, and only then enters the slow clone — which re-executes the
+            // current iteration against correct slot state.
+            let tramp_idx = ctx.new_block(&format!("{block_prefix}.acc.writeback_exit"));
+            let saved = ctx.current_block;
+            ctx.current_block = tramp_idx;
+            for (_, alloca, real_slot) in &unboxed {
+                let value = ctx.block().load(DOUBLE, alloca);
+                ctx.block().store(DOUBLE, &value, real_slot);
+            }
+            for (_, i32_slot, dbl_slot) in &scope_deferred_integer {
+                let blk = ctx.block();
+                let value = blk.load(I32, i32_slot);
+                let as_double = blk.sitofp(I32, &value, DOUBLE);
+                blk.store(DOUBLE, &as_double, dbl_slot);
+            }
+            ctx.block().br(slow_pre_label);
+            ctx.current_block = saved;
+            Some(ctx.block_label(tramp_idx))
+        };
+        Self {
+            unboxed,
+            deferred_integer: scope_deferred_integer,
+            side_exit_override,
+            ..Self::empty()
+        }
+    }
 }

@@ -104,3 +104,32 @@ fn usable_clone_keeps_admission_and_descriptor() {
         "admission failure must retain fallback: {ir}"
     );
 }
+
+/// The block of `ir` that adds in the fast loop.
+fn fast_add(body: &str) -> String {
+    let ir = compile(&format!(
+        "export function probe(a: any, f: any): any {{ let t: any = 0; \
+         for (let i = 0; i < a.length; i++) {{ {body} }} return t; }}"
+    ));
+    let start = ir
+        .find("\nfor.stable_packed_fast.body")
+        .expect("a fast loop");
+    let end = ir[start + 1..].find("\n\n").expect("the block's end");
+    ir[start..start + 1 + end].to_string()
+}
+
+/// A sum lives in a `double` alloca, not in its GC root, whose reads and
+/// writes pass an integer register.
+#[test]
+fn a_sum_leaves_its_root_for_the_fast_loop() {
+    let add = fast_add("t += a[i];");
+    assert!(add.contains("fadd double"), "{add}");
+    assert!(!add.contains("addrspace(1)"), "{add}");
+}
+
+/// Another read of the sum may load its slot, so the slot stays current.
+#[test]
+fn a_sum_that_the_body_reads_keeps_its_root() {
+    let add = fast_add("t += a[i]; if (t > 9) t += 1;");
+    assert!(add.contains("addrspace(1)"), "{add}");
+}

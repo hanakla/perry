@@ -31,7 +31,8 @@ mod safepoint;
 mod walk_bound;
 mod while_loop;
 pub(crate) use accumulator_scope::flush_packed_accumulator_locals;
-use accumulator_scope::{emit_packed_numeric_accumulator_admission, PackedAccumulatorScope};
+use accumulator_scope::emit_packed_numeric_accumulator_admission;
+pub(super) use accumulator_scope::PackedAccumulatorScope;
 use bulk_idioms::{
     lower_numeric_bulk_fill_loop, lower_numeric_range_add_loop, lower_strided_tagged_fill_loop,
     match_numeric_bulk_fill_loop, match_numeric_range_add_loop, match_strided_tagged_fill_loop,

@@ -1,0 +1,1 @@
+A loop that adds up an array without a static type, such as `for (let i = 0; i < a.length; i++) t += a[i]` over an `any` value, keeps the sum in a floating-point register instead of moving it to an integer register and back in every iteration.
