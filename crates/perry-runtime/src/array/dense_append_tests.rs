@@ -65,6 +65,11 @@ fn the_kinds_cover_the_claims_a_run_can_break() {
     assert_eq!(claims & CLAIMS, CLAIMS);
 }
 
+/// `list.push(..values, ...source)`
+fn push_all(list: *mut ArrayHeader, values: &[f64], source: f64) -> *mut ArrayHeader {
+    js_array_push_spread(list, values.as_ptr(), values.len() as u32, source)
+}
+
 unsafe fn words(array: *const ArrayHeader) -> Vec<u64> {
     let elements = array_elements_ptr(array) as *const u64;
     (0..(*array).length as usize)
@@ -102,6 +107,35 @@ fn a_run_leaves_the_state_of_as_many_pushes() {
                 let list = build(start, run.len() as u32);
                 let list = append_if_plain(list, source).expect("a plain list");
                 assert_eq!(state(list), state(pushed), "{start:?}, whole {run:?}");
+            }
+        }
+    }
+}
+
+/// With room for the run and without, so that the list also grows.
+#[test]
+fn values_before_a_spread_leave_the_state_of_as_many_pushes() {
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let kinds = kinds();
+    let values = [vec![7.0], vec![object()], vec![7.0, object()]];
+    for (start, run) in kinds.iter().flat_map(|s| kinds.iter().map(move |r| (s, r))) {
+        for (values, room) in values.iter().flat_map(|v| [(v, 0), (v, 5)]) {
+            unsafe {
+                let source = build(run, 0);
+                let list = push_all(
+                    build(start, room),
+                    values,
+                    crate::value::js_nanbox_pointer(source as i64),
+                );
+                let mut pushed = build(start, room);
+                for value in values.iter().chain(run) {
+                    let read = match value.to_bits() {
+                        TAG_HOLE => f64::from_bits(TAG_UNDEFINED),
+                        _ => *value,
+                    };
+                    pushed = js_array_push_f64(pushed, read);
+                }
+                assert_eq!(state(list), state(pushed), "{start:?} {values:?} {run:?}");
             }
         }
     }
@@ -182,7 +216,7 @@ fn a_pushed_spread_that_grows_the_list_leaves_the_state_of_as_many_pushes() {
         for run in &kinds {
             unsafe {
                 let source = crate::value::js_nanbox_pointer(build(run, 0) as i64);
-                let bulk = js_array_push_spread(build(start, 0), source);
+                let bulk = push_all(build(start, 0), &[], source);
                 let mut pushed = build(start, 0);
                 for &value in run {
                     let hole = value.to_bits() == TAG_HOLE;
@@ -236,7 +270,7 @@ fn a_moved_list_appends_itself() {
         let (old, head) = moved(1);
         let expected = words(head).repeat(2);
         assert!(append_if_plain(old, head).is_none());
-        let after = js_array_push_spread(old, crate::value::js_nanbox_pointer(old as i64));
+        let after = push_all(old, &[], crate::value::js_nanbox_pointer(old as i64));
         assert_eq!(words(after), expected);
     }
 }
@@ -250,7 +284,7 @@ fn a_moved_list_that_is_frozen_throws() {
         let header = head.cast::<u8>().sub(crate::gc::GC_HEADER_SIZE);
         (*header.cast::<crate::gc::GcHeader>())._reserved |= crate::gc::OBJ_FLAG_FROZEN;
         let source = crate::value::js_nanbox_pointer(build(&[2.0], 0) as i64);
-        let thrown = crate::exception::catch_js_throw(|| js_array_push_spread(old, source));
+        let thrown = crate::exception::catch_js_throw(|| push_all(old, &[], source));
         assert!(thrown.is_err());
         assert_eq!(words(head), before);
     }

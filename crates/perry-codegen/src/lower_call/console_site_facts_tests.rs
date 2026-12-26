@@ -507,9 +507,9 @@ fn every_direct_array_form_lowers_without_a_by_name_call() {
     assert!(calls(build_body(&ir), "js_array_push_variadic"));
 }
 
-/// A lone spread is pushed from its operand; any other list is built first.
+/// A last spread is pushed from its operand; any other list is built first.
 #[test]
-fn a_proven_push_of_a_lone_spread_builds_no_list() {
+fn a_proven_push_of_a_last_spread_builds_no_list() {
     use perry_hir::folded_call::SITE_ARRAY_MEMBER;
     use perry_hir::CallArg;
     let compile_push = |args| {
@@ -529,11 +529,16 @@ fn a_proven_push_of_a_lone_spread_builds_no_list() {
         compile_with_site(vec![Stmt::Expr(call)], &[SITE], "push", SITE_ARRAY_MEMBER)
     };
     let spread = || CallArg::Spread(Expr::Array(vec![Expr::Number(1.0)], None));
-    let lone = compile_push(vec![spread()]);
-    assert!(calls(build_body(&lone), "js_array_push_spread"), "{lone}");
-    assert!(!calls(build_body(&lone), "js_array_push_list"), "{lone}");
-    let two = compile_push(vec![spread(), CallArg::Expr(Expr::Number(2.0))]);
-    assert!(calls(build_body(&two), "js_array_push_list"), "{two}");
+    let value = || CallArg::Expr(Expr::Number(2.0));
+    for args in [vec![spread()], vec![value(), value(), spread()]] {
+        let ir = compile_push(args);
+        assert!(calls(build_body(&ir), "js_array_push_spread"), "{ir}");
+        assert!(!calls(build_body(&ir), "js_array_push_list"), "{ir}");
+    }
+    for args in [vec![spread(), value()], vec![spread(), spread()]] {
+        let ir = compile_push(args);
+        assert!(calls(build_body(&ir), "js_array_push_list"), "{ir}");
+    }
 }
 
 /// The static Array type is no proof of the member: an own `push` or a

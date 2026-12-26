@@ -39,6 +39,21 @@ show("grown", grown.length, seen.list === grown, seen.list[899], grown[1099], gr
 // that pushes, one that throws, a sparse source, a subclass, a frozen list.
 const self: any[] = [1, , o];
 show("self", self.push(...self), self);
+show("value, self", self.push(9, "s", ...self), self);
+const fresh = [1, 2];
+const mixed: any[] = [0];
+show("value order", mixed.push(fresh.push(3), { n: mixed.push("first") }, ...fresh), mixed);
+try {
+  mixed.push(5, ...(null as any));
+} catch (e) {
+  show("value, no iterable", (e as Error).name, mixed.length);
+}
+const numbersOnly: number[] = [];
+for (let i = 0; i < 60; i++) numbersOnly.push(i, i + 0.5, ...[i, i, i]);
+show("values, grown", numbersOnly.length, numbersOnly.reduce((x, y) => x + y, 0));
+const objectsOnly: any[] = [];
+for (let i = 0; i < 60; i++) objectsOnly.push({ i }, ...[{ i }, o]);
+show("objects, grown", objectsOnly.length, objectsOnly[177].i, objectsOnly[178].i);
 const source = [1, 2];
 const target: any[] = [0];
 show("later argument", target.push(...source, source.push(3)), target, source);

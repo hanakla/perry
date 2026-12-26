@@ -37,7 +37,7 @@ pub(super) unsafe fn append_if_plain(
     arr: *mut ArrayHeader,
     source: *const ArrayHeader,
 ) -> Option<*mut ArrayHeader> {
-    if let Some(head) = append_matching_run(arr, source) {
+    if let Some(head) = append_matching_run(arr, &[], source) {
         return Some(head);
     }
     let refusals =
@@ -71,16 +71,18 @@ pub(super) unsafe fn append_if_plain(
     Some(grown)
 }
 
-/// [`append_if_plain`] for a run that fits and leaves the header of the list as
-/// it is: numbers onto a list without pointers, pointers onto a list of them,
-/// or anything but a hole onto a list that claims nothing. Declines every other
-/// run with nothing changed. Never collects.
+/// Append `values` and then all of `source` as [`append_if_plain`] does, where
+/// they fit and the header of the list stays as it is: numbers onto a list
+/// without pointers, pointers onto a list of them, or anything but a hole onto
+/// a list that claims nothing. Declines everything else with nothing changed.
+/// Never collects.
 ///
 /// # Safety
-/// As [`append_if_plain`].
+/// As [`append_if_plain`]. No value is a hole.
 #[inline(always)]
 unsafe fn append_matching_run(
     arr: *mut ArrayHeader,
+    values: &[u64],
     source: *const ArrayHeader,
 ) -> Option<*mut ArrayHeader> {
     use crate::gc::{
@@ -113,26 +115,28 @@ unsafe fn append_matching_run(
         return None;
     }
     let (start, count) = ((*dest).length, (*source).length);
-    // The capacity of an Array leaves room for this sum in a `u32`.
-    if start > (*dest).capacity || count > (*dest).capacity - start {
+    let added = values.len() + count as usize;
+    if start as usize + added > (*dest).capacity as usize {
         return None;
     }
     let from = array_elements_ptr(source) as *const u64;
     let n = count as usize;
     let claims = element_claims(source, count);
-    let mut words = (0..n).map(|i| *from.add(i));
+    let all = |claim: u16, keeps: fn(u64) -> bool| {
+        values.iter().all(|&bits| keeps(bits))
+            && (claims & claim != 0 || (0..n).all(|i| keeps(*from.add(i))))
+    };
     let layout = flags & (GC_LAYOUT_STATE_MASK | GC_LAYOUT_ALL_POINTERS);
     let keeps_layout = match layout {
         // Every tagged word is a NaN.
-        GC_LAYOUT_POINTER_FREE => {
-            claims & GC_ARRAY_RAW_F64_LAYOUT != 0
-                || words.all(|bits| !f64::from_bits(bits).is_nan())
-        }
+        GC_LAYOUT_POINTER_FREE => all(GC_ARRAY_RAW_F64_LAYOUT, |bits| {
+            !f64::from_bits(bits).is_nan()
+        }),
         _ if flags & NUMERIC != 0 => false,
-        POINTERS => {
-            claims & GC_LAYOUT_ALL_POINTERS != 0
-                || words.all(crate::gc::layout_pointer_bearing_bits)
-        }
+        POINTERS => all(
+            GC_LAYOUT_ALL_POINTERS,
+            crate::gc::layout_pointer_bearing_bits,
+        ),
         0 => (*source).ek_prefix >= count,
         _ => false,
     };
@@ -140,13 +144,18 @@ unsafe fn append_matching_run(
         return None;
     }
     let to = array_elements_ptr(dest).add(start as usize) as *mut u64;
-    copy_words(from, to, n);
-    (*dest).length = start + count;
+    for (i, &bits) in values.iter().enumerate() {
+        // GC_STORE_AUDIT(BARRIERED): the barrier below covers every new slot.
+        to.add(i).write(bits);
+    }
+    copy_words(from, to.add(values.len()), n);
+    let length = start + added as u32;
+    (*dest).length = length;
     if (*dest).ek_prefix == start {
-        (*dest).ek_prefix = start + count;
+        (*dest).ek_prefix = length;
     }
     if layout != GC_LAYOUT_POINTER_FREE && crate::gc::newborn_parent_needs_barrier(dest as usize) {
-        crate::gc::runtime_write_barrier_newborn_slots(dest as usize, to, n);
+        crate::gc::runtime_write_barrier_newborn_slots(dest as usize, to, added);
     }
     ek_debug_verify(dest);
     Some(dest)
@@ -373,28 +382,53 @@ pub unsafe extern "C" fn js_array_literal_push(
     array
 }
 
-/// `arr.push(...source)` for a receiver proven an Array whose `push` is the
-/// realm's. The iteration is complete before the first element is pushed.
-fn push_spread(arr: *mut ArrayHeader, source: f64) -> *mut ArrayHeader {
+/// `arr.push(..values, ...source)` for a receiver proven an Array whose `push`
+/// is the realm's. The iteration is complete before the first element is
+/// pushed.
+fn push_spread(
+    arr: *mut ArrayHeader,
+    values: *const f64,
+    count: u32,
+    source: f64,
+) -> *mut ArrayHeader {
     if let Some(dense) = dense_spread_source(source) {
         // SAFETY: `dense` is a live head whose elements are its iteration.
-        if let Some(head) = unsafe { append_if_plain(arr, dense) } {
+        // The caller's buffer holds `count` values, and none is a hole.
+        let head = unsafe {
+            if count == 0 {
+                append_if_plain(arr, dense)
+            } else {
+                let values = std::slice::from_raw_parts(values.cast(), count as usize);
+                append_matching_run(arr, values, dense)
+            }
+        };
+        if let Some(head) = head {
             return head;
         }
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let arr = scope.root_raw_mut_ptr(arr);
-    let (list, arr) =
-        arr.across_mut::<ArrayHeader, _>(|| super::iterator::array_from_spread_value(source));
-    js_array_push_list(arr, list)
+    let source = scope.root_nanbox_f64(source);
+    let values = super::generic_object::root_args(&scope, values, count as usize);
+    let mut list = js_array_alloc(count.saturating_add(MIN_ARRAY_CAPACITY));
+    for value in &values {
+        list = js_array_push_f64(list, value.get_nanbox_f64());
+    }
+    let list = super::js_array_spread_append(list, source.get_nanbox_f64());
+    js_array_push_list(arr.get_raw_mut_ptr::<ArrayHeader>(), list)
 }
 
 crate::cteval!(pure);
 /// Returns the (possibly reallocated) head of `arr`.
 #[cfg(panic = "abort")]
 #[unsafe(no_mangle)]
-pub extern "C" fn js_array_push_spread(arr: *mut ArrayHeader, source: f64) -> *mut ArrayHeader {
-    push_spread(arr, source)
+pub extern "C" fn js_array_push_spread(
+    arr: *mut ArrayHeader,
+    values: *const f64,
+    count: u32,
+    source: f64,
+) -> *mut ArrayHeader {
+    push_spread(arr, values, count, source)
 }
 
 crate::cteval!(pure);
@@ -403,7 +437,9 @@ crate::cteval!(pure);
 #[unsafe(no_mangle)]
 pub extern "C-unwind" fn js_array_push_spread(
     arr: *mut ArrayHeader,
+    values: *const f64,
+    count: u32,
     source: f64,
 ) -> *mut ArrayHeader {
-    push_spread(arr, source)
+    push_spread(arr, values, count, source)
 }
