@@ -264,10 +264,13 @@ pub(crate) fn js_array_try_alloc_tag_scanned_unfilled(capacity: u32) -> *mut Arr
 #[inline(always)]
 pub(crate) unsafe fn fill_capacity_with_holes_from(ptr: *mut ArrayHeader, from: u32) {
     let elements = crate::array::array_elements_ptr(ptr as *const ArrayHeader) as *mut u64;
+    // A pattern the compiler cannot see keeps a short fill inline, where a
+    // constant one becomes a `memset_pattern16` call.
+    let hole = std::hint::black_box(crate::value::TAG_HOLE);
     for i in from as usize..(*ptr).capacity as usize {
         // GC_STORE_AUDIT(INIT): a just-allocated array nothing references yet,
         // written with a non-pointer sentinel: no old value, no edge, no barrier.
-        std::ptr::write(elements.add(i), crate::value::TAG_HOLE);
+        std::ptr::write(elements.add(i), hole);
     }
 }
 

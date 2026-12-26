@@ -1,0 +1,1 @@
+`list.push(...a)` onto a plain array grows it at most once and copies the elements of a dense `a` in one run, without building an argument list first. A spread that outgrows the array it is appended to classifies its operand once.

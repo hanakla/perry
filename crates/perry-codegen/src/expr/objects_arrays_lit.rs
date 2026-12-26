@@ -33,9 +33,84 @@ use anyhow::Result;
 use perry_hir::Expr;
 
 use crate::rooting::{self, Arg, Repr};
-use crate::types::{DOUBLE, I32, I64};
+use crate::types::{DOUBLE, I32, I64, PTR};
 
 use super::{lower_array_literal, lower_expr, lower_object_literal, nanbox_pointer_inline, FnCtx};
+
+/// Slots to reserve for `elements` of an array literal. A spread's count is
+/// known only when it runs, so it gets what the smallest array holds: a short
+/// operand then needs no growth.
+fn room_for(elements: &[perry_hir::ArrayElement]) -> u32 {
+    let slots = |element: &perry_hir::ArrayElement| match element {
+        perry_hir::ArrayElement::Spread(_) => perry_abi::MIN_ARRAY_CAPACITY,
+        _ => 1,
+    };
+    elements.iter().map(slots).sum()
+}
+
+/// The most values [`lower_spread_birth`] stages in the frame.
+const MAX_BIRTH_VALUES: usize = 16;
+
+/// Can nothing tell whether `element`, a value after a spread, is evaluated
+/// before that spread's iteration?
+fn evaluates_early(ctx: &FnCtx<'_>, element: &perry_hir::ArrayElement) -> bool {
+    let perry_hir::ArrayElement::Expr(e) = element else {
+        return false;
+    };
+    !super::method_site::args_may_observe_lookup(ctx, std::slice::from_ref(e))
+        && !super::method_site::writes_or_throws(e)
+}
+
+/// The array `[...lead, ...source, ...trail]` with room for `extra` more, in
+/// one call. `lead` and `trail` are plain values; `trail` evaluates early.
+fn lower_spread_birth(
+    ctx: &mut FnCtx<'_>,
+    lead: &[perry_hir::ArrayElement],
+    source: &Expr,
+    trail: &[perry_hir::ArrayElement],
+    extra: u32,
+) -> Result<String> {
+    fn value(element: &perry_hir::ArrayElement) -> &Expr {
+        match element {
+            perry_hir::ArrayElement::Expr(e) | perry_hir::ArrayElement::Spread(e) => e,
+            perry_hir::ArrayElement::Hole => unreachable!("a hole is no plain value"),
+        }
+    }
+    let operands: Vec<&Expr> = lead
+        .iter()
+        .map(value)
+        .chain(std::iter::once(source))
+        .chain(trail.iter().map(value))
+        .collect();
+    rooting::with_operands_rooted(ctx, &operands, |ctx, lowered| {
+        let count = lead.len() + trail.len();
+        // The call reads the buffer before anything can collect.
+        let values = if count == 0 {
+            "null".to_string()
+        } else {
+            let buffer = ctx.func.alloca_entry_array(DOUBLE, count);
+            let staged = lowered[..lead.len()]
+                .iter()
+                .chain(&lowered[lead.len() + 1..]);
+            for (i, value) in staged.enumerate() {
+                let slot = ctx.block().gep(DOUBLE, &buffer, &[(I64, &i.to_string())]);
+                ctx.block().store(DOUBLE, value, &slot);
+            }
+            buffer
+        };
+        Ok(ctx.block().call(
+            I64,
+            "js_array_spread_literal",
+            &[
+                (PTR, &values),
+                (I32, &lead.len().to_string()),
+                (I32, &trail.len().to_string()),
+                (DOUBLE, &lowered[lead.len()]),
+                (I32, &extra.to_string()),
+            ],
+        ))
+    })
+}
 
 pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
     match expr {
@@ -103,8 +178,39 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             // `advance` exists — it fuses "call the helper" to "publish what it
             // handed back", so the republish is not a statement a later edit can
             // drop.
-            let cap_str = (elements.len() as u32).to_string();
-            let current_arr = ctx.block().call(I64, "js_array_alloc", &[(I32, &cap_str)]);
+            //
+            // The first spread is the birth itself, together with the values
+            // around it: the array is born with all of them.
+            let lead = elements
+                .iter()
+                .take_while(|e| matches!(e, ArrayElement::Expr(_)))
+                .count();
+            let (current_arr, rest) = match &elements[lead..] {
+                [ArrayElement::Spread(source), after @ ..] if lead <= MAX_BIRTH_VALUES => {
+                    let trail = after
+                        .iter()
+                        .take(MAX_BIRTH_VALUES - lead)
+                        .take_while(|e| evaluates_early(ctx, e))
+                        .count();
+                    let (trailing, rest) = after.split_at(trail);
+                    let born = lower_spread_birth(
+                        ctx,
+                        &elements[..lead],
+                        source,
+                        trailing,
+                        room_for(rest),
+                    )?;
+                    if rest.is_empty() {
+                        return Ok(nanbox_pointer_inline(ctx.block(), &born));
+                    }
+                    (born, rest)
+                }
+                _ => {
+                    let cap = room_for(elements).to_string();
+                    let born = ctx.block().call(I64, "js_array_alloc", &[(I32, &cap)]);
+                    (born, elements.as_slice())
+                }
+            };
             // `protect` is STATED, not derived from the elements. Two of the
             // three appends can re-enter user code on their own —
             // `js_array_spread_append` runs the iterator protocol, and a
@@ -121,11 +227,15 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 &current_arr,
                 true,
                 |ctx, acc| {
-                    for elem in elements {
+                    for elem in rest {
                         match elem {
                             ArrayElement::Expr(e) => {
                                 let v = lower_expr(ctx, e)?;
-                                acc.advance(ctx, "js_array_push_f64", &[Arg::Plain(DOUBLE, &v)]);
+                                acc.advance(
+                                    ctx,
+                                    "js_array_literal_push",
+                                    &[Arg::Plain(DOUBLE, &v)],
+                                );
                             }
                             ArrayElement::Hole => {
                                 acc.advance(ctx, "js_array_push_hole", &[]);

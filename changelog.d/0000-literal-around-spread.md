@@ -1,0 +1,1 @@
+An array literal is born in one step from its first spread and the values around it (`[x, ...a]`, `[...a, x]`), instead of one call per value. Each later spread (`[...a, ...b]`) finds room for a short operand. The elements of an array known to hold only objects or strings are copied without looking at each of them.
