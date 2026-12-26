@@ -1378,6 +1378,7 @@ pub(super) fn compile_module_entry(
             receiver_descriptors: Default::default(),
             fn_base: Default::default(),
             held_lens: Vec::new(),
+            walk_entry: None,
             loop_polls: Default::default(),
             poll_stride_counter_slot: None,
             poll_reenter: None,

@@ -52,7 +52,7 @@ pub(super) fn region_handle(ctx: &mut FnCtx<'_>, r: Recv) -> Result<String> {
 /// with no possibly-collecting instruction on any path between? Walks the
 /// current block's predecessors backwards and gives up (answers no) at any
 /// block created before `b0` — conservative, never wrong.
-pub(super) fn nothing_collects_since(ctx: &FnCtx<'_>, b0: usize, i0: usize) -> bool {
+pub(crate) fn nothing_collects_since(ctx: &FnCtx<'_>, b0: usize, i0: usize) -> bool {
     let blocks = ctx.func.blocks();
     let gc = ctx.func.gc_effects();
     let cur = ctx.current_block;
