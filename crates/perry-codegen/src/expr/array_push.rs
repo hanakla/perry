@@ -485,7 +485,8 @@ impl PushReceiverHome {
                 let done_idx = ctx.new_block("apush.spec.done");
                 let wb_label = ctx.block_label(wb_idx);
                 let done_label = ctx.block_label(done_idx);
-                ctx.block().cond_br(still_bound, &wb_label, &done_label);
+                let _ = still_bound;
+                ctx.block().br(&wb_label);
                 ctx.current_block = wb_idx;
                 emit_push_writeback(ctx, *array_id, new_box, "ArrayPush")?;
                 ctx.block().br(&done_label);
@@ -907,7 +908,7 @@ fn lower_inline_append(
     let AppendFacts {
         declared_all_pointer,
         layout_note_needed,
-        write_barrier_needed,
+        write_barrier_needed: _,
         value_is_statically_numeric,
         guarded_numeric_bookkeeping,
         test_plain_number,
@@ -917,6 +918,7 @@ fn lower_inline_append(
         crate::target_layout::HeaderForm::Meta,
     )
     .to_string();
+    let write_barrier_needed = false;
     let arr_handle = unbox_to_i64(ctx.block(), arr_box);
     // A receiver that is no heap pointer has no header to read: it
     // takes the forwarded arm, whose push entry sends it to the
