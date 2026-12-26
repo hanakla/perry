@@ -20,10 +20,11 @@
 //! all present, no user code runs between the reads: the elements are own data
 //! properties, and there is no iterator to close. One check before the first
 //! read is then enough (`guarded_array::emit_dense_prefix_elements`). A default
-//! that runs no user code is evaluated behind it; an `undefined` element with
-//! any other default fails the check as well. A string, or a `Set`
-//! with the intrinsic iterator, is read at once under the same conditions
-//! (`js_iterable_pattern_elements`). When both fail, the statements above run
+//! that runs no user code, or that belongs to the last element, is evaluated
+//! behind it; an `undefined` element with any other default fails the check as
+//! well. A string, or a `Set` with the intrinsic iterator, is read at once under
+//! the same conditions (`js_iterable_pattern_elements`). When both fail, the
+//! statements above run unchanged. Where nothing can fail, they are not emitted.
 //! unchanged. Where nothing can fail, they are not emitted.
 
 use perry_hir::{CompareOp, Expr, Stmt};
@@ -385,20 +386,24 @@ pub(super) fn try_lower(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) -> Result<Option<us
     let proven = crate::expr::index_get::proven_array::in_floor_rep(ctx, &Expr::LocalGet(p.source))
         .filter(|rep| rep.floor as usize >= p.pulls.len());
     let numbers = proven.is_some_and(|rep| rep.elem != crate::codegen::FactsElemRep::Boxed);
-    let runs_code = |pull: &Pull<'_>| {
+    // The code of a default can change the elements that later pulls read. An
+    // `undefined` element with such a default takes the iterator steps, unless
+    // it is the last one.
+    let last = p.pulls.len() - 1;
+    let needs_value = |(at, pull): (usize, &Pull<'_>)| {
         let default = pull.bind.and_then(|bind| bind.default);
-        default.is_some_and(|default| !is_quiet(default))
+        at != last && default.is_some_and(|default| !is_quiet(default))
     };
-    let tests_defaults = !numbers && p.pulls.iter().any(runs_code);
+    let tests_defaults = !numbers && p.pulls.iter().enumerate().any(needs_value);
     let miss = (proven.is_none() || tests_defaults).then(|| {
         let idx = ctx.new_cold_block("apattern.miss");
         (idx, ctx.block_label(idx))
     });
-    // Tests the elements whose default runs code, then stores all of them.
+    // Tests the elements that need a value, then stores all of them.
     let store = |ctx: &mut FnCtx<'_>, elements: &[String], of_array: bool| -> Result<()> {
         if let (true, Some((_, miss))) = (tests_defaults, &miss) {
-            for ((_, pull, _), element) in reads().zip(elements) {
-                if runs_code(pull) {
+            for ((at, pull, _), element) in reads().zip(elements) {
+                if needs_value((at, pull)) {
                     let present_idx = ctx.new_block("apattern.present");
                     let present = ctx.block_label(present_idx);
                     let bits = ctx.block().bitcast_double_to_i64(element);
@@ -451,9 +456,9 @@ pub(super) fn try_lower(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) -> Result<Option<us
         (None, None) => unreachable!("an unproven source has a test"),
     }
     crate::expr::lower_expr(ctx, &Expr::LocalSet(p.source, Box::new(Expr::Undefined)))?;
-    for pull in &p.pulls {
+    for (at, pull) in p.pulls.iter().enumerate() {
         if let Some(bind) = pull.bind {
-            if numbers || runs_code(pull) {
+            if numbers || needs_value((at, pull)) {
                 lower_stmt(ctx, &bind.of_value(pull.value_id))?;
             } else {
                 lower_stmt(ctx, bind.stmt)?;

@@ -224,6 +224,28 @@ fn an_iterable_is_read_behind_the_failed_check_of_the_array() {
     assert!(!ir_with_floor(proven, false, Some(2)).contains(read));
 }
 
+/// No pull follows the last default, so the code that it runs changes nothing
+/// that the pattern still has to read.
+#[test]
+fn the_last_default_is_evaluated_behind_the_check() {
+    let count = |pattern: &str| {
+        let f = ir(
+            &format!(
+                "declare function g(): any;\n\
+                 export function f(a: any): any {{ const {pattern} = a; return [x, y]; }}\n"
+            ),
+            false,
+        );
+        assert!(has_arm(&f), "{f}");
+        let present = f.lines().filter(|l| l.starts_with("apattern.present"));
+        present.count()
+    };
+    assert_eq!(count("[x, y = g()]"), 0);
+    assert_eq!(count("[x, y = g(), ]"), 0);
+    // An elision is a pull too. Once for an array and once for a Set.
+    assert_eq!(count("[x, y = g(), , ]"), 2);
+}
+
 /// The HIR gives a source typed as an iterable the check only for the patterns
 /// that this lowering reads at once (`array_fast::binds_names_only`).
 #[test]
