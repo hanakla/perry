@@ -1258,11 +1258,23 @@ unsafe fn copy_heap_chain<const MAX_PARTS: usize>(
     }
 }
 
-/// Format an f64 into a 32-byte stack buffer using the fast paths from
-/// `js_string_concat_value` / `js_value_concat_string`. Returns the number
-/// of bytes written.
-#[inline]
+/// The text of `Number::toString(value)` in `buf`; returns its length.
+///
+/// Loop counters, ids and counts are most of the numbers a program formats, so
+/// their arm is part of the caller. `-0.0` is in it and prints "0".
+#[inline(always)]
 pub(crate) fn format_number_into(value: f64, buf: &mut [u8; 32]) -> usize {
+    if (0.0..2_147_483_648.0).contains(&value) {
+        let n = value as i32;
+        if n as f64 == value {
+            return fast_itoa_u32(n as u32, buf);
+        }
+    }
+    format_any_number_into(value, buf)
+}
+
+#[inline(never)]
+fn format_any_number_into(value: f64, buf: &mut [u8; 32]) -> usize {
     // Integers that fit i32 are the bulk of every formatted number — loop
     // counters, ids, counts, sizes, byte values, HTTP codes — and this arm
     // decides them without the i64 arm's range test and without its

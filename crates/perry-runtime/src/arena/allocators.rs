@@ -172,14 +172,19 @@ pub(crate) fn arena_alloc_gc_no_collect(size: usize, align: usize, obj_type: u8)
     unsafe { init_young_header(raw, total, obj_type) }
 }
 
-/// Where the payload of the next nursery birth will be, when a payload of
-/// `size` bytes fits the open block. A caller that learns the size by writing
-/// the payload writes it there and then allocates with
-/// [`arena_alloc_gc_no_collect`]: a request of at most `size` bytes, with no
-/// other allocation in between, is served at this address. Nothing is allocated
-/// or reserved here.
+/// The cell that the next nursery birth will take, for a caller that learns
+/// its size by writing the payload. Nothing is allocated until
+/// [`OpenCell::claim`]; a cell that is dropped leaves no trace.
+pub(crate) struct OpenCell {
+    state: *mut InlineArenaState,
+    raw: *mut u8,
+}
+
+/// The open cell when a payload of `size` bytes fits the open block. The
+/// contract is [`arena_alloc_gc_no_collect`]'s: nothing here can collect, and
+/// the caller falls back on `None`.
 #[inline(always)]
-pub(crate) fn open_block_room(size: usize) -> Option<*mut u8> {
+pub(crate) fn open_cell(size: usize) -> Option<OpenCell> {
     #[cfg(feature = "external-gc")]
     if crate::gc::host_active() {
         return None;
@@ -192,11 +197,34 @@ pub(crate) fn open_block_room(size: usize) -> Option<*mut u8> {
     {
         return None;
     }
+    let state = crate::arena::hot_inline_state();
     // SAFETY: this thread's own bump state; `offset + total` is inside the block.
     unsafe {
-        let state = &*crate::arena::hot_inline_state();
-        (!state.data.is_null() && state.offset + total <= state.size)
-            .then(|| state.data.add(state.offset + crate::gc::GC_HEADER_SIZE))
+        (!(*state).data.is_null() && (*state).offset + total <= (*state).size).then(|| OpenCell {
+            state,
+            raw: (*state).data.add((*state).offset),
+        })
+    }
+}
+
+impl OpenCell {
+    #[inline(always)]
+    pub(crate) fn payload(&self) -> *mut u8 {
+        // SAFETY: the cell has room for the header.
+        unsafe { self.raw.add(crate::gc::GC_HEADER_SIZE) }
+    }
+
+    /// Allocate the cell with a payload of `size` bytes.
+    ///
+    /// # Safety
+    /// `size` is at most the size the cell was opened with, and nothing was
+    /// allocated since.
+    #[inline(always)]
+    pub(crate) unsafe fn claim(self, size: usize, obj_type: u8) -> *mut u8 {
+        debug_assert_eq!((*self.state).data.add((*self.state).offset), self.raw);
+        let total = gc_padded_total_size(size, 8);
+        (*self.state).offset += total;
+        init_young_header(self.raw, total, obj_type)
     }
 }
 

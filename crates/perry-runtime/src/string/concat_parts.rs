@@ -19,7 +19,7 @@ use super::concat::{
 use super::*;
 use crate::value::{
     js_jsvalue_to_string, JSValue, SHORT_STRING_DATA_MASK, SHORT_STRING_LEN_SHIFT,
-    SHORT_STRING_MAX_LEN, SHORT_STRING_TAG,
+    SHORT_STRING_MAX_LEN, SHORT_STRING_TAG, TAG_FALSE, TAG_NULL, TAG_TRUE, TAG_UNDEFINED,
 };
 
 /// One operand slot as codegen writes it. A value operand is
@@ -78,8 +78,7 @@ crate::cteval!(pure);
 /// a fresh shared (`refcount == 0`) heap string otherwise.
 ///
 /// Codegen has converted every operand whose conversion can run user code or
-/// throw. `undefined`, `null`, booleans, BigInts and class ids arrive as they
-/// are.
+/// throw.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_concat_parts(parts: *const ConcatPartSlot, n: i32) -> f64 {
     // SAFETY: codegen passes `n` initialized slots.
@@ -98,7 +97,7 @@ fn concat_operands(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -
 }
 
 /// The room to give an operand's text: exact for a literal and a heap string,
-/// an upper bound for a number and an inline string. `None`: another kind.
+/// an upper bound for the kinds that need no conversion. `None`: another kind.
 #[inline(always)]
 fn text_room(operand: ConcatPartSlot) -> Option<usize> {
     if operand.is_literal() {
@@ -112,7 +111,19 @@ fn text_room(operand: ConcatPartSlot) -> Option<usize> {
     if value.is_number() {
         return Some(32);
     }
-    value.is_short_string().then_some(8)
+    (value.is_short_string() || word_text(value).is_some()).then_some(9)
+}
+
+/// The text of `undefined`, `null` and the booleans.
+#[inline(always)]
+fn word_text(value: JSValue) -> Option<&'static [u8]> {
+    match value.bits() {
+        TAG_UNDEFINED => Some(b"undefined"),
+        TAG_NULL => Some(b"null"),
+        TAG_TRUE => Some(b"true"),
+        TAG_FALSE => Some(b"false"),
+        _ => None,
+    }
 }
 
 /// Write the text at the free end of the open nursery block, then allocate the
@@ -125,11 +136,11 @@ fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Co
         room += text_room(operand(i))?;
     }
     // Eight more bytes for the zeros behind the text.
-    let cell = crate::arena::open_block_room(STRING_HEADER_SIZE + room + 8)?;
-    // SAFETY: the cell has `room + 8` bytes behind the header, and `room`
-    // covers every operand.
+    let cell = crate::arena::open_cell(STRING_HEADER_SIZE + room + 8)?;
+    // SAFETY: the cell has `room + 8` bytes behind the header, `room` covers
+    // every operand, and nothing is allocated before the claim.
     unsafe {
-        let text = cell.add(STRING_HEADER_SIZE);
+        let text = cell.payload().add(STRING_HEADER_SIZE);
         let written = write_operands(n, operand, text);
         if let Some(inline) = inline_string(text, &written) {
             return Some(inline);
@@ -139,16 +150,8 @@ fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Co
         // (`zero_alignment_padding_tail`).
         // GC_STORE_AUDIT(POINTER_FREE): bytes behind the text, not yet allocated.
         text.add(written.len).cast::<u64>().write_unaligned(0);
-        let allocated = crate::arena::arena_alloc_gc_no_collect(
-            STRING_HEADER_SIZE + written.len,
-            8,
-            crate::gc::GC_TYPE_STRING,
-        );
-        // The text is only in `cell`. Another address leaves an unused cell.
-        if allocated != cell {
-            return None;
-        }
-        Some(finish(allocated.cast(), &written))
+        let header = cell.claim(STRING_HEADER_SIZE + written.len, crate::gc::GC_TYPE_STRING);
+        Some(finish(header.cast(), &written))
     }
 }
 
@@ -230,32 +233,39 @@ unsafe fn write_operands(
         let slot = operand(i);
         let value = JSValue::from_bits(slot.word);
         let out = text.add(written.len);
-        let (len, units, flags) = if slot.is_literal() {
-            let len = lit_blen(slot.part_meta);
-            copy_bytes_small(slot.word as *const u8, out, len as usize);
-            (len, lit_units(slot.part_meta), STRING_FLAG_WTF8_VALIDATED)
+        // A literal, a number and a word are valid UTF-8 without a surrogate,
+        // so only a string changes the flags, and only when it is not empty.
+        let (len, units) = if slot.is_literal() {
+            let len = lit_blen(slot.part_meta) as usize;
+            copy_bytes_small(slot.word as *const u8, out, len);
+            (len, lit_units(slot.part_meta) as usize)
         } else if value.is_string() {
             let header = value.as_string_ptr();
-            let len = (*header).byte_len;
-            copy_bytes_small(string_data(header), out, len as usize);
-            (len, (*header).utf16_len, (*header).flags)
+            let len = (*header).byte_len as usize;
+            copy_bytes_small(string_data(header), out, len);
+            if len != 0 {
+                written.flags = combine_string_flags(written.flags, (*header).flags);
+            }
+            (len, (*header).utf16_len as usize)
         } else if value.is_number() {
-            let len = format_number_into(f64::from_bits(slot.word), &mut *out.cast()) as u32;
-            (len, len, STRING_FLAG_WTF8_VALIDATED)
+            let len = format_number_into(f64::from_bits(slot.word), &mut *out.cast());
+            (len, len)
+        } else if let Some(word) = word_text(value) {
+            copy_bytes_small(word.as_ptr(), out, word.len());
+            (word.len(), word.len())
         } else {
             let bytes = (slot.word & SHORT_STRING_DATA_MASK).to_le();
             // GC_STORE_AUDIT(POINTER_FREE): the bytes of an inline string.
             out.cast::<u64>().write_unaligned(bytes);
-            let len = value.short_string_len() as u32;
-            let (units, flags) = raw_string_metadata(out, len);
-            (len, units, flags)
+            let len = value.short_string_len();
+            let (units, flags) = raw_string_metadata(out, len as u32);
+            if len != 0 {
+                written.flags = combine_string_flags(written.flags, flags);
+            }
+            (len, units as usize)
         };
-        // An empty operand contributes neither bytes nor provenance.
-        if len != 0 {
-            written.len += len as usize;
-            written.units += units as usize;
-            written.flags = combine_string_flags(written.flags, flags);
-        }
+        written.len += len;
+        written.units += units;
     }
     written
 }
