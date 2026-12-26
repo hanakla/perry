@@ -1,3 +1,4 @@
+// parity-env: PERRY_VERIFY_FACTS=1
 // The largest, the smallest and the last element of declared number arrays
 // whose elements, or whose starting value, are not all Numbers.
 const N = 8;
