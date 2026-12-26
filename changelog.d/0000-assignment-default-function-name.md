@@ -1,0 +1,1 @@
+**hir: an anonymous function that is the default of an assignment pattern takes the name of its target.** `[a = () => 1] = []` and `({ k: a = () => 1 } = {})` give a function whose `name` is `"a"`, as the declaration forms and `({ a = () => 1 } = {})` do, and so do function expressions and classes. A member target, a parenthesized one and a named function are unaffected.
