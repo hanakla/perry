@@ -278,15 +278,10 @@ pub(crate) fn lower_string_self_append_chain(
             let mut value = lower_expr(ctx, part)?;
             // Each `+` converts its operand before the next one is evaluated.
             if converts {
-                value = emit_to_primitive_for_add_tested(ctx, &value);
+                value = emit_to_primitive_for_add_tested(ctx, &value, true);
             }
-            let protect = converts || later_collects || length.is_some();
-            let root = group.adopt_emitted(ctx, Repr::Boxed, &value, protect);
-            if converts {
-                let value = group.reread_emitted(ctx, root);
-                emit_symbol_check_tested(ctx, &value);
-            }
-            suffix_roots.push(root);
+            let protect = later_collects || length.is_some();
+            suffix_roots.push(group.adopt_emitted(ctx, Repr::Boxed, &value, protect));
         }
         if let Some(length) = &length {
             lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
@@ -1110,8 +1105,14 @@ fn emit_value_needs_conversion(ctx: &mut FnCtx<'_>, bits: &str) -> String {
 }
 
 /// `js_to_primitive_default_for_add(raw)` behind one inline test of the live
-/// bits: a plain number, heap string or inline string is its own primitive.
-fn emit_to_primitive_for_add_tested(ctx: &mut FnCtx<'_>, raw: &str) -> String {
+/// bits: a plain number, heap string or inline string is its own primitive, and
+/// never a Symbol. `throw_if_symbol`: the `+` ends with this conversion, so a
+/// Symbol throws here.
+fn emit_to_primitive_for_add_tested(
+    ctx: &mut FnCtx<'_>,
+    raw: &str,
+    throw_if_symbol: bool,
+) -> String {
     let bits = ctx.block().bitcast_double_to_i64(raw);
     let needs = emit_value_needs_conversion(ctx, &bits);
     let call_idx = ctx.new_block("cat.prim.call");
@@ -1125,6 +1126,10 @@ fn emit_to_primitive_for_add_tested(ctx: &mut FnCtx<'_>, raw: &str) -> String {
     let converted = ctx
         .block()
         .call(DOUBLE, "js_to_primitive_default_for_add", &[(DOUBLE, raw)]);
+    if throw_if_symbol {
+        ctx.block()
+            .call_void("js_add_throw_if_symbol", &[(DOUBLE, &converted)]);
+    }
     let call_pred = ctx.block().label.clone();
     ctx.block().br(&merge_label);
 
@@ -1206,7 +1211,7 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
                         lower_expr(ctx, parts[i])?
                     };
                     let value = if needs_primitive[i] {
-                        emit_to_primitive_for_add_tested(ctx, &raw)
+                        emit_to_primitive_for_add_tested(ctx, &raw, false)
                     } else {
                         raw
                     };

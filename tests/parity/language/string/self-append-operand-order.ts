@@ -1,5 +1,6 @@
 // `s = s + a + b` in a loop: each `+` converts its operand, with the default
-// hint, before the next operand is evaluated.
+// hint, before the next operand is evaluated. The loops take their count from an
+// argument, because a short loop of a known length is unrolled.
 const log: string[] = [];
 const both = (name: string): any => ({
   valueOf: () => (log.push(`${name}.valueOf`), `${name}V`),
@@ -8,38 +9,38 @@ const both = (name: string): any => ({
 const next = (name: string): any => (log.push(`eval ${name}`), both(name));
 const show = (label: string, value: unknown): void => console.log(label, value, log.splice(0).join(" "));
 
-function objects(): string {
+function objects(rounds: number): string {
   let s = "<";
-  for (let i = 0; i < 2; i++) s = s + "[" + next("a") + next("b") + "]";
+  for (let i = 0; i < rounds; i++) s = s + "[" + next("a") + next("b") + "]";
   return s;
 }
-show("objects", objects());
+show("objects", objects(2));
 
-function noLiteral(): string {
+function noLiteral(rounds: number): string {
   let s = "<";
-  for (let i = 0; i < 2; i++) s = s + next("a") + next("b");
+  for (let i = 0; i < rounds; i++) s = s + next("a") + next("b");
   return s;
 }
-show("no literal", noLiteral());
+show("no literal", noLiteral(2));
 
-function compound(): string {
+function compound(rounds: number): string {
   let s = "<";
-  for (let i = 0; i < 2; i++) s += next("a") + next("b");
+  for (let i = 0; i < rounds; i++) s += next("a") + next("b");
   return s;
 }
-show("compound", compound());
+show("compound", compound(2));
 
-function changes(): string {
+function changes(rounds: number): string {
   let s = "<";
   const o: any = { v: 1, valueOf() { return this.v; } };
-  for (let i = 0; i < 2; i++) s = s + "." + o + (o.v++, ",") + o;
+  for (let i = 0; i < rounds; i++) s = s + "." + o + (o.v++, ",") + o;
   return s;
 }
-show("changes", changes());
+show("changes", changes(2));
 
-function mixed(a: any, b: any): string {
+function mixed(a: any, b: any, rounds = Number("2")): string {
   let s = "<";
-  for (let i = 0; i < 2; i++) s = s + "." + a + b;
+  for (let i = 0; i < rounds; i++) s = s + "." + a + b;
   return s;
 }
 show("primitives", mixed(null, undefined) + mixed(true, 10n) + mixed([1, 2], {}) + mixed(-0, 1.5));
@@ -56,16 +57,16 @@ for (const pair of [[Symbol("x"), "b"], [both("a"), Symbol("x")], [Symbol("x"), 
 // already.
 let grown = "<";
 const grows: any = { valueOf: () => ((grown = grown + "x" + "y"), "V") };
-for (let i = 0; i < 3; i++) grown = grown + "." + grows + ",";
+for (let i = 0; i < Number("3"); i++) grown = grown + "." + grows + ",";
 console.log(grown);
 
-function captured(): string {
+function captured(rounds: number): string {
   let s = "<";
   const o: any = { toString: () => ((s = s + "long text that needs room" + "!"), "T") };
-  for (let i = 0; i < 3; i++) s = s + "-" + o + "-" + o;
+  for (let i = 0; i < rounds; i++) s = s + "-" + o + "-" + o;
   return s;
 }
-console.log(captured());
+console.log(captured(3));
 
 // Text of every length, and enough rounds for the string to move.
 function numbers(n: any): string {
