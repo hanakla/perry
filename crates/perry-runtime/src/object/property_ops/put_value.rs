@@ -124,6 +124,9 @@ pub extern "C" fn js_put_value_set(
         if unsafe { crate::object::shape_store::try_own_store(obj, key_ptr, value) } {
             return value;
         }
+        if let Some(stored) = unsafe { named_overflow_store(obj, key, value) } {
+            return stored;
+        }
     } else if let Some(stored) = dense_array::try_set(target, key, value, receiver) {
         // A Number index needs no observable ToPropertyKey. The array's
         // header and slot answer [[Set]] without constructing a String key.
@@ -685,16 +688,55 @@ fn set_dynamic_overflow_miss(
 ) -> f64 {
     unsafe {
         let obj = (target.to_bits() & POINTER_MASK) as usize as *mut crate::ObjectHeader;
-        if let Some(stored) = crate::object::layout_probe::table_append(obj, r, atom, hash, value) {
+        if let Some(stored) = overflow_miss_append(obj, r, atom, hash, value) {
             return stored;
-        }
-        if crate::object::layout_probe::keyed_overflow_append(obj, r, atom, hash) {
-            if let Some(stored) = keyed_append(obj, atom, value) {
-                return stored;
-            }
         }
     }
     set_dynamic_complete(target, f64::from_bits(atom), value, strict)
+}
+
+/// The append of [`set_dynamic_overflow_miss`]. `None`: the complete store
+/// decides, with the operands as they came.
+///
+/// # Safety
+/// `r` is the record [`crate::object::layout_probe::OwnSet::OverflowMiss`]
+/// answered for `obj` and `atom`, whose hash is `hash`.
+#[inline(always)]
+unsafe fn overflow_miss_append(
+    obj: *mut crate::ObjectHeader,
+    r: *const crate::object::layout_probe::ShapeRecord,
+    atom: u64,
+    hash: u64,
+    value: f64,
+) -> Option<f64> {
+    if let Some(stored) = crate::object::layout_probe::table_append(obj, r, atom, hash, value) {
+        return Some(stored);
+    }
+    if !crate::object::layout_probe::keyed_overflow_append(obj, r, atom, hash) {
+        return None;
+    }
+    keyed_append(obj, atom, value)
+}
+
+/// `obj.key = value` for an ordinary object with an overflow, which owns all
+/// its keys: the store `obj[key] = value` makes. `None`: the complete store
+/// decides, with the operands as they came.
+///
+/// # Safety
+/// `obj` is a live heap address, `key` a live heap string value.
+unsafe fn named_overflow_store(obj: *mut crate::ObjectHeader, key: f64, value: f64) -> Option<f64> {
+    use crate::object::layout_probe::{keyed_complete, own_set, OwnSet};
+    if !crate::object::overflow::has_overflow(obj) {
+        return None;
+    }
+    let dir = crate::object::shapes::ordinary_dir_addr();
+    let (atom, hash) = keyed_complete(dir, key.to_bits())?;
+    let target = crate::value::js_nanbox_pointer(obj as i64);
+    match own_set::<true>(dir, target.to_bits(), atom, hash, value) {
+        OwnSet::Stored => Some(value),
+        OwnSet::OverflowMiss(r) => overflow_miss_append(obj, r, atom, hash, value),
+        _ => None,
+    }
 }
 
 /// The built-in-member guard ahead of the keyed store's probe, which stores
@@ -1049,6 +1091,64 @@ mod tests {
             47.0
         );
         assert_eq!(crate::object::test_transition_fast_hits(), 0);
+    }
+
+    /// A named store appends an absent key to the overflow the computed store
+    /// started, and leaves a key the append may not take to `[[Set]]`.
+    #[test]
+    fn a_named_store_appends_to_the_overflow() {
+        let _lock = crate::gc::global_side_table_test_lock();
+        let _suppress = crate::gc::GcSuppressScope::new();
+        let key = |name: &str| {
+            let s = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);
+            let atom = unsafe { crate::string::property_atom(s) };
+            crate::value::js_nanbox_string(atom as i64)
+        };
+        let overflowed = || unsafe {
+            let obj = crate::object::js_object_alloc_plain(0);
+            js_put_value_set_dynamic(
+                crate::object::shapes::ordinary_dir_addr(),
+                crate::value::js_nanbox_pointer(obj as i64),
+                key("named_overflow_first"),
+                1.0,
+                1,
+            );
+            assert!(crate::object::overflow::has_overflow(obj));
+            obj
+        };
+        unsafe {
+            let obj = overflowed();
+            let word = crate::object::shapes::object_shape_stamp(obj);
+            // Enough keys that the table grows.
+            for i in 0..40 {
+                let name = key(&format!("named_overflow_{i}"));
+                assert_eq!(named_overflow_store(obj, name, i as f64), Some(i as f64));
+            }
+            assert_eq!(crate::object::shapes::object_shape_stamp(obj), word);
+            for i in 0..40 {
+                let name = key(&format!("named_overflow_{i}")).to_bits() & POINTER_MASK;
+                let read = crate::object::js_object_get_field_by_name(obj, name as *const _);
+                assert_eq!(read.as_number(), i as f64);
+            }
+
+            let sealed = overflowed();
+            crate::object::js_object_prevent_extensions(crate::value::js_nanbox_pointer(
+                sealed as i64,
+            ));
+            assert_eq!(
+                named_overflow_store(sealed, key("named_overflow_new"), 1.0),
+                None
+            );
+            assert_eq!(
+                named_overflow_store(overflowed(), key("__proto__"), 1.0),
+                None
+            );
+            let keyed_by_layout = crate::object::js_object_alloc_plain(1);
+            assert_eq!(
+                named_overflow_store(keyed_by_layout, key("named_overflow_new"), 1.0),
+                None
+            );
+        }
     }
 }
 
