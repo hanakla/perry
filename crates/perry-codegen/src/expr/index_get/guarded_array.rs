@@ -824,7 +824,7 @@ fn lower_guarded_array_index_get_with_index(
 
 /// The array handle of a receiver whose bits passed the heap band
 /// (`bits - RECEIVER_BIAS <u RECEIVER_SPAN`).
-fn emit_band_handle(ctx: &mut FnCtx<'_>, bits: &str) -> String {
+pub(in crate::expr) fn emit_band_handle(ctx: &mut FnCtx<'_>, bits: &str) -> String {
     if ctx.target_triple.starts_with("x86_64") {
         let blk = ctx.block();
         // The band proves the pointer tag. Keep the resulting native handle
@@ -845,7 +845,7 @@ fn emit_band_handle(ctx: &mut FnCtx<'_>, bits: &str) -> String {
 
 /// `idx <u P`, the dense prefix of the live, unforwarded array at `handle`
 /// (EK design §4): branches to `hit` or `miss`.
-fn emit_in_prefix_test(
+pub(in crate::expr) fn emit_in_prefix_test(
     blk: &mut crate::block::LlBlock,
     handle: &str,
     idx_i32: &str,
@@ -859,7 +859,7 @@ fn emit_in_prefix_test(
 
 /// The element word (`i64`) at `idx`, below the dense prefix of the array
 /// at `handle`: an own non-hole data element, no descriptor.
-fn emit_prefix_element_bits(
+pub(in crate::expr) fn emit_prefix_element_bits(
     blk: &mut crate::block::LlBlock,
     handle: &str,
     idx_i32: &str,

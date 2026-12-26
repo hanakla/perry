@@ -264,6 +264,11 @@ pub(in crate::stmt::loops) fn lower_for_after_init_impl(
     // b2: cold-arm descriptors for the loop's other array reads.
     let skip = in_call_free_clone || ordinary_receiver_descriptor_installed;
     let cold_arm = super::descriptor_read::install_for(ctx, skip, condition, update, body);
+    // A call-free clone reads through its own facts.
+    let held = (!in_call_free_clone).then(|| {
+        let controls: Vec<&perry_hir::Expr> = condition.into_iter().chain(update).collect();
+        crate::expr::element_hold::install(ctx, body, &controls)
+    });
 
     // Issue #168: when the `i < arr.length` peephole didn't fire, also
     // detect the simpler `i < n` shape where `n` is a statically proven
@@ -697,6 +702,9 @@ pub(in crate::stmt::loops) fn lower_for_after_init_impl(
     ctx.loop_targets.pop();
 
     super::descriptor_read::uninstall(ctx, cold_arm);
+    if let Some(held) = held {
+        crate::expr::element_hold::release(ctx, held);
+    }
     if ordinary_receiver_descriptor_installed {
         let arr_id = hoisted_length_arr_id.expect("installed descriptor has a length receiver");
         let removed = ctx.receiver_descriptors.dematerialize(arr_id);

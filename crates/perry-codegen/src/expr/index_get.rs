@@ -1578,7 +1578,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     // falling back to `js_dyn_index_get` on any guard miss. Removes
                     // the per-element out-of-line call + `lookup_typed_array_kind` +
                     // `js_number_coerce` on bcrypt's hot Int32Array `S[i]`/`P[i]`.
-                    Ok(symbol_ic::lower_unknown_key_get(ctx, &obj_box, &idx_d))
+                    super::element_hold::lower_read(ctx, object, index, &obj_box, &idx_d, |ctx| {
+                        symbol_ic::lower_unknown_key_get(ctx, &obj_box, &idx_d)
+                    })
                 });
             }
             // Three cases:

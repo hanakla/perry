@@ -1528,10 +1528,14 @@ pub(super) fn lower_element_shape_versioned_for(
     update: Option<&perry_hir::Expr>,
     body: &[Stmt],
 ) -> Result<bool> {
-    let Some(matched) = match_element_shape_versioned_loop(ctx, init, condition, update, body)
+    let pattern = super::element_shape_pattern::without_pattern(ctx, body);
+    let matched_body = pattern.as_deref().unwrap_or(body);
+    let Some(mut matched) =
+        match_element_shape_versioned_loop(ctx, init, condition, update, matched_body)
     else {
         return Ok(false);
     };
+    matched.fast_body = matched.fast_body.or(pattern);
     // A counter- or modulo-derived index reads the counter through its
     // canonical i32 slot; without one the element GEP would need an fptosi and
     // the clone would win nothing. A CONSTANT index never reads the counter

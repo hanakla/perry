@@ -268,6 +268,13 @@ impl RegCounter {
         }
     }
 
+    /// Ends a proof whose readers have all been lowered.
+    pub(crate) fn pop_byte_access_dirty_slot(&self, slot: &str) {
+        self.byte_access_dirty_slots
+            .borrow_mut()
+            .retain(|s| s != slot);
+    }
+
     pub(super) fn byte_access_dirty_slots(&self) -> Vec<String> {
         self.byte_access_dirty_slots.borrow().clone()
     }

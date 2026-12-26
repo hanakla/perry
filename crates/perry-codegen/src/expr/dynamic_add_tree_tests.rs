@@ -505,5 +505,16 @@ fn declared_number_left_chain_declines_when_a_late_leaf_is_an_element_read() {
         ir.contains("\nguarded_add.numeric."),
         "premise: the declared-number chain reaches the fold\n{ir}"
     );
-    assert_eq!(fadds(&ir), 1, "the root must not read a[2] early:\n{ir}");
+    // The shared element test reads all three early and runs no code; it keeps
+    // the sum only if that is a Number, which it is only for three Numbers.
+    let start = ir.find("\netree.prefix.").expect("the shared element test");
+    let hot = &ir[start + 1..];
+    let hot = &hot[..hot.find("\n\n").unwrap_or(hot.len())];
+    assert_eq!(fadds(hot), 2, "the all-Number arm:\n{ir}");
+    assert!(hot.contains("fcmp ord") && !hot.contains("call"), "{ir}");
+    assert_eq!(
+        fadds(&ir) - fadds(hot),
+        1,
+        "outside it, the root must not read a[2] early:\n{ir}"
+    );
 }

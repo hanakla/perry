@@ -1586,6 +1586,11 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             )? {
                 return Ok(value);
             }
+            // Constant elements of arrays nothing proves: one test per array.
+            if let Some(value) = crate::try_lower!(ctx, super::element_tree::try_lower(ctx, expr))?
+            {
+                return Ok(value);
+            }
             if matches!(op, BinaryOp::Add) {
                 // CLS D2: Numbers and primitive-kind reads the facts prove:
                 // an fadd of the two ToNumber values, no dynamic helper.

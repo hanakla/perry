@@ -1,0 +1,1 @@
+Reads of arrays that the compiler cannot prove, such as those from `JSON.parse`, share their test of the array. Arithmetic over several constant elements (`p[0] + p[1] + p[2]`) tests each array once, computes natively and tests the result once, and a loop that takes such tuples out of an array (`const p = rows[i]`) tests that array once until a call runs.

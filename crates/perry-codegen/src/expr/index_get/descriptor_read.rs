@@ -337,7 +337,11 @@ fn lets(s: &Stmt, out: &mut std::collections::HashSet<u32>) {
 }
 
 /// Every local the loop writes (body, condition, update).
-fn loop_writes(stmts: &[Stmt], controls: &[&Expr], out: &mut std::collections::HashSet<u32>) {
+pub(in crate::expr) fn loop_writes(
+    stmts: &[Stmt],
+    controls: &[&Expr],
+    out: &mut std::collections::HashSet<u32>,
+) {
     fn expr(e: &Expr, out: &mut std::collections::HashSet<u32>) {
         if let Expr::LocalSet(id, _) | Expr::Update { id, .. } = e {
             out.insert(*id);
@@ -483,7 +487,9 @@ pub(crate) fn scoped<T>(
     lower: impl FnOnce(&mut FnCtx<'_>) -> T,
 ) -> T {
     let installed = install(ctx, body, controls);
+    let held = crate::expr::element_hold::install(ctx, body, controls);
     let out = lower(ctx);
+    crate::expr::element_hold::release(ctx, held);
     uninstall(ctx, installed);
     out
 }
