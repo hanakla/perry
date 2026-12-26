@@ -668,11 +668,7 @@ fn unconditional_collecting_calls_below_the_span_stay_ssa() {
     assert!(text.contains("@llvm.experimental.gc.relocate"));
 }
 
-/// The home of a generator that one array pattern steps (`iteratorStep`): the
-/// only home of its function, and no call takes its address.
-#[test]
-fn a_single_private_home_is_published() {
-    let ir = r#"declare void @collect()
+const SINGLE_HOME: &str = r#"declare void @collect()
 define double @single_home(double %generator) gc "statepoint-example" {
 entry:
   %home = alloca [1 x ptr addrspace(1)], align 8, !perry.native.home !{}
@@ -684,8 +680,13 @@ entry:
   ret double %after
 }
 "#;
+
+/// The home of a generator that one array pattern steps (`iteratorStep`): the
+/// only home of its function, and no call takes its address.
+#[test]
+fn a_single_private_home_is_published() {
     let pieces = compile_ll_to_object_inprocess(
-        ir,
+        SINGLE_HOME,
         "x86_64-unknown-linux-gnu",
         &["-S".into(), "-Os".into()],
         "single_home",
@@ -698,4 +699,46 @@ entry:
     let roots = &roots.expect("the call has a map").1;
     assert_eq!(roots.len(), 1);
     assert_eq!(roots[0].len(), 1, "a moving collection rewrites the home");
+}
+
+/// Without its mark a home is in no stack map, and the program would read a stale
+/// pointer after a moving collection. The check also works where the function of
+/// the home was inlined.
+#[test]
+fn a_home_that_lost_its_mark_is_an_error() {
+    let context = Context::create();
+    let inner = SINGLE_HOME.replace(
+        "define double @single_home(double %generator)",
+        "define internal double @single_home(double %generator) alwaysinline",
+    );
+    let outer = r#"
+define double @outer(double %generator) gc "statepoint-example" {
+  %result = call double @single_home(double %generator)
+  ret double %result
+}
+"#;
+    let module = parse_ir_text(&context, &(inner + outer), "lost_home").unwrap();
+    retain(&module);
+    global_init(&[]);
+    let triple = TargetTriple::create("x86_64-unknown-linux-gnu");
+    let target = Target::from_triple(&triple).unwrap();
+    let (level, reloc, model) = (
+        OptimizationLevel::Default,
+        RelocMode::PIC,
+        CodeModel::Default,
+    );
+    let tm = target.create_target_machine(&triple, "", "", level, reloc, model);
+    let options = PassBuilderOptions::create();
+    module
+        .run_passes("always-inline,globaldce", &tm.unwrap(), options)
+        .unwrap();
+    let text = module.print_to_string().to_string();
+    assert!(!text.contains("@single_home"), "the home moved: {text}");
+    publish(&module).expect("the inlined home has the mark");
+
+    let unmarked = text.replace(", !perry.native.home", ", !lost");
+    assert_ne!(text, unmarked);
+    let module = parse_ir_text(&context, &unmarked, "lost_home").unwrap();
+    let error = publish(&module).unwrap_err().to_string();
+    assert!(error.contains("outer"), "{error}");
 }
