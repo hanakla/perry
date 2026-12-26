@@ -38,18 +38,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, receiver: &Expr, value: &Expr) -> Resul
     let handle = {
         let blk = ctx.block();
         let bits = blk.bitcast_double_to_i64(&recv);
-        let tag = blk.lshr(I64, &bits, "48");
-        let pointer = blk.icmp_eq(I64, &tag, "32765");
-        let handle = blk.and(I64, &bits, "281474976710655");
-        let above = blk.icmp_ugt(
-            I64,
-            &handle,
-            crate::expr::receiver_range::HANDLE_BAND_TOP_LITERAL,
-        );
-        let below = blk.icmp_ult(I64, &handle, "140737488355328");
-        let range = blk.and(I1, &above, &below);
-        let heap = blk.and(I1, &pointer, &range);
-        blk.cond_br(&heap, &hdr_label, &lookup_label);
+        let recv = super::receiver_range::emit_fused_receiver_test(blk, &bits);
+        let handle = super::receiver_range::emit_handle(blk, &recv.biased);
+        blk.cond_br(&recv.is_object_pointer, &hdr_label, &lookup_label);
         handle
     };
     ctx.current_block = hdr;
