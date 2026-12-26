@@ -6,7 +6,6 @@
 //! publication must follow that optimization. Volatile accesses preserve
 //! collector writes and entry initialization in the intervening pipeline.
 use super::*;
-use inkwell::attributes::AttributeLoc;
 use llvm_sys::{core::*, prelude::*, LLVMOpcode, LLVMTypeKind};
 
 /// Client-owned statepoint ID: upper word identifies a native root range;
@@ -15,8 +14,8 @@ use llvm_sys::{core::*, prelude::*, LLVMOpcode, LLVMTypeKind};
 /// its address. No runtime registration or side table is involved.
 use crate::gc_map::HOME_RANGE_ID;
 
-/// On a function whose homes were merged: `publish` has to find them again.
-const HAS_HOMES: &str = "perry-native-homes";
+/// On the empty `asm` that holds the merged homes. Inlining moves it with them.
+const HOLDS_HOMES: &[u8] = b"perry-holds-homes";
 
 // Short live ranges are cheaper as ordinary SSA statepoint roots. A native
 // home amortizes its volatile stores/reloads over a longer collecting span.
@@ -393,8 +392,6 @@ fn merge_before_optimization(
         if slots.is_empty() {
             return;
         }
-        let has_homes = module.get_context().create_string_attribute(HAS_HOMES, "");
-        function.add_attribute(AttributeLoc::Function, has_homes);
         let builder = LLVMCreateBuilderInContext(context);
         LLVMPositionBuilderBefore(
             builder,
@@ -455,6 +452,9 @@ fn merge_before_optimization(
             0,
         );
         LLVMAddCallSiteAttribute(escape, llvm_sys::LLVMAttributeFunctionIndex, leaf);
+        let (name, len) = (HOLDS_HOMES.as_ptr().cast(), HOLDS_HOMES.len() as u32);
+        let holds = LLVMCreateStringAttribute(context, name, len, c"".as_ptr(), 0);
+        LLVMAddCallSiteAttribute(escape, llvm_sys::LLVMAttributeFunctionIndex, holds);
         for (slot, _) in slots {
             LLVMInstructionEraseFromParent(slot);
         }
@@ -612,17 +612,19 @@ unsafe fn publish_with_builder(
                             {
                                 points.push(raw);
                             }
+                            let (name, len) = (HOLDS_HOMES.as_ptr().cast(), HOLDS_HOMES.len());
+                            let index = llvm_sys::LLVMAttributeFunctionIndex;
+                            let holds =
+                                LLVMGetCallSiteStringAttribute(raw, index, name, len as u32);
+                            let is_home = |home| slots.iter().any(|(slot, _)| *slot == home);
+                            if !holds.is_null() && !is_home(LLVMGetOperand(raw, 0)) {
+                                let name = function.get_name();
+                                return Err(anyhow!("the GC roots of {name:?} lost their mark"));
+                            }
                         }
                         _ => {}
                     }
                 }
-            }
-            // An `available_externally` function keeps its attributes without its body.
-            let has_body = function.count_basic_blocks() > 0;
-            let had_homes = function.get_string_attribute(AttributeLoc::Function, HAS_HOMES);
-            if slots.is_empty() && has_body && had_homes.is_some() {
-                let name = function.get_name();
-                return Err(anyhow!("the GC roots of {name:?} lost their mark"));
             }
             if slots.is_empty() || points.is_empty() {
                 continue;

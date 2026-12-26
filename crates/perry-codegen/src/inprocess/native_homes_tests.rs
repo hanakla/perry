@@ -701,21 +701,44 @@ fn a_single_private_home_is_published() {
     assert_eq!(roots[0].len(), 1, "a moving collection rewrites the home");
 }
 
-/// Without its mark a home is in no stack map, and the program would crash after
-/// a moving collection. The compilation ends instead.
+/// Without its mark a home is in no stack map, and the program would read a stale
+/// pointer after a moving collection. The check also works where the function of
+/// the home was inlined.
 #[test]
 fn a_home_that_lost_its_mark_is_an_error() {
     let context = Context::create();
-    let module = parse_ir_text(&context, SINGLE_HOME, "lost_home").unwrap();
+    let inner = SINGLE_HOME.replace(
+        "define double @single_home(double %generator)",
+        "define internal double @single_home(double %generator) alwaysinline",
+    );
+    let outer = r#"
+define double @outer(double %generator) gc "statepoint-example" {
+  %result = call double @single_home(double %generator)
+  ret double %result
+}
+"#;
+    let module = parse_ir_text(&context, &(inner + outer), "lost_home").unwrap();
     retain(&module);
+    global_init(&[]);
+    let triple = TargetTriple::create("x86_64-unknown-linux-gnu");
+    let target = Target::from_triple(&triple).unwrap();
+    let (level, reloc, model) = (
+        OptimizationLevel::Default,
+        RelocMode::PIC,
+        CodeModel::Default,
+    );
+    let tm = target.create_target_machine(&triple, "", "", level, reloc, model);
+    let options = PassBuilderOptions::create();
+    module
+        .run_passes("always-inline,globaldce", &tm.unwrap(), options)
+        .unwrap();
     let text = module.print_to_string().to_string();
+    assert!(!text.contains("@single_home"), "the home moved: {text}");
+    publish(&module).expect("the inlined home has the mark");
+
     let unmarked = text.replace(", !perry.native.home", ", !lost");
-    assert_ne!(text, unmarked, "the merged home has the mark");
+    assert_ne!(text, unmarked);
     let module = parse_ir_text(&context, &unmarked, "lost_home").unwrap();
     let error = publish(&module).unwrap_err().to_string();
-    assert!(error.contains("single_home"), "{error}");
-
-    let declaration = format!("declare void @copied() \"{HAS_HOMES}\"");
-    let module = parse_ir_text(&context, &declaration, "copied").unwrap();
-    publish(&module).expect("a declaration has no homes to lose");
+    assert!(error.contains("outer"), "{error}");
 }
