@@ -1,8 +1,8 @@
-//! The IR of the `for…of` index walk's inline entry reads (`collection_walk`).
+//! The IR of the `for…of` index walk's inline steps (`collection_walk`).
 
 use crate::{compile_module, CompileOptions};
 use perry_hir::types::Type;
-use perry_hir::{Expr, Function, Module, Param, Stmt};
+use perry_hir::{CompareOp, Expr, Function, Module, Param, Stmt, UpdateOp};
 
 fn param(id: u32, name: &str) -> Param {
     Param {
@@ -85,5 +85,130 @@ fn map_entry_reads_are_inline_with_the_helper_as_the_fallback() {
     assert!(
         value_ir.contains("add i64 %") && value_ir.contains(", 8\n") || value_ir.contains(", 8 "),
         "the value read should offset by one word within the entry:\n{value_ir}"
+    );
+}
+
+/// The loop of a walk as perry-hir's `map_set_delete_safe_for_of` builds it,
+/// with `head` at the start of its body.
+fn walk_loop(next_fn: &str, epoch_fn: &str, head: Vec<Stmt>) -> String {
+    const CURSOR: u32 = 20;
+    const EPOCH: u32 = 21;
+    const NEXT: u32 = 22;
+    let call = |name: &str, args: Vec<Expr>| Expr::Call {
+        byte_end: 0,
+        callee: Box::new(Expr::ExternFuncRef {
+            name: name.to_string(),
+            param_types: Vec::new(),
+            return_type: Type::Number,
+        }),
+        args,
+        type_args: Vec::new(),
+        byte_offset: 0,
+        callee_text: None,
+    };
+    let temp = |id: u32, init: Expr| Stmt::Let {
+        lexical: false,
+        byte_offset: 0,
+        id,
+        name: format!("t{id}"),
+        ty: Type::Number,
+        mutable: true,
+        init: Some(init),
+    };
+    let next_args = vec![
+        Expr::LocalGet(10),
+        Expr::LocalGet(CURSOR),
+        Expr::LocalGet(EPOCH),
+    ];
+    ir_of_body(vec![
+        temp(EPOCH, Expr::Number(0.0)),
+        temp(NEXT, Expr::Number(0.0)),
+        Stmt::For {
+            init: Some(Box::new(temp(CURSOR, Expr::Integer(0)))),
+            condition: Some(Expr::Sequence(vec![
+                Expr::LocalSet(NEXT, Box::new(call(next_fn, next_args))),
+                Expr::LocalSet(EPOCH, Box::new(call(epoch_fn, vec![Expr::LocalGet(10)]))),
+                Expr::LocalSet(CURSOR, Box::new(Expr::LocalGet(NEXT))),
+                Expr::Compare {
+                    byte_offset: 0,
+                    op: CompareOp::Ge,
+                    left: Box::new(Expr::LocalGet(NEXT)),
+                    right: Box::new(Expr::Number(0.0)),
+                },
+            ])),
+            update: Some(Expr::Update {
+                id: CURSOR,
+                op: UpdateOp::Increment,
+                prefix: true,
+            }),
+            body: head,
+        },
+    ])
+}
+
+fn binding(id: u32, init: Expr) -> Stmt {
+    Stmt::Let {
+        lexical: true,
+        byte_offset: 0,
+        id,
+        name: format!("b{id}"),
+        ty: Type::Any,
+        mutable: false,
+        init: Some(init),
+    }
+}
+
+/// The bindings at the head of the body take the entry the inline step read;
+/// a read after any other statement, which may collect, loads its slot again.
+/// The runtime step gives the same output, so only this test shows a walk that
+/// lost its inline step.
+#[test]
+fn the_step_is_inline_and_its_entry_serves_the_head_bindings() {
+    let slot = |value: bool| {
+        let (map, idx) = (Box::new(Expr::LocalGet(10)), Box::new(Expr::LocalGet(20)));
+        if value {
+            Expr::MapEntryValueAt { map, idx }
+        } else {
+            Expr::MapEntryKeyAt { map, idx }
+        }
+    };
+    let used = |id: u32| Stmt::Expr(Expr::Void(Box::new(Expr::LocalGet(id))));
+    let ir = walk_loop(
+        "js_map_cursor_next",
+        "js_map_compaction_epoch",
+        vec![
+            binding(30, slot(false)),
+            binding(31, slot(true)),
+            used(30),
+            used(31),
+        ],
+    );
+    assert!(
+        ir.contains("map_step.probe") && ir.contains("call double @js_map_cursor_next("),
+        "{ir}"
+    );
+    assert!(
+        !ir.contains("map_entry_key.") && !ir.contains("map_entry_value."),
+        "{ir}"
+    );
+
+    let ir = walk_loop(
+        "js_set_cursor_next",
+        "js_set_compaction_epoch",
+        vec![
+            used(10),
+            binding(
+                30,
+                Expr::SetValueAt {
+                    set: Box::new(Expr::LocalGet(10)),
+                    idx: Box::new(Expr::LocalGet(20)),
+                },
+            ),
+            used(30),
+        ],
+    );
+    assert!(
+        ir.contains("set_step.probe") && ir.contains("set_entry_key.fast"),
+        "{ir}"
     );
 }
