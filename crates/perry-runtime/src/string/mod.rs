@@ -226,7 +226,8 @@ pub use concat::{
     js_string_concat_value, js_value_add_string, js_value_concat_string, scan_concat_memo_roots,
     scan_concat_memo_roots_mut,
 };
-pub(crate) use concat_parts::concat_values;
+#[cfg(test)]
+use concat_parts::concat_values;
 pub use concat_parts::{js_string_concat_lit_value_box, js_string_concat_parts};
 pub use concat_site::{js_string_concat_site_value, CONCAT_SITE_SLOTS};
 pub(crate) use format::ascii_char_string;
