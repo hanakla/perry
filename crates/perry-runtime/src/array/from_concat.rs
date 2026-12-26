@@ -224,6 +224,12 @@ pub extern "C" fn js_array_from_value(boxed: f64) -> *mut ArrayHeader {
     if ptr_bits != 0 && crate::buffer::is_non_indexed_buffer_view(ptr_bits) {
         return js_array_alloc(0);
     }
+    // The element copy below stands in for the builtin iterator only.
+    if byte_or_typed_array(ptr_bits) && !super::iterator::intrinsic_array_like_iteration(false) {
+        let undefined = f64::from_bits(TAG_UNDEFINED);
+        let result = array_from_full(undefined, boxed, undefined, undefined);
+        return crate::value::js_nanbox_get_pointer(result) as *mut ArrayHeader;
+    }
     js_array_clone(ptr_bits as *const ArrayHeader)
 }
 
@@ -717,6 +723,11 @@ pub(crate) fn array_like_length_f64(items: f64) -> f64 {
     n.floor().min((1u64 << 53) as f64 - 1.0)
 }
 
+fn byte_or_typed_array(addr: usize) -> bool {
+    crate::typedarray_hook_slots::lookup_typed_array_kind(addr).is_some()
+        || crate::buffer::is_registered_buffer(addr)
+}
+
 enum IterSourceKind {
     /// A plain Array — iterate by live index read so a `mapfn` that mutates
     /// the source mid-iteration observes the updated elements (spec array
@@ -789,8 +800,7 @@ fn classify_iter_source(items: f64, runs_code: bool) -> IterSourceKind {
     if raw != 0 && !runs_code {
         if crate::set::is_registered_set(raw)
             || crate::map::is_registered_map(raw)
-            || crate::typedarray_hook_slots::lookup_typed_array_kind(raw).is_some()
-            || crate::buffer::is_registered_buffer(raw)
+            || (byte_or_typed_array(raw) && super::iterator::intrinsic_array_like_iteration(false))
         {
             return IterSourceKind::Snapshot;
         }
