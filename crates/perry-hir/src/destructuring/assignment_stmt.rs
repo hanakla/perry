@@ -244,7 +244,7 @@ fn lower_array_assignment_from_expr(
         vec![Expr::LocalGet(iter_id), Expr::LocalGet(done_id)],
         arr_pat.span.lo.0,
     )));
-    let (finally, forof_completion) =
+    let (finally, close) =
         close_on_generator_return(ctx, arr_pat, &source, iter_id, done_id, &mut body);
     let (exc_id, exc_name) = fresh_destruct_local(ctx, "destruct_error", Type::Any);
     result.push(Stmt::Try {
@@ -266,7 +266,7 @@ fn lower_array_assignment_from_expr(
             ],
         }),
         finally,
-        forof_completion,
+        forof_completion: Some(close),
     });
     result.push(close_stmt);
     result.extend(source.release(&[iter_id, next_id]));

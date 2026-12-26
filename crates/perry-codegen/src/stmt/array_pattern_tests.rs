@@ -225,34 +225,37 @@ fn a_short_array_stays_in_the_arm() {
     assert_eq!(own.count(), 2, "each pull has a test of the length\n{f}");
 }
 
-/// The `catch` has the shape that inlining a `finally` gives it: an `if` whose
-/// branches both throw again. Without one of the throws the `try` stays.
+/// An empty pattern makes no `try`. The one after its record belongs to the
+/// next pattern, which has to close its iterator.
 #[test]
-fn a_catch_that_does_not_throw_again_keeps_its_try() {
+fn an_empty_pattern_does_not_take_the_try_of_the_next_one() {
+    for first in ["const [] = p;", "[] = p;", "const [] = [g()];"] {
+        let f = ir(
+            &format!(
+                "declare function g(): any;\n\
+                 export function f(p: any, q: any, o: any): any \
+                 {{ let b; {first} [o.x, b] = q; return b; }}\n"
+            ),
+            false,
+        );
+        assert!(!has_arm(&f), "{first}\n{f}");
+        // Its steps unwind to a handler of this function.
+        assert!(f.contains("invoke i32 @js_iterator_step("), "{first}\n{f}");
+    }
+}
+
+#[test]
+fn a_try_that_the_program_wrote_is_kept() {
     let src = "export function f(a: any): any { let x, y; [x, y] = a; return x + y; }\n";
     let mut module = lowered(src);
     assert!(has_arm(&ir_of(&module, false, None)));
-    let catch = module.functions[0].body.iter_mut().find_map(|s| match s {
-        Stmt::Try { catch, .. } => catch.as_mut(),
+    let mark = module.functions[0].body.iter_mut().find_map(|s| match s {
+        Stmt::Try {
+            forof_completion, ..
+        } => Some(forof_completion),
         _ => None,
     });
-    let body = &mut catch.expect("the pattern has a catch").body;
-    let otherwise = std::mem::take(body);
-    let rethrow = otherwise.last().cloned().expect("the catch throws again");
-    assert!(matches!(rethrow, Stmt::Throw(_)));
-    body.push(Stmt::If {
-        condition: Expr::Bool(false),
-        then_branch: vec![rethrow],
-        else_branch: Some(otherwise),
-    });
-    assert!(has_arm(&ir_of(&module, false, None)));
-    let catch = module.functions[0].body.iter_mut().find_map(|s| match s {
-        Stmt::Try { catch, .. } => catch.as_mut(),
-        _ => None,
-    });
-    let Some(Stmt::If { then_branch, .. }) = catch.unwrap().body.last_mut() else {
-        unreachable!()
-    };
-    then_branch.clear();
+    let mark = mark.expect("the pattern has a try").take();
+    assert_eq!(mark, Some(perry_hir::IteratorClose::Catch));
     assert!(!has_arm(&ir_of(&module, false, None)));
 }

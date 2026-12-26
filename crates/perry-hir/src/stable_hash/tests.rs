@@ -45,6 +45,22 @@ fn dynamic_import_phase_changes_hash_and_survives_clone() {
 }
 
 #[test]
+fn the_mark_of_an_array_pattern_changes_the_hash() {
+    let with = |forof_completion| {
+        let mut module = empty_module();
+        module.init.push(Stmt::Try {
+            byte_offset: 0,
+            body: Vec::new(),
+            catch: None,
+            finally: None,
+            forof_completion,
+        });
+        hash_module(&module)
+    };
+    assert_ne!(with(None), with(Some(IteratorClose::Catch)));
+}
+
+#[test]
 fn report_only_local_spans_do_not_change_the_stable_hash() {
     let module = empty_module();
     let mut with_span = module.clone();

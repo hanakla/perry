@@ -33,7 +33,8 @@
 use std::collections::HashSet;
 
 use perry_hir::{
-    BinaryOp, CompareOp, Expr, Function, LogicalOp, Module, Stmt, UnaryOp, WithSetFallback,
+    BinaryOp, CompareOp, Expr, Function, IteratorClose, LogicalOp, Module, Stmt, UnaryOp,
+    WithSetFallback,
 };
 
 use crate::bindings::{BindingFacts, ModuleBindings};
@@ -254,8 +255,8 @@ impl Walk<'_> {
                 forof_completion,
                 ..
             } => {
-                if let Some(id) = forof_completion {
-                    self.kill(*id);
+                if let Some(id) = IteratorClose::completion(*forof_completion) {
+                    self.kill(id);
                 }
                 self.stmts(body);
                 if let Some(c) = catch {
