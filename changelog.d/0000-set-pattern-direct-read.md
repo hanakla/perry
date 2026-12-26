@@ -1,0 +1,1 @@
+`[a, b] = set` and `const [a = 1, b] = set` read the elements of a `Set` directly, without an iterator object and its steps, when no user code can run between the elements. A default that runs code is evaluated only after the ordinary iterator steps, so a change it makes to the `Set` is still seen.

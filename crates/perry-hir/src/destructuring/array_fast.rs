@@ -239,11 +239,39 @@ pub(crate) fn proven_array(ctx: &LoweringContext, expr: &ast::Expr) -> bool {
     }
 }
 
-/// #10524: is `expr`'s static type one whose runtime value can still be an
-/// Array? Types that provably cannot (a primitive, a `Map`/`Set`/generator
-/// instantiation, …) keep the plain protocol: the runtime guard would always
-/// decline for them, so the fast arm would be dead code.
-pub(crate) fn may_be_array_at_runtime(ctx: &LoweringContext, expr: &ast::Expr) -> bool {
+/// Does every element of `arr_pat` bind or assign one name, or skip a value?
+/// These are the patterns that `perry-codegen` (`stmt/array_pattern.rs`) reads
+/// at once from a source that is not an Array. It decides on the lowered
+/// statements: a `yield` puts a `finally` around them, and a member target, a
+/// nested pattern and a rest element run other code between the elements.
+fn binds_names_only(arr_pat: &ast::ArrayPat) -> bool {
+    let is_name = |target: &ast::Pat| match target {
+        ast::Pat::Ident(_) => true,
+        ast::Pat::Expr(target) => matches!(
+            crate::lower::unwrap_transparent(target),
+            ast::Expr::Ident(_)
+        ),
+        _ => false,
+    };
+    !arr_pat.elems.is_empty()
+        && !crate::lower::expr_assign::yields(arr_pat)
+        && arr_pat.elems.iter().flatten().all(|elem| match elem {
+            ast::Pat::Assign(with_default) => is_name(&with_default.left),
+            elem => is_name(elem),
+        })
+}
+
+/// #10524: can `arr_pat` read its elements from `expr` without an iterator, by
+/// the static type of `expr`? A type whose value can still be an Array can. A
+/// `Set` can where the pattern is one that is read at once. Any other type (a
+/// primitive, a `Map`/generator instantiation, …) keeps the plain protocol:
+/// the runtime guard would always decline for it, so the fast arm would be
+/// dead code.
+fn may_be_read_without_iterator(
+    ctx: &LoweringContext,
+    arr_pat: &ast::ArrayPat,
+    expr: &ast::Expr,
+) -> bool {
     // Generator declarations are known even when return inference is Any.
     // This is an existing compile-time callee fact, not a runtime name guard.
     if let ast::Expr::Call(call) = expr {
@@ -268,20 +296,24 @@ pub(crate) fn may_be_array_at_runtime(ctx: &LoweringContext, expr: &ast::Expr) -
         | Type::Never
         | Type::Function(_)
         | Type::Promise(_) => false,
-        Type::Generic { base, .. } => base == "Array" || base == "ReadonlyArray",
+        Type::Generic { base, .. } => match base.as_str() {
+            "Array" | "ReadonlyArray" => true,
+            "Set" | "ReadonlySet" => binds_names_only(arr_pat),
+            _ => false,
+        },
         _ => true,
     }
 }
 
 /// Build the array representation of the shared record when the source can
-/// be an Array. GetIterator still runs when its shape proof declines, including
-/// empty patterns and invalid non-iterable values.
+/// be read without an iterator. GetIterator still runs when its shape proof
+/// declines, including empty patterns and invalid non-iterable values.
 pub(crate) fn plan_for_source(
     ctx: &mut LoweringContext,
-    _elems: &[Option<ast::Pat>],
+    arr_pat: &ast::ArrayPat,
     source: &ast::Expr,
-    byte_offset: u32,
 ) -> Result<Option<(Vec<Stmt>, FastPlan)>> {
+    let byte_offset = arr_pat.span.lo.0;
     let mut setup = Vec::new();
     if let Some(literal) = spread_free_array_literal(source) {
         let plan = plan_for_literal(ctx, &literal, &mut setup, byte_offset)?;
@@ -292,7 +324,7 @@ pub(crate) fn plan_for_source(
         let plan = plan_for_proven_array(ctx, lowered, &mut setup, byte_offset);
         return Ok(Some((setup, plan)));
     }
-    if may_be_array_at_runtime(ctx, source) {
+    if may_be_read_without_iterator(ctx, arr_pat, source) {
         let lowered = lower_expr(ctx, source)?;
         let plan = plan_for_unproven_source(ctx, lowered, &mut setup, byte_offset);
         return Ok(Some((setup, plan)));
