@@ -158,6 +158,24 @@ fn written_kind_prototype_relinked_declines() {
     );
 }
 
+/// A member the program adds to `%TypedArray%.prototype` takes it off its
+/// declared layout. The methods it still holds answer, a replaced one does not.
+#[test]
+fn an_added_member_keeps_the_other_methods() {
+    in_realm(|| {
+        let recv = uint32(4.0);
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let recv = scope.root_nanbox_f64(recv);
+        builtin_prototype_value("Uint32Array");
+        set(typed_array_proto(), "sum", get(typed_array_proto(), "join"));
+        assert!(call(recv.get_nanbox_f64(), "fill", &[1.0]).is_some());
+        assert!(call(recv.get_nanbox_f64(), "sum", &[]).is_none());
+        replace(typed_array_proto());
+        assert!(call(recv.get_nanbox_f64(), "fill", &[1.0]).is_none());
+        assert!(call(recv.get_nanbox_f64(), "at", &[1.0]).is_some());
+    });
+}
+
 #[test]
 fn written_undeclared_names_decline() {
     in_realm(|| {
