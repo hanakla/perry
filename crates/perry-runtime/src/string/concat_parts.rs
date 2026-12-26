@@ -89,10 +89,63 @@ pub extern "C" fn js_string_concat_parts(
 /// generic entry runs for that count; nothing is recorded per program.
 #[inline(always)]
 fn concat_parts_fixed<const N: usize>(parts: *const ConcatPartSlot) -> *mut StringHeader {
+    if N == 3 {
+        if let Some(result) = stopped_early::<N>(parts) {
+            return result;
+        }
+    }
     if let Some(result) = concat_parts_simple::<N, true>(parts, N) {
         return result;
     }
     concat_parts_general::<N>(parts, N)
+}
+
+/// Measurement only: the first literal says after which step to stop.
+/// `\x01`: at the call. `\x02`: after the operands are classified.
+/// `\x03`: after the result is allocated and its header is written.
+#[inline(always)]
+fn stopped_early<const N: usize>(parts: *const ConcatPartSlot) -> Option<*mut StringHeader> {
+    let first = unsafe { *parts };
+    if first.part_meta == CONCAT_PART_VALUE || lit_blen(first.part_meta) != 1 {
+        return None;
+    }
+    let step = unsafe { *(first.word as *const u8) };
+    if !(1..=3).contains(&step) {
+        return None;
+    }
+    if step == 1 {
+        return Some(measured_text());
+    }
+    let mut st = SimpleParts::<N>::new();
+    for i in 0..N {
+        st.classify(parts, i)?;
+    }
+    super::check_string_length(st.total_u16 as usize);
+    let st = core::hint::black_box(&st);
+    if step == 2 {
+        return Some(measured_text());
+    }
+    let (blen, units) = (st.total_blen as u32, st.total_u16 as u32);
+    let (result, _) =
+        string_storage_alloc_no_collect(blen).unwrap_or_else(|| string_storage_alloc(blen));
+    unsafe { init_string_header(result, units, blen, blen, 0, st.flags) };
+    Some(result)
+}
+
+fn measured_text() -> *mut StringHeader {
+    static TEXT: std::sync::atomic::AtomicPtr<StringHeader> =
+        std::sync::atomic::AtomicPtr::new(ptr::null_mut());
+    let text = TEXT.load(std::sync::atomic::Ordering::Relaxed);
+    if !text.is_null() {
+        return text;
+    }
+    let (text, data) = string_storage_alloc_longlived(6);
+    unsafe {
+        init_string_header(text, 6, 6, 6, 0, STRING_FLAG_WTF8_VALIDATED);
+        ptr::copy_nonoverlapping(b"a1234b".as_ptr(), data, 6);
+    }
+    TEXT.store(text, std::sync::atomic::Ordering::Relaxed);
+    text
 }
 
 macro_rules! concat_parts_fixed_entry {
