@@ -272,15 +272,6 @@ return crate::lower_array_record_length::lower(ctx, &args[0]);
                 crate::expr::bind_lowered_value_to_local(ctx, *value_id, &value, output_expr)?;
                 return Ok(crate::expr::i32_bool_to_nanbox(ctx.block(), &done));
             }
-            "iteratorNextResult" => {
-                let iter = args.first().map_or_else(
-                    || Ok(double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED))),
-                    |arg| lower_expr(ctx, arg),
-                )?;
-                return Ok(ctx
-                    .block()
-                    .call(DOUBLE, "js_iterator_next_result", &[(DOUBLE, &iter)]));
-            }
             // The counted entry of a for-of source walk (`for_of_guard`):
             // `arrayRecordNeedsIterator(t, true)` over the walk's own source
             // temp. One call answers the IteratorRecord's array-mode proof

@@ -2084,8 +2084,6 @@ js_iterator_delegate_step	f64	f64,f64,f64
 js_iterator_delegate_throw	f64	f64,f64
 js_iterator_from	f64	f64
 js_iterator_next_method	f64	f64
-js_iterator_next_result	f64	f64
-js_iterator_rest_to_array	f64	f64,f64
 js_iterator_result_validate	f64	f64
 js_iterator_step	i32s	f64,f64,ptr
 js_iterator_step_inner_result	i32s	f64,ptr
