@@ -323,10 +323,10 @@ pub(crate) unsafe fn generator_record_prototype_word(obj: *const ObjectHeader) -
     other_record_prototype_word(obj)
 }
 
-/// The object a `Get(gen, "next")` on sync generator `obj` first finds an own
-/// key on, when its chain up to that object is all empty: `obj` is on the
-/// sync birth layout with no overflow (no own key but its private state), and
-/// its record's prototype control holds the owner function while the owner's
+/// The object a `Get` of a protocol method (`next`, `return`, `throw`) on sync
+/// generator `obj` first finds an own key on, when its chain up to that object
+/// is all empty: `obj` is on the sync birth layout with no overflow (no own
+/// key but its private state), and its record's prototype control holds the owner function while the owner's
 /// original prototype is unmaterialized (an empty object whose [[Prototype]]
 /// is `%GeneratorPrototype%`; [`generator_record_prototype_word`]). Then the
 /// answer is `%GeneratorPrototype%`, whose own keys the read scans. `None`
