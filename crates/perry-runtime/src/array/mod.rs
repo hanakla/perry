@@ -160,6 +160,8 @@ mod subclass_stamp_tests;
 mod subclass_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod typed_array_iteration_tests;
 /// #2879: the in-place mutators against a %TypedArray% receiver — the shape
 /// codegen actually emits for a statically-typed `Int32Array` local.
 #[cfg(test)]

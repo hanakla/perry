@@ -1,0 +1,1 @@
+A typed array or `Buffer` with its own `Symbol.iterator`, or with a prototype of its own that has one, is iterated with it by a spread and by `Array.from`. `Array.from` also calls the one of a subclass and of the shared prototypes. The elements were copied instead.
