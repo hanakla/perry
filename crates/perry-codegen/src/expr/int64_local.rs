@@ -108,7 +108,8 @@ fn facts_range(ctx: &FnCtx<'_>, id: u32) -> Option<IntRange> {
 /// with an interval, and it is none of the bindings that live elsewhere (a
 /// box, a module global, a closure's capture) or already have storage.
 pub(crate) fn admits(ctx: &FnCtx<'_>, id: u32) -> bool {
-    facts_range(ctx, id).is_some()
+    std::env::var("PERRY_FACTS_INT64_LOCALS").as_deref() == Ok("1")
+        && facts_range(ctx, id).is_some()
         && ctx.repsel_context_allows_canonical_i32
         && !ctx.boxed_vars.contains(&id)
         && !ctx.module_globals.contains_key(&id)
