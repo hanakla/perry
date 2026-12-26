@@ -11,7 +11,9 @@ use crate::typedarray_half::{f16_bits_to_f64, f64_to_f16_bits};
 use std::ptr;
 pub(crate) mod shared_access;
 const KIND_BRANDS: [u8; 12] = [2, 0, 4, 3, 6, 5, 8, 9, 1, 10, 11, 7];
-const BRAND_KINDS: [u8; 12] = [1, 8, 0, 3, 2, 5, 4, 11, 6, 7, 9, 10];
+/// The element kind of each byte-family brand. The brands past the typed arrays
+/// (a Node `Buffer` first) are cells of bytes, `KIND_UINT8`.
+const BRAND_KINDS: [u8; 19] = [1, 8, 0, 3, 2, 5, 4, 11, 6, 7, 9, 10, 1, 1, 1, 1, 1, 1, 1];
 #[cfg(test)]
 thread_local! { static TEST_TA_REGISTRY_PROBES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
 
@@ -112,11 +114,7 @@ impl TypedArrayCell {
     /// The elements live in a SharedArrayBuffer ([`typed_array_has_shared_backing`]).
     #[inline(always)]
     pub(crate) fn has_shared_backing(&self) -> bool {
-        unsafe {
-            (*crate::buffer::store::header(crate::buffer::store::owner(self.addr()))).obj_type
-                & !0x20
-                == crate::gc::GC_TYPE_BUFFER_SHARED_ARRAY_BUFFER
-        }
+        unsafe { bytes_are_shared(self.addr()) }
     }
 
     /// Run `f`, which may run user code (`valueOf`, `Symbol.toPrimitive`) or
@@ -246,11 +244,20 @@ pub fn register_typed_array(ptr: *const TypedArrayHeader, expected: u8) {
     debug_assert_eq!(lookup_typed_array_kind(ptr as usize), Some(expected));
 }
 
+/// Whether the bytes of the admitted byte cell `addr` live in a
+/// SharedArrayBuffer.
+#[inline(always)]
+pub(crate) unsafe fn bytes_are_shared(addr: usize) -> bool {
+    (*crate::buffer::store::header(crate::buffer::store::owner(addr))).obj_type & !0x20
+        == crate::gc::GC_TYPE_BUFFER_SHARED_ARRAY_BUFFER
+}
+
 pub(crate) fn typed_array_has_shared_backing(ptr: *const TypedArrayHeader) -> bool {
     let ptr = clean_ta_ptr(ptr);
     #[cfg(test)]
     TEST_TA_REGISTRY_PROBES.with(|c| c.set(c.get().wrapping_add(1)));
-    TypedArrayCell::admit(ptr as usize).is_some_and(|cell| cell.has_shared_backing())
+    crate::buffer::header::byte_cell_type(ptr as usize).is_some()
+        && unsafe { bytes_are_shared(ptr as usize) }
 }
 
 #[inline]

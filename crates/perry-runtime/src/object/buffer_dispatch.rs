@@ -1072,7 +1072,8 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
             let source = args
                 .first()
                 .unwrap_or_else(|| f64::from_bits(crate::value::TAG_UNDEFINED));
-            crate::buffer::set_from_value(buf_ptr, source, arg_or_zero(1))
+            let ta = buf_ptr.cast();
+            crate::typedarray_hook_slots::js_typed_array_set_from(ta, source, arg_or_zero(1))
         }
         // #2879: `Uint8Array.prototype.copyWithin` — Buffer/Uint8Array elements
         // are single bytes, so copy at byte granularity. Returns the receiver.
