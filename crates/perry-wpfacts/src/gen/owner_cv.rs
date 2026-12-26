@@ -50,7 +50,7 @@ use crate::r#gen::{Fx, Gen};
 use perry_hir::walker::{
     module_for_each_expr, stmt_any_expr, stmt_for_each_child, walk_expr_children,
 };
-use perry_hir::{Expr, Function, Module, Stmt};
+use perry_hir::{Expr, Function, IteratorClose, Module, Stmt};
 
 /// The rule's facts for one module.
 #[derive(Default)]
@@ -181,7 +181,7 @@ fn clean_owners(m: &Module, bodies: &[&[Stmt]]) -> FxHashMap<u32, String> {
                 if let Some(Some((p, _))) = catch.as_ref().map(|c| c.param.as_ref()) {
                     dirty.insert(*p);
                 }
-                if let Some(c) = forof_completion {
+                if let Some(IteratorClose::Completion(c)) = forof_completion {
                     dirty.insert(*c);
                 }
             }

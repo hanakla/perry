@@ -68,12 +68,8 @@ pub enum Stmt {
         catch: Option<CatchClause>,
         finally: Option<Vec<Stmt>>,
         /// Set only on the try that lowers a synchronous `for...of` body or an
-        /// array pattern holding a `yield` (which uses states 0 and 1): the
-        /// loop-completion local (0 normal, 1 outgoing break/return, 2 close
-        /// started) its `finally` reads. A generator `return()` completion that
-        /// leaves the try from a yield sets it to 1 before running that
-        /// `finally` (ECMA-262 14.7.5.7 IteratorClose with a return completion).
-        forof_completion: Option<LocalId>,
+        /// array pattern.
+        forof_completion: Option<IteratorClose>,
         /// Source byte offset (`span.lo.0`) of the `try` statement, or of the
         /// construct a synthesized try desugars.
         byte_offset: u32,
@@ -124,6 +120,31 @@ pub struct SwitchCase {
     pub test: Option<Expr>,
     /// Statements in this case (including fallthrough)
     pub body: Vec<Stmt>,
+}
+
+/// How a try closes the iterator it guards. Its `catch` does nothing but
+/// close that iterator and throw the same error again, also behind the exit
+/// test that inlining a `finally` puts around it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IteratorClose {
+    /// An array pattern with no `finally`.
+    Catch,
+    /// A `for...of` body, or an array pattern holding a `yield` (which uses
+    /// states 0 and 1): the loop-completion local (0 normal, 1 outgoing
+    /// break/return, 2 close started) its `finally` reads. A generator
+    /// `return()` completion that leaves the try from a yield sets it to 1
+    /// before running that `finally` (ECMA-262 14.7.5.7 IteratorClose with a
+    /// return completion).
+    Completion(LocalId),
+}
+
+impl IteratorClose {
+    pub fn completion(self) -> Option<LocalId> {
+        match self {
+            Self::Catch => None,
+            Self::Completion(local) => Some(local),
+        }
+    }
 }
 
 /// Catch clause in try statement

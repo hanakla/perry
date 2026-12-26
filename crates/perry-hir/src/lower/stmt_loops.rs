@@ -296,7 +296,7 @@ pub(crate) fn wrap_lazy_for_of_body_close_on_throw(
             ],
             else_branch: None,
         }]),
-        forof_completion: Some(state_id),
+        forof_completion: Some(IteratorClose::Completion(state_id)),
     }
 }
 

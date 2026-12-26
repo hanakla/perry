@@ -425,7 +425,7 @@ pub(crate) fn lower_array_pattern_binding(
         result.extend(source.release(&[iter_id, next_id]));
         return Ok(());
     }
-    let (finally, forof_completion) =
+    let (finally, close) =
         close_on_generator_return(ctx, arr_pat, &source, iter_id, done_id, &mut body);
     let (exc_id, exc_name) = fresh_destruct_local(ctx, Type::Any);
     result.push(Stmt::Try {
@@ -447,7 +447,7 @@ pub(crate) fn lower_array_pattern_binding(
             ],
         }),
         finally,
-        forof_completion,
+        forof_completion: Some(close),
     });
     result.push(close_stmt);
     result.extend(source.release(&[iter_id, next_id]));
@@ -467,9 +467,9 @@ pub(super) fn close_on_generator_return(
     iter_id: LocalId,
     done_id: LocalId,
     body: &mut Vec<Stmt>,
-) -> (Option<Vec<Stmt>>, Option<LocalId>) {
+) -> (Option<Vec<Stmt>>, IteratorClose) {
     if !crate::lower::expr_assign::yields(arr_pat) {
-        return (None, None);
+        return (None, IteratorClose::Catch);
     }
     let byte_offset = arr_pat.span.lo.0;
     let (completion_id, completion_name) = fresh_destruct_local(ctx, Type::Number);
@@ -508,7 +508,7 @@ pub(super) fn close_on_generator_return(
         ],
         else_branch: None,
     }];
-    (Some(finally), Some(completion_id))
+    (Some(finally), IteratorClose::Completion(completion_id))
 }
 
 /// Whether evaluating an array binding pattern's element bindings can complete

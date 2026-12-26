@@ -235,7 +235,7 @@ fn pattern(stmts: &[Stmt]) -> Option<Pattern<'_>> {
     runtime(index, "arrayRecordIndex")?;
     runtime(taken, "arrayRecordPayload")?;
 
-    let guarded = stmts.get(5).and_then(|s| guarded_body(s, mode));
+    let guarded = stmts.get(5).and_then(guarded_body);
     let (groups, mut at) = match guarded {
         // A completion flag of the `try` precedes the groups.
         Some(body) => {

@@ -87,7 +87,7 @@ pub use decl::{
 };
 
 // ---- stmt.rs ----
-pub use stmt::{CatchClause, CopiedFrame, Stmt, SwitchCase};
+pub use stmt::{CatchClause, CopiedFrame, IteratorClose, Stmt, SwitchCase};
 
 // ---- expr.rs ----
 pub use expr::{

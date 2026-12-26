@@ -21,7 +21,8 @@
 
 use crate::pts::{FxHashMap, FxHashSet};
 use perry_hir::{
-    CatchClause, Class, Expr, Function, LogicalOp, Module, Param, Stmt, WithSetFallback,
+    CatchClause, Class, Expr, Function, IteratorClose, LogicalOp, Module, Param, Stmt,
+    WithSetFallback,
 };
 
 type Local = u32;
@@ -299,7 +300,7 @@ impl EligWalk {
                 forof_completion,
                 ..
             } => {
-                if let Some(id) = forof_completion {
+                if let Some(IteratorClose::Completion(id)) = forof_completion {
                     self.occur(b, *id);
                     self.exclude(*id, Excl::Opaque);
                 }
