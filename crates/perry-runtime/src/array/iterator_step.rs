@@ -38,9 +38,12 @@ pub unsafe extern "C-unwind" fn js_iterator_step(iter: f64, next: f64, out: *mut
                         }
                         crate::collection_iter_object::MAP_ITERATOR_CLASS_ID
                         | crate::collection_iter_object::SET_ITERATOR_CLASS_ID => {
-                            crate::collection_iter_object::dispatch_collection_iterator_step(
-                                obj, &mut step,
-                            )
+                            if let Some(value) =
+                                crate::collection_iter_object::advance_collection_iterator(obj)
+                            {
+                                step.value = f64::from_bits(value.bits());
+                                step.done = false;
+                            }
                         }
                         crate::string::STRING_ITERATOR_CLASS_ID => {
                             crate::string::dispatch_string_iterator_step(obj, &mut step)

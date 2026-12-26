@@ -1,0 +1,1 @@
+A step of a `Map` or `Set` iterator reads and writes the iterator's own fields directly, in one routine for both collections. This is the step of `for...of` over a `Map` or `Set` whose type the program does not declare, of destructuring, and of a manual `next()`.
