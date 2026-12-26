@@ -1840,7 +1840,7 @@ POLL_CAPABLE_RUNTIME = {
     "js_proxy_construct", "js_proxy_revocable",
     "js_regexp_construct",
     "js_request_new_from_init", "js_request_new_from_input",
-    "js_string_concat_chain", "js_string_concat_value",
+    "js_string_concat_value",
     "js_string_normalize", "js_string_pad_fill", "js_string_repeat",
     # The `_dyn` half of the replace family. The block comment above deferred
     # these as "a separate coverage decision with their own hit count"; the
@@ -1925,14 +1925,10 @@ POLL_CAPABLE_RUNTIME = {
     # `js_string_concat_value_box` on its miss path, so it can allocate and
     # re-enter a moving minor exactly like its callee (the #7616 shape).
     "js_string_concat_site_value",
-    # JST slice 3: the literal-operand concat entries. `js_string_concat_parts`
-    # takes the collecting allocation (and the general arm's ToString) like
-    # `js_string_concat_chain`; `js_string_concat_lit_value_box` is the
-    # literal-prefix twin of `js_string_concat_value_box`.
+    # `js_string_concat_parts` converts and allocates when the open block has
+    # no room; `js_string_concat_lit_value_box` is the literal-prefix twin of
+    # `js_string_concat_value_box`.
     "js_string_concat_parts", "js_string_concat_lit_value_box",
-    # JST slice 4: the count-specialized forms of `js_string_concat_parts`.
-    "js_string_concat_parts_2", "js_string_concat_parts_3",
-    "js_string_concat_parts_4", "js_string_concat_parts_5",
     # `js_private_brand_add` is the referent-with-no-name that NEITHER audit can
     # ask for: `--audit-poll-reach` only walks symbols `ALLOC_RE` matches, and
     # `js_private_brand_add` matches no alloc/new/create convention, so the one

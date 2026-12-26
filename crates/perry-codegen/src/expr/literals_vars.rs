@@ -893,7 +893,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
             // left-associated concat (`x = x + a + b + c`), retain `x` as
             // the accumulator and rebuild only `a + b + c` as the append
             // operand. Lowering the whole expression through
-            // `js_string_concat_chain` would copy the growing `x` prefix on
+            // `js_string_concat_parts` would copy the growing `x` prefix on
             // every loop iteration, turning the otherwise-amortized append
             // path back into O(n^2) work (#8394).
             // The append helper abstracts over plain slots, module roots,

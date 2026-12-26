@@ -635,7 +635,6 @@ pub struct EnumDiag {
     /// String concatenations, by entry point.
     pub concat_calls: u64,
     pub concat_site_calls: u64,
-    pub concat_chain_calls: u64,
     /// Bytes produced by concatenation.
     pub concat_out_bytes: u64,
 }
@@ -716,14 +715,13 @@ impl EnumDiag {
         );
         let _ = writeln!(
             out,
-            "[enum-diag] concat calls={} site={} chain={} out_bytes={:.2} MB ({:.1} B/call)",
+            "[enum-diag] concat calls={} site={} out_bytes={:.2} MB ({:.1} B/call)",
             self.concat_calls,
             self.concat_site_calls,
-            self.concat_chain_calls,
             self.concat_out_bytes as f64 / (1024.0 * 1024.0),
             per(
                 self.concat_out_bytes,
-                self.concat_calls + self.concat_site_calls + self.concat_chain_calls
+                self.concat_calls + self.concat_site_calls
             )
         );
         out

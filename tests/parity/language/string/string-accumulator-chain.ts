@@ -1,5 +1,5 @@
 // #8394: an n-way concat fold must retain the growing local prefix and fuse
-// only the fixed-size suffix. Folding the prefix into js_string_concat_chain
+// only the fixed-size suffix. Folding the prefix into js_string_concat_parts
 // copies it on every iteration and makes this standard builder pattern O(n²).
 
 function build(n: number): string {

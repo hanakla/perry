@@ -1024,21 +1024,11 @@ fn string_add_value_picks_the_operator_from_the_bits() {
     }
 }
 
-/// #7912: the unrooted `js_string_concat_chain` fast path.
-///
-/// The change it covers replaces ~2N transient-handle round trips per chain
-/// with a proof: `string_storage_alloc_no_collect` returns `Some` only when
-/// the nursery block that was already open could serve the request, and that
-/// is the one arena path that precedes `gc_check_trigger`. These tests hold
-/// both halves — that the answer is unchanged, and that the premise the
-/// answer rests on is actually true at run time.
+/// A concatenation that fits the open nursery block reaches no collection
+/// point, so its operands need no roots; one that does not fit gives the same
+/// answer through the rooted path.
 mod concat_chain_no_collect {
-    use super::super::concat::CONCAT_CHAIN_NO_COLLECT_HITS;
     use super::*;
-
-    fn hits() -> u64 {
-        CONCAT_CHAIN_NO_COLLECT_HITS.with(|c| c.get())
-    }
 
     fn heap(text: &str) -> f64 {
         let p = js_string_from_bytes(text.as_ptr(), text.len() as u32);
@@ -1046,35 +1036,11 @@ mod concat_chain_no_collect {
     }
 
     fn chain(parts: &[f64]) -> *mut StringHeader {
-        js_string_concat_chain(parts.as_ptr(), parts.len() as i32)
+        crate::value::js_jsvalue_to_string(concat_values(parts))
     }
 
     fn text(s: *mut StringHeader) -> String {
         string_as_str(s).to_string()
-    }
-
-    /// The exact shape a tree-walking interpreter's environment lookup emits:
-    /// `seen = seen + "[" + names[i] + "]"`, four heap-string parts, run in a
-    /// loop so the accumulator grows.
-    #[test]
-    fn four_heap_string_parts_take_the_unrooted_path_and_answer_correctly() {
-        let before = hits();
-        let mut acc = heap("");
-        let mut expected = String::new();
-        for name in ["n", "fib", "go", "cat"] {
-            acc = {
-                let joined = chain(&[acc, heap("["), heap(name), heap("]")]);
-                expected = format!("{expected}[{name}]");
-                assert_eq!(text(joined), expected);
-                f64::from_bits(crate::value::STRING_TAG | (joined as u64 & 0x0000_FFFF_FFFF_FFFF))
-            };
-        }
-        assert!(
-            hits() >= before + 4,
-            "every all-heap-string chain must take the unrooted path: {} -> {}",
-            before,
-            hits()
-        );
     }
 
     /// The safety premise, asserted rather than assumed: a fast-path chain
@@ -1088,15 +1054,9 @@ mod concat_chain_no_collect {
         let _ = chain(&[heap("warm"), heap("up")]);
         crate::arena::reset_gc_trigger_arena_probe();
         let triggers_before = crate::arena::gc_trigger_arena_calls();
-        let hits_before = hits();
 
         let joined = chain(&[heap("a"), heap("bb"), heap("ccc")]);
         assert_eq!(text(joined), "abbccc");
-
-        assert!(
-            hits() > hits_before,
-            "test premise: the chain must have taken the unrooted path"
-        );
         assert_eq!(
             crate::arena::gc_trigger_arena_calls(),
             triggers_before,
@@ -1104,31 +1064,15 @@ mod concat_chain_no_collect {
         );
     }
 
-    /// Unsupported conversions keep the rooted path. Numbers and inline
-    /// strings now use the primitive no-collect contract instead.
+    /// Kinds that go through the shared ToString.
     #[test]
-    fn unsupported_primitive_parts_fall_back_to_the_rooted_path() {
-        for (parts, want) in [
-            (
-                vec![heap("v="), f64::from_bits(crate::value::TAG_UNDEFINED)],
-                "v=undefined",
-            ),
-            (
-                vec![heap("v="), f64::from_bits(crate::value::TAG_NULL)],
-                "v=null",
-            ),
-            (
-                vec![heap("v="), f64::from_bits(crate::value::TAG_TRUE)],
-                "v=true",
-            ),
+    fn other_primitives_are_converted() {
+        for (word, want) in [
+            (crate::value::TAG_UNDEFINED, "v=undefined"),
+            (crate::value::TAG_NULL, "v=null"),
+            (crate::value::TAG_TRUE, "v=true"),
         ] {
-            let before = hits();
-            assert_eq!(text(chain(&parts)), want);
-            assert_eq!(
-                hits(),
-                before,
-                "a non-heap-string part must not take the unrooted path: {want}"
-            );
+            assert_eq!(text(chain(&[heap("v="), f64::from_bits(word)])), want);
         }
     }
 
@@ -1216,28 +1160,24 @@ mod concat_chain_no_collect {
             }
             assert!(filled, "test premise: the block must actually be full");
 
-            let before = hits();
-            let joined = chain(&parts);
-            assert_eq!(text(joined), "a42bbdddd");
-            assert_eq!(
-                hits(),
-                before,
-                "with the block full the chain must have taken the ROOTED path"
+            crate::arena::reset_gc_trigger_arena_probe();
+            let before = crate::arena::gc_trigger_arena_calls();
+            assert_eq!(text(chain(&parts)), "a42bbdddd");
+            assert!(
+                crate::arena::gc_trigger_arena_calls() > before,
+                "with the block full the chain must have taken the rooted path"
             );
         })
         .join()
         .expect("full-block fallback test panicked");
     }
 
-    /// The 4/8/32 scratch-size dispatch all route through the same fast path.
     #[test]
-    fn every_scratch_size_class_takes_the_fast_path() {
-        for n in [1usize, 2, 4, 5, 8, 9, 16, 32] {
+    fn every_operand_count_is_joined() {
+        for n in 1..=32usize {
             let parts: Vec<f64> = (0..n).map(|i| heap(&format!("{i}"))).collect();
             let want: String = (0..n).map(|i| i.to_string()).collect();
-            let before = hits();
             assert_eq!(text(chain(&parts)), want, "n={n}");
-            assert!(hits() > before, "n={n} must take the unrooted path");
         }
     }
 }

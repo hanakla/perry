@@ -172,6 +172,69 @@ pub(crate) fn arena_alloc_gc_no_collect(size: usize, align: usize, obj_type: u8)
     unsafe { init_young_header(raw, total, obj_type) }
 }
 
+/// The cell that the next nursery birth will take, for a caller that learns
+/// its size by writing the payload. Nothing is allocated until
+/// [`OpenCell::claim`]; a cell that is dropped leaves no trace.
+pub(crate) struct OpenCell {
+    state: *mut InlineArenaState,
+    raw: *mut u8,
+    /// The bytes that the payload and its alignment padding can take.
+    pub(crate) room: usize,
+}
+
+/// The contract is [`arena_alloc_gc_no_collect`]'s: nothing here can collect,
+/// and the caller falls back on `None`.
+#[inline(always)]
+pub(crate) fn open_cell() -> Option<OpenCell> {
+    #[cfg(feature = "external-gc")]
+    if crate::gc::host_active() {
+        return None;
+    }
+    // The refusals of `arena_alloc_gc_no_collect` and `try_inline_bump`.
+    if !super::alloc_sample::runtime_bump_permitted()
+        || crate::gc::hot_arena_free_list_nonempty().get()
+    {
+        return None;
+    }
+    let state = crate::arena::hot_inline_state();
+    // SAFETY: this thread's own bump state; `offset` is inside the block.
+    unsafe {
+        if (*state).data.is_null() {
+            return None;
+        }
+        // `size` is below `offset` while the inline bump is closed.
+        let free = (*state).size.checked_sub((*state).offset)?;
+        Some(OpenCell {
+            state,
+            raw: (*state).data.add((*state).offset),
+            room: free
+                .min(16 * 1024 - 8)
+                .checked_sub(crate::gc::GC_HEADER_SIZE)?,
+        })
+    }
+}
+
+impl OpenCell {
+    #[inline(always)]
+    pub(crate) fn payload(&self) -> *mut u8 {
+        // SAFETY: the cell has room for the header.
+        unsafe { self.raw.add(crate::gc::GC_HEADER_SIZE) }
+    }
+
+    /// Allocate the cell with a payload of `size` bytes.
+    ///
+    /// # Safety
+    /// `size` and its padding are at most [`OpenCell::room`], and nothing was
+    /// allocated since the cell was opened.
+    #[inline(always)]
+    pub(crate) unsafe fn claim(self, size: usize, obj_type: u8) -> *mut u8 {
+        debug_assert_eq!((*self.state).data.add((*self.state).offset), self.raw);
+        let total = gc_padded_total_size(size, 8);
+        (*self.state).offset += total;
+        init_young_header(self.raw, total, obj_type)
+    }
+}
+
 /// [`arena_alloc`] minus its collection point: serve the request from the
 /// block that is already open, or return null.
 ///
