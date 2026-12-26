@@ -111,6 +111,18 @@ fn field_owner_rereads(object: &Expr) -> bool {
     }
 }
 
+/// The variable that `object.property` is, when `object` is a `new` the
+/// function keeps in variables (`FnCtx::scalar_replaced`): such an object has
+/// no address, and `this` in its constructor holds nothing.
+fn field_variable(ctx: &FnCtx<'_>, object: &Expr, property: &str) -> Option<String> {
+    let id = match object {
+        Expr::This => ctx.scalar_ctor_target.last()?,
+        Expr::LocalGet(id) => id,
+        _ => return None,
+    };
+    ctx.scalar_replaced.get(id)?.get(property).cloned()
+}
+
 /// The object of a pushed field, read again after the push: each link as an
 /// own data property, `undefined` where a link is anything else. The guard of
 /// a private name is not asked again, a link without the field reads as
@@ -121,6 +133,9 @@ fn lower_field_owner(ctx: &mut FnCtx<'_>, object: &Expr) -> Result<String> {
         Expr::PropertyGet {
             object, property, ..
         } => {
+            if let Some(slot) = field_variable(ctx, object, property) {
+                return Ok(ctx.block().load(DOUBLE, &slot));
+            }
             let holder = lower_field_owner(ctx, object)?;
             let key = lower_field_key(ctx, property);
             Ok(ctx.block().call(
@@ -168,6 +183,15 @@ pub(super) fn write_field_head(
     property: &str,
     new_box: &str,
 ) -> Result<()> {
+    if let Some(slot) = field_variable(ctx, object, property) {
+        // The variable may hold another array by now (`this.f.push(this.f = [])`):
+        // the head is that of the array it holds.
+        let blk = ctx.block();
+        let held = blk.load(DOUBLE, &slot);
+        let head = blk.call(DOUBLE, "js_array_refresh_local_head", &[(DOUBLE, &held)]);
+        blk.store(DOUBLE, &head, &slot);
+        return Ok(());
+    }
     let held = held_owner(object);
     if held.is_none() && !field_owner_rereads(object) {
         return Ok(());

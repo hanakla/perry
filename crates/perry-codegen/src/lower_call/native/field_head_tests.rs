@@ -355,3 +355,36 @@ fn a_proven_push_holds_no_array_for_a_constant() {
     let (_, made) = origin(&body, array);
     assert!(!made.starts_with(ROOT_READ), "held for a constant: {made}");
 }
+
+/// `new B()` that never leaves the function has no address: the head goes
+/// back into the variable that is the field, and no store asks for `this`.
+#[test]
+fn a_grown_head_goes_back_into_a_field_kept_in_a_variable() {
+    const SOURCE: &str = "
+class B {
+  items: number[] = [];
+  constructor() { for (let i = 0; i < 9; i++) this.items.push(i); }
+}
+export function go(): number { const b = new B(); return b.items.length; }
+";
+    let ast = perry_parser::parse_typescript(SOURCE, "kept.ts").unwrap();
+    let module = perry_hir::lower_module(&ast, "kept", "kept.ts").unwrap();
+    let census = perry_hir::ProtoCensus::default();
+    let opts = crate::CompileOptions {
+        emit_ir_only: true,
+        ..Default::default()
+    };
+    let bytes = crate::proto_constants::with_test_census(census, || {
+        crate::compile_module(&module, opts).expect("test module compiles")
+    });
+    let ir = String::from_utf8(bytes).expect("LLVM IR is UTF-8");
+    let head = ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("__go("))
+        .expect("go is defined");
+    let body = ir.split_once(head).unwrap().1;
+    let body = body.split_once("\n}").unwrap().0;
+    let arm = write_back(body);
+    assert!(arm.contains("@js_array_refresh_local_head("), "{arm}");
+    assert!(!arm.contains("@js_array_field_head_store("), "{arm}");
+}
