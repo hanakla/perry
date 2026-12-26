@@ -94,11 +94,17 @@ fn array_from_family_not_pristine(value: f64) -> bool {
     } else if crate::map::is_registered_map(raw) {
         crate::object::iterator_prototypes::map_iteration_not_pristine()
     } else {
-        let typed = crate::typedarray_hook_slots::lookup_typed_array_kind(raw).is_some()
-            || crate::buffer::is_byte_indexed_buffer(raw);
-        return typed && !unsafe { super::iterator::typed_array_iterates_as_born(raw) };
+        return typed_array_iteration_is_observable(raw);
     };
     dirty || crate::object::map_set_subclass::plain_collection_default_iteration(value).is_none()
+}
+
+/// Is `raw` a typed array or Buffer whose elements may not be copied in place
+/// of its iteration?
+fn typed_array_iteration_is_observable(raw: usize) -> bool {
+    (crate::typedarray_hook_slots::lookup_typed_array_kind(raw).is_some()
+        || crate::buffer::is_byte_indexed_buffer(raw))
+        && !unsafe { super::iterator::typed_array_iterates_as_born(raw) }
 }
 
 /// A source value `ToObject` boxes into a `Number` / `Boolean` / `Symbol` /
@@ -989,8 +995,8 @@ pub fn array_from_full(c: f64, items: f64, mapfn: f64, this_arg: f64) -> f64 {
 
     // Array GetMethod reads the fixed member once, before Construct. Retain
     // a custom method across that call; nullish methods choose array-like
-    // access, and only the intrinsic permits the live element walk. An
-    // arguments object's own member is read the same way.
+    // access, and only the intrinsic permits the live element walk. The member
+    // of an arguments object or a typed array is read the same way.
     let read_once = |value: f64| {
         let value = scope.root_nanbox_f64(value);
         let nullish = matches!(value.get_nanbox_u64(), TAG_UNDEFINED | TAG_NULL);
@@ -999,7 +1005,7 @@ pub fn array_from_full(c: f64, items: f64, mapfn: f64, this_arg: f64) -> f64 {
         }
         (!nullish, Some(value))
     };
-    let arguments = crate::value::js_nanbox_get_pointer(items.get_nanbox_f64())
+    let object = crate::value::js_nanbox_get_pointer(items.get_nanbox_f64())
         as *const crate::object::ObjectHeader;
     let (iterable, method) =
         if crate::value::addr_class::pointer_value_header(items.get_nanbox_u64())
@@ -1015,8 +1021,9 @@ pub fn array_from_full(c: f64, items: f64, mapfn: f64, this_arg: f64) -> f64 {
             } else {
                 read_once(unsafe { super::iterator_method::read_method(&items, method) })
             }
-        } else if crate::object::is_arguments_object(arguments)
-            && !unsafe { crate::object::arguments_iterate_as_born(arguments) }
+        } else if (crate::object::is_arguments_object(object)
+            && !unsafe { crate::object::arguments_iterate_as_born(object) })
+            || typed_array_iteration_is_observable(object as usize)
         {
             let symbol = crate::symbol::well_known_symbol("iterator");
             read_once(unsafe {
