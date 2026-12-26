@@ -117,7 +117,7 @@ fn text_room(operand: ConcatPartSlot) -> Option<usize> {
 
 /// Write the text at the free end of the open nursery block, then allocate the
 /// bytes that were written. Nothing here can collect, so the operands stay
-/// where they are. `None` leaves no trace.
+/// where they are. `None`: write the result another way.
 #[inline(always)]
 fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> Option<f64> {
     let mut room = 0;
@@ -144,7 +144,10 @@ fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Co
             8,
             crate::gc::GC_TYPE_STRING,
         );
-        debug_assert_eq!(allocated, cell);
+        // The text is only in `cell`. Another address leaves an unused cell.
+        if allocated != cell {
+            return None;
+        }
         Some(finish(allocated.cast(), &written))
     }
 }
