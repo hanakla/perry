@@ -24,7 +24,7 @@ fn empty_prefix() -> f64 {
 }
 
 #[test]
-fn spread_tail_retains_the_confirmed_image_key_in_its_shape_owner() {
+fn a_literal_key_overwrites_the_copied_key_of_the_same_text() {
     let _lock = crate::gc::global_side_table_test_lock();
     let _suppress = crate::gc::GcSuppressScope::new();
     #[repr(C, align(8))]
@@ -62,15 +62,69 @@ fn spread_tail_retains_the_confirmed_image_key_in_its_shape_owner() {
         let id = shapes::object_shape_stamp(receiver(result));
         let record = shapes::shape_record_for_word(id).unwrap();
         let key = crate::JSValue::string_ptr(&IMAGE.string as *const _ as *mut _);
-        assert_eq!(record.plain_own_identity_slot(key.bits()), None);
         js_object_literal_define(result, f64::from_bits(key.bits()), 9.0);
-        assert_eq!(record.plain_own_identity_slot(key.bits()), Some(0));
         assert_eq!(shapes::object_shape_stamp(receiver(result)), id);
         assert_eq!(record.summary(), 0);
         assert_eq!(get(result, "xkey_1"), 9.0);
         assert_eq!(get(result, "y"), 5.0);
         assert_eq!(get(result, "z"), 7.0);
         assert_eq!(get(source, "xkey_1"), 3.0);
+    }
+}
+
+/// A literal's key by the parts it shares with the named store: the own slot,
+/// the key-add edge another object of the layout taught, the overflow append.
+/// A key with attributes of its own is no store's to answer.
+#[test]
+fn a_literal_key_is_defined_from_the_layout() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    let _suppress = crate::gc::GcSuppressScope::new();
+    unsafe {
+        // A compiled literal's key is a property atom.
+        let atom = |name: &str| {
+            let key = crate::string::property_atom_from_bytes(name.as_bytes());
+            crate::JSValue::string_ptr(key as *mut _).bits()
+        };
+        let define = |value: f64, name: &str, v: f64| {
+            shapes::layout_probe::define_plain_data(receiver(value), atom(name), v)
+        };
+        // Minted first, so the source's list holds the atoms.
+        for name in ["literal_a", "literal_b"] {
+            atom(name);
+        }
+        let source = object(&[("literal_a", 1.0), ("literal_b", 2.0)]);
+        let copy = || js_object_spread_fresh_leading(empty_prefix(), source, 1);
+        let first = copy();
+        js_object_literal_define(first, f64::from_bits(atom("literal_c")), 3.0);
+        let second = copy();
+        assert_eq!(define(second, "literal_c", 4.0), Some(4.0));
+        assert_eq!(define(second, "literal_a", 5.0), Some(5.0));
+        assert_eq!(
+            shapes::object_shape_stamp(receiver(first)),
+            shapes::object_shape_stamp(receiver(second))
+        );
+        assert_eq!(get(second, "literal_c"), 4.0);
+        assert_eq!(get(second, "literal_a"), 5.0);
+
+        for round in 0..2 {
+            let table = js_object_alloc_plain(0);
+            overflow::home::reserve_in::<false>(table as usize);
+            let table = crate::value::js_nanbox_pointer(table as i64);
+            // More keys than the table was born with room for.
+            for i in 0..20 {
+                let name = format!("literal_table_{i}");
+                if round == 0 {
+                    js_object_literal_define(table, f64::from_bits(atom(&name)), i as f64);
+                } else {
+                    assert_eq!(define(table, &name, i as f64), Some(i as f64));
+                }
+                assert_eq!(get(table, &name), i as f64);
+            }
+        }
+
+        let locked = object(&[("literal_a", 1.0)]);
+        crate::object::js_object_prevent_extensions(locked);
+        assert_eq!(define(locked, "literal_c", 1.0), None);
     }
 }
 

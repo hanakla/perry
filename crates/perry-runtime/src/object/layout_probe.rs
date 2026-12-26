@@ -2120,6 +2120,48 @@ unsafe fn probe_set_add(
     probe_add(dir, obj, r, key_bits, hash, store_bits(value))
 }
 
+/// CreateDataProperty of `key_bits` on ordinary `obj`, whose own keys are all
+/// plain data (`define_own_data`), by the parts of the store `obj.key = value`
+/// that never ask the prototype chain: its own slot, its layout's key-add
+/// edge. A key an overflow lacks takes the append of `obj[key] = value`.
+/// `None` changed nothing.
+///
+/// # Safety
+/// `obj` is a live object; `key_bits` and `value` are live values.
+pub(crate) unsafe fn define_plain_data(
+    obj: *mut ObjectHeader,
+    key_bits: u64,
+    value: f64,
+) -> Option<f64> {
+    let dir = super::ordinary_dir_addr();
+    let (key, hash) = canonical_key_for_read(key_bits)?;
+    let bits = store_bits(value);
+    let obj_bits = POINTER_TAG | obj as u64;
+    let r = match own_set::<false>(dir, obj_bits, key, hash, value) {
+        OwnSet::Stored => return Some(value),
+        OwnSet::Slot(obj, address, slot) => {
+            return (probe_set_slot_any(obj, address, slot, bits) != 0).then_some(value)
+        }
+        OwnSet::Table(t, address) => {
+            return (probe_set_table_barrier(t, address, bits) != 0).then_some(value)
+        }
+        OwnSet::OverflowMiss(r) => return table_append(obj, r, key, hash, value),
+        OwnSet::Absent(r) if own_list_complete(r) => r,
+        // As for `probe_set_rest`: a layout not probed before gets its key
+        // index here.
+        OwnSet::Absent(_) | OwnSet::Hole(..) | OwnSet::Rest => {
+            match set_plan(dir, obj_bits, key, hash, value) {
+                SetPlan::Stored(stored) => return (stored != 0).then_some(value),
+                SetPlan::Add(_, r, _) => r,
+            }
+        }
+    };
+    let stored = key & TAG_MASK == STRING_TAG
+        && write::receiver_add_verdict(dir, obj) == write::ADD_ADMITTED
+        && crate::object::key_add_edge::step(obj, r, key, hash, bits);
+    stored.then_some(value)
+}
+
 /// Does record `r`'s own list name every own key of its receivers by atom
 /// (its probe word's `PROBE_ATOMS`), so that a key it does not hold is
 /// absent? Asked by the add arms, after the leaf's index loop.
