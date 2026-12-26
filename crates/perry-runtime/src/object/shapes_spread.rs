@@ -1,7 +1,20 @@
 //! CopyDataProperties admission from the existing shape authority.
-use super::{ShapeObjectKind, ShapeRecordRef};
+use super::{ShapeObjectKind, ShapeRecordRef, ShapeSlab};
+use crate::codegen_abi::LayoutWord;
 
 impl ShapeRecordRef {
+    /// The live record of the ordinary-band layout a memo holds, through the
+    /// thread's already resolved cache.
+    #[inline(always)]
+    pub(crate) fn of_held_word(hot: &crate::tls_hot::HotTls, word: LayoutWord) -> Option<Self> {
+        // SAFETY: the cached address is this agent's directory array, whose
+        // first element is the ordinary band.
+        let record = unsafe { ShapeSlab::ordinary_record_checked_in(hot.agent_shape_dir, word) }?;
+        record
+            .present()
+            .then(|| Self(std::ptr::NonNull::from(record)))
+    }
+
     /// An immutable all-default ordinary key list answers identity without
     /// key conversion or a second descriptor/layout probe. Content misses
     /// still use the common own-position lookup.

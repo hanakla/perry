@@ -597,6 +597,21 @@ pub(crate) fn hot_if_filled() -> Option<&'static HotTls> {
     .flatten()
 }
 
+/// This thread's filled cache where reaching it takes no call: a leaf path
+/// that finds `None` leaves through its complete path.
+#[inline(always)]
+pub(crate) fn hot_without_call() -> Option<&'static HotTls> {
+    if cfg!(all(
+        target_vendor = "apple",
+        target_arch = "aarch64",
+        target_pointer_width = "64"
+    )) {
+        hot_if_published()
+    } else {
+        hot_if_filled()
+    }
+}
+
 #[inline(always)]
 pub(crate) fn unpublish_runtime_handle_stack() {
     // Teardown is cold. Clear the cache without filling it. Android's pooled

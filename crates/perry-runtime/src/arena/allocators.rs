@@ -25,28 +25,30 @@ fn try_inline_bump(size: usize, align: usize) -> *mut u8 {
     if size >= 16 * 1024 || align > 8 || !super::alloc_sample::runtime_bump_permitted() {
         return std::ptr::null_mut();
     }
-    unsafe {
-        let state = &mut *crate::arena::hot_inline_state();
-        if state.data.is_null() {
-            #[cfg(test)]
-            crate::test_support::bootstrap_test_thread();
-            return std::ptr::null_mut();
-        }
-        let Some(end) = state
-            .offset
-            .checked_add(size)
-            .and_then(|n| n.checked_add(7))
-        else {
-            return std::ptr::null_mut();
-        };
-        let next = end & !7;
-        if next > state.size {
-            return std::ptr::null_mut();
-        }
-        let raw = state.data.add(state.offset);
-        state.offset = next;
-        raw
+    unsafe { bump(&mut *crate::arena::hot_inline_state(), size) }
+}
+
+#[inline(always)]
+unsafe fn bump(state: &mut InlineArenaState, size: usize) -> *mut u8 {
+    if state.data.is_null() {
+        #[cfg(test)]
+        crate::test_support::bootstrap_test_thread();
+        return std::ptr::null_mut();
     }
+    let Some(end) = state
+        .offset
+        .checked_add(size)
+        .and_then(|n| n.checked_add(7))
+    else {
+        return std::ptr::null_mut();
+    };
+    let next = end & !7;
+    if next > state.size {
+        return std::ptr::null_mut();
+    }
+    let raw = state.data.add(state.offset);
+    state.offset = next;
+    raw
 }
 
 /// R-ASSIST-QUANTUM: a slow-path entry is the open full's quantum trip when
@@ -755,6 +757,44 @@ pub(crate) unsafe fn try_bump_young_object(image: u64) -> *mut u8 {
         return raw;
     }
     init_young_header_word(raw, image, GC_TYPE_OBJECT)
+}
+
+/// [`try_bump_young_object`] for `size` payload bytes through the thread's
+/// already resolved cache. It also refuses a black birth, so it makes no call.
+///
+/// # Safety
+/// The caller fills the cell completely before its next collection point.
+#[inline(always)]
+pub(crate) unsafe fn try_bump_idle_object(hot: &crate::tls_hot::HotTls, size: usize) -> *mut u8 {
+    use crate::gc::{GcHeader, GC_FLAG_ARENA, GC_HEADER_SIZE, GC_TYPE_OBJECT};
+    #[cfg(feature = "external-gc")]
+    if crate::gc::host_active() {
+        return std::ptr::null_mut();
+    }
+    let total = gc_padded_total_size(size, 8);
+    let reuse = &*(hot.arena_free_list_nonempty as *const std::cell::Cell<bool>);
+    let birth_flags = &*(hot.birth_extra_flags as *const std::cell::Cell<u8>);
+    if crate::gc::is_large_object_total_size_for_type(total, GC_TYPE_OBJECT)
+        || !super::alloc_sample::runtime_bump_permitted()
+        || reuse.get()
+        || birth_flags.get() != 0
+    {
+        return std::ptr::null_mut();
+    }
+    let raw = bump(&mut *(hot.inline_state as *mut InlineArenaState), total);
+    if raw.is_null() {
+        return raw;
+    }
+    let image = std::mem::transmute::<GcHeader, u64>(GcHeader {
+        obj_type: GC_TYPE_OBJECT,
+        gc_flags: GC_FLAG_ARENA,
+        _reserved: 0,
+        size: total as u32,
+    });
+    // GC_STORE_AUDIT(POINTER_FREE): the same eight-byte GcHeader image as `init_young_header`.
+    raw.cast::<u64>().write(image);
+    record_arena_object_start(raw as usize, GC_TYPE_OBJECT);
+    raw.add(GC_HEADER_SIZE)
 }
 
 #[cold]
