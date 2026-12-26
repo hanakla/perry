@@ -204,7 +204,48 @@ fn an_element_is_tested_when_its_default_runs_code() {
     );
     assert!(has_arm(&f), "{f}");
     let present = f.lines().filter(|l| l.starts_with("apattern.present"));
-    assert_eq!(present.count(), 1, "one default runs code\n{f}");
+    // Once for an array and once for a Set.
+    assert_eq!(present.count(), 2, "one default runs code\n{f}");
+}
+
+#[test]
+fn an_iterable_is_read_behind_the_failed_check_of_the_array() {
+    let read = "call i32 @js_iterable_pattern_elements(";
+    let src = "export function f(a: any): any { const [x, y = 1] = a; return x + y; }\n";
+    let f = ir(src, false);
+    assert_eq!(f.matches(read).count(), 1, "{f}");
+    let label = |l: &str| l.starts_with("apattern.iterable") && l.trim_end().ends_with(':');
+    let mut block = f
+        .lines()
+        .skip_while(|l| !label(l))
+        .take_while(|l| !l.contains("br i1"));
+    assert!(block.any(|l| l.contains(read)), "{f}");
+    let proven = "export function f(a: any): any { const [x, y] = a; return x + y; }\n";
+    assert!(!ir_with_floor(proven, false, Some(2)).contains(read));
+}
+
+/// The HIR gives a source typed as an iterable the check only for the patterns
+/// that this lowering reads at once (`array_fast::binds_names_only`).
+#[test]
+fn a_typed_iterable_has_the_check_only_where_it_is_read_at_once() {
+    for (body, at_once) in [
+        ("const [x, , y = 1] = a; return x + y;", true),
+        ("let x, y; [x, y = g()] = a; return x + y;", true),
+        ("let x: any; [(x)] = a; return x;", true),
+        ("const [x, ...y] = a; return y;", false),
+        ("const [{ x }] = a; return x;", false),
+        ("const o = g(); [o.x, o.y] = a; return o;", false),
+        ("const [] = a; return 0;", false),
+    ] {
+        let src = format!(
+            "declare function g(): any;\nexport function f(a: Set<any>): any {{ {body} }}\n"
+        );
+        let f = ir(&src, false);
+        for name in ["js_iterable_pattern_elements", "js_array_record_enter"] {
+            let called = f.contains(&format!("call i32 @{name}("));
+            assert_eq!(called, at_once, "{name}\n{src}\n{f}");
+        }
+    }
 }
 
 #[test]

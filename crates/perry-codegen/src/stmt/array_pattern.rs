@@ -21,23 +21,36 @@
 //! properties, and there is no iterator to close. One check before the first
 //! read is then enough (`guarded_array::emit_dense_prefix_elements`). A default
 //! that runs no user code is evaluated behind it; an `undefined` element with
-//! any other default fails the check as well. When it fails, the statements
-//! above run unchanged. Where nothing can fail, they are not emitted.
+//! any other default fails the check as well. A `Set` with the
+//! intrinsic iterator is read at once under the same conditions
+//! (`js_iterable_pattern_elements`). When both fail, the statements above run
+//! unchanged. Where nothing can fail, they are not emitted.
 
 use perry_hir::{CompareOp, Expr, Stmt};
 
 use super::iterator_record::{guarded_body, is_set, let_init, runtime};
 use super::*;
+use crate::types::{I32, I64, PTR};
 
 /// One element of the pattern: the statement that declares its temporary, and
 /// its binding.
 struct Pull<'a> {
     value: &'a Stmt,
     value_id: u32,
-    /// The `value := s[i]` of the step; `None` for an elision.
-    read: Option<&'a Expr>,
+    /// `None` for an elision.
+    read: Option<Read<'a>>,
     /// `None` for an elision.
     bind: Option<Bind<'a>>,
+}
+
+/// What a step assigns to the temporary. The whole-program facts of an
+/// expression hold only for the sources that reach it.
+#[derive(Clone, Copy)]
+struct Read<'a> {
+    /// `s[i]`, for an array.
+    element: &'a Expr,
+    /// The output of the iterator step, for every other source.
+    output: &'a Expr,
 }
 
 /// `let x = value` or `x = value`.
@@ -81,8 +94,9 @@ fn only_marks(body: &[Stmt], done: u32) -> bool {
     })
 }
 
-/// The read `value := payload[arrayRecordIndex(i, position)]` that a step does
-/// for an array, or `Some(None)` when the element is an elision.
+/// The read of a step, which for an array is
+/// `value := payload[arrayRecordIndex(i, position)]`, or `Some(None)` when the
+/// element is an elision.
 fn step_read(
     step: &Stmt,
     mode: u32,
@@ -90,7 +104,7 @@ fn step_read(
     done: u32,
     value: u32,
     position: usize,
-) -> Option<Option<&Expr>> {
+) -> Option<Option<Read<'_>>> {
     let Stmt::If {
         condition,
         else_branch: Some(otherwise),
@@ -125,6 +139,7 @@ fn step_read(
         _,
         Expr::Conditional {
             condition: by_mode,
+            then_expr: on_iterator,
             else_expr: on_array,
             ..
         },
@@ -145,11 +160,17 @@ fn step_read(
     let [pull, Expr::Update { .. }, Expr::Bool(false)] = success.as_slice() else {
         return None;
     };
-    let (get, read) = match pull {
-        Expr::LocalSet(id, get) if *id == value => (get.as_ref(), Some(get.as_ref())),
-        get => (get, None),
+    let [_, _, Expr::LocalSet(output_id, output), ..] = runtime(on_iterator, "iteratorStep")?
+    else {
+        return None;
     };
-    let Expr::IndexGet { object, index, .. } = get else {
+    let (element, read) = match pull {
+        Expr::LocalSet(id, element) if *id == value && *output_id == value => {
+            (element.as_ref(), Some(Read { element, output }))
+        }
+        element => (element, None),
+    };
+    let Expr::IndexGet { object, index, .. } = element else {
         return None;
     };
     let at = runtime(index, "arrayRecordIndex")?;
@@ -297,6 +318,32 @@ fn is_private(ctx: &FnCtx<'_>, id: u32) -> bool {
         && crate::scope_env::access::slot(ctx, id).is_none()
 }
 
+/// What the pulls at `positions`, each below `count`, give for a `Set` with the
+/// intrinsic iterator. Every other source branches to `miss`.
+fn emit_iterable_elements(
+    ctx: &mut FnCtx<'_>,
+    source: &str,
+    count: usize,
+    positions: &[usize],
+    miss: &str,
+) -> Vec<String> {
+    let read_idx = ctx.new_block("apattern.iterable.read");
+    let read = ctx.block_label(read_idx);
+    let slots = ctx.func.alloca_entry_array(DOUBLE, count);
+    let count = count.to_string();
+    let args = [(DOUBLE, source), (I32, &*count), (PTR, &*slots)];
+    let is_read = ctx.block().call(I32, "js_iterable_pattern_elements", &args);
+    let is_read = ctx.block().icmp_ne(I32, &is_read, "0");
+    ctx.block().cond_br(&is_read, &read, miss);
+    ctx.current_block = read_idx;
+    let mut elements = Vec::with_capacity(positions.len());
+    for at in positions {
+        let slot = ctx.block().gep(DOUBLE, &slots, &[(I64, &at.to_string())]);
+        elements.push(ctx.block().load(DOUBLE, &slot));
+    }
+    elements
+}
+
 /// Lowers the pattern that starts at `stmts[0]`, if there is one, and returns
 /// how many statements it took.
 pub(super) fn try_lower(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) -> Result<Option<usize>> {
@@ -347,41 +394,61 @@ pub(super) fn try_lower(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) -> Result<Option<us
         let idx = ctx.new_cold_block("apattern.miss");
         (idx, ctx.block_label(idx))
     });
-    let elements: Vec<String> = match (proven, &miss) {
-        (None, Some((_, miss))) => {
-            crate::expr::emit_dense_prefix_elements(ctx, &source, p.pulls.len(), &positions, miss)
-        }
-        (Some(rep), _) => positions
-            .iter()
-            .map(|at| {
-                crate::expr::index_get::proven_array::lower_in_floor(
-                    ctx,
-                    &source,
-                    &at.to_string(),
-                    rep,
-                    rep.floor,
-                )
-            })
-            .collect(),
-        (None, None) => unreachable!("an unproven source has a test"),
-    };
-    if let (true, Some((_, miss))) = (tests_defaults, &miss) {
-        for ((_, pull, _), element) in reads().zip(&elements) {
-            if runs_code(pull) {
-                let present_idx = ctx.new_block("apattern.present");
-                let present = ctx.block_label(present_idx);
-                let bits = ctx.block().bitcast_double_to_i64(element);
-                let undefined = crate::nanbox::TAG_UNDEFINED_I64;
-                let missing = ctx.block().icmp_eq(crate::types::I64, &bits, undefined);
-                ctx.block().cond_br(&missing, miss, &present);
-                ctx.current_block = present_idx;
+    // Tests the elements whose default runs code, then stores all of them.
+    let store = |ctx: &mut FnCtx<'_>, elements: &[String], of_array: bool| -> Result<()> {
+        if let (true, Some((_, miss))) = (tests_defaults, &miss) {
+            for ((_, pull, _), element) in reads().zip(elements) {
+                if runs_code(pull) {
+                    let present_idx = ctx.new_block("apattern.present");
+                    let present = ctx.block_label(present_idx);
+                    let bits = ctx.block().bitcast_double_to_i64(element);
+                    let undefined = crate::nanbox::TAG_UNDEFINED_I64;
+                    let missing = ctx.block().icmp_eq(I64, &bits, undefined);
+                    ctx.block().cond_br(&missing, miss, &present);
+                    ctx.current_block = present_idx;
+                }
             }
         }
-    }
-
-    for ((_, pull, read), element) in reads().zip(&elements) {
-        crate::expr::invalidate_local_write_facts(ctx, pull.value_id);
-        crate::expr::bind_lowered_value_to_local(ctx, pull.value_id, element, read)?;
+        for ((_, pull, read), element) in reads().zip(elements) {
+            let value = if of_array { read.element } else { read.output };
+            crate::expr::invalidate_local_write_facts(ctx, pull.value_id);
+            crate::expr::bind_lowered_value_to_local(ctx, pull.value_id, element, value)?;
+        }
+        Ok(())
+    };
+    match (proven, &miss) {
+        (None, Some((_, miss))) => {
+            let iterable_idx = ctx.new_cold_block("apattern.iterable");
+            let iterable = ctx.block_label(iterable_idx);
+            let bind_idx = ctx.new_block("apattern.bind");
+            let bind = ctx.block_label(bind_idx);
+            let count = p.pulls.len();
+            let elements =
+                crate::expr::emit_dense_prefix_elements(ctx, &source, count, &positions, &iterable);
+            store(ctx, &elements, true)?;
+            ctx.block().br(&bind);
+            ctx.current_block = iterable_idx;
+            let elements = emit_iterable_elements(ctx, &source, count, &positions, miss);
+            store(ctx, &elements, false)?;
+            ctx.block().br(&bind);
+            ctx.current_block = bind_idx;
+        }
+        (Some(rep), _) => {
+            let elements: Vec<String> = positions
+                .iter()
+                .map(|at| {
+                    crate::expr::index_get::proven_array::lower_in_floor(
+                        ctx,
+                        &source,
+                        &at.to_string(),
+                        rep,
+                        rep.floor,
+                    )
+                })
+                .collect();
+            store(ctx, &elements, true)?;
+        }
+        (None, None) => unreachable!("an unproven source has a test"),
     }
     crate::expr::lower_expr(ctx, &Expr::LocalSet(p.source, Box::new(Expr::Undefined)))?;
     for pull in &p.pulls {

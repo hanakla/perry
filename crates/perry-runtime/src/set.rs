@@ -2050,6 +2050,7 @@ fn js_set_foreach_impl(
 
 mod composition;
 pub use composition::*;
+pub(crate) mod pattern;
 
 // #2872: keepalive anchors so the auto-optimize whole-program-LLVM-bitcode
 // rebuild doesn't dead-strip these codegen-only `#[unsafe(no_mangle)]` entry points
