@@ -1241,20 +1241,19 @@ pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartA
     blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
     // A count the runtime has a specialized entry for takes it (the count is
     // then a constant of the callee); any other count takes the generic entry.
-    let result_handle = if (2..=5).contains(&n) {
+    if (2..=5).contains(&n) {
         blk.call(
-            I64,
+            DOUBLE,
             &format!("js_string_concat_parts_{n}"),
             &[(I64, &base_i64)],
         )
     } else {
         blk.call(
-            I64,
+            DOUBLE,
             "js_string_concat_parts",
             &[(I64, &base_i64), (I32, &n.to_string())],
         )
-    };
-    crate::expr::nanbox_string_result(blk, &result_handle)
+    }
 }
 
 /// Emit the shared stack-buffer + runtime-call core for values that have

@@ -119,6 +119,7 @@ pub(crate) mod concat;
 mod concat_boundary;
 pub(crate) mod concat_parts;
 pub(crate) mod concat_site;
+mod concat_window;
 mod format;
 mod html;
 pub(crate) mod intern;
