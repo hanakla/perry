@@ -76,7 +76,7 @@ pub(super) fn try_lower(
                 let valid = blk.icmp_ult(
                     I64,
                     &offset,
-                    super::index_get::guarded_array::HEAP_POINTER_STORE_BAND_SPAN_I64,
+                    super::index_get::guarded_array::HEAP_POINTER_BAND_SPAN_I64,
                 );
                 let handle = blk.add(
                     I64,

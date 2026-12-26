@@ -1865,6 +1865,7 @@ fn emit_first_prototype(
 /// whose layout word is unshadowed (no key added, deleted or redefined since
 /// its birth: its one accessor is `__proto__`), else to `refused`.
 fn emit_object_prototype_unwritten(ctx: &mut crate::expr::FnCtx<'_>, dir: &str, refused_l: &str) {
+    use crate::expr::receiver_range::{HANDLE_FLOOR_LITERAL, RECEIVER_SPAN_LITERAL};
     let cell_b = ctx.new_block("crun.oproto");
     let live_b = ctx.new_block("crun.oproto_live");
     let word_b = ctx.new_block("crun.oproto_word");
@@ -1889,9 +1890,8 @@ fn emit_object_prototype_unwritten(ctx: &mut crate::expr::FnCtx<'_>, dir: &str, 
     let blk = ctx.block();
     let p = blk.load(I64, &cell);
     // A pointer above the handle band (the empty cell is `usize::MAX`).
-    let floor = crate::runtime_abi::RECEIVER_HANDLE_FLOOR as u64;
-    let rel = blk.sub(I64, &p, &floor.to_string());
-    let ordinary = blk.icmp_ult(I64, &rel, &((1u64 << 47) - floor).to_string());
+    let rel = blk.sub(I64, &p, HANDLE_FLOOR_LITERAL);
+    let ordinary = blk.icmp_ult(I64, &rel, RECEIVER_SPAN_LITERAL);
     blk.cond_br(&ordinary, &live_l, refused_l);
     ctx.current_block = live_b;
     let blk = ctx.block();

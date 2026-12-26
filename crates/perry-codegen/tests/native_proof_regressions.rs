@@ -17140,12 +17140,10 @@ fn element_to_element_numeric_store_takes_the_inline_guard_tier() {
         "the inline tier must runtime-test that the stored value is numeric \
          when it is not statically canonical raw f64 (#7396):\n{ir}"
     );
-    // `is_valid_obj_ptr`'s upper bound, which `gc_header_for_user_addr` applies
-    // before the out-of-line guard dereferences anything.
-    // The band test measures from the 2 MiB handle band, so the ceiling reads
-    // 2^47 - 2 MiB.
+    // The receiver test measures from the 2 MiB handle band, so its ceiling
+    // reads 2^48 - 2 MiB.
     assert!(
-        ir.contains("140737486258176"),
+        ir.contains("281474974613504"),
         "the inline tier must bound the receiver address from ABOVE before \
          dereferencing it for a store (#7396):\n{ir}"
     );
