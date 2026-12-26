@@ -239,11 +239,8 @@ fn an_empty_pattern_does_not_take_the_try_of_the_next_one() {
             false,
         );
         assert!(!has_arm(&f), "{first}\n{f}");
-        let mut calls = f.lines().filter(|l| !l.starts_with("declare"));
-        assert!(
-            calls.any(|l| l.contains("@js_iterator_close_on_throw(")),
-            "{first}\n{f}"
-        );
+        // Its steps unwind to a handler of this function.
+        assert!(f.contains("invoke i32 @js_iterator_step("), "{first}\n{f}");
     }
 }
 
