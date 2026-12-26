@@ -155,13 +155,13 @@ fn copy_within_reads_each_index_from_its_root() {
 
 #[test]
 fn slice_reads_end_from_its_root() {
-    for receiver in [uint8, node_buffer] {
-        check(receiver, "slice", &[1.0, 4.0], "1,2,3");
-    }
+    check(node_buffer, "slice", &[1.0, 4.0], "1,2,3");
     // The raw read of this body aborts a debug build on the poisoned address,
     // so it has no sabotage run here.
     let _gc = moving_gc();
-    assert_eq!(run(uint32, "slice", &[1.0, 4.0]), "1,2,3");
+    for receiver in [uint8, uint32] {
+        assert_eq!(run(receiver, "slice", &[1.0, 4.0]), "1,2,3");
+    }
 }
 
 #[test]
@@ -176,10 +176,12 @@ fn subarray_reads_end_from_its_root() {
 
 #[test]
 fn with_reads_the_value_from_its_root() {
-    check(uint8, "with", &[1.0, 9.0], "0,9,2,3,4,5,6,7");
+    check(node_buffer, "with", &[1.0, 9.0], "0,9,2,3,4,5,6,7");
     // The typed-array entry roots the value by itself, not through the view.
     let _gc = moving_gc();
-    assert_eq!(run(uint32, "with", &[1.0, 9.0]), "0,9,2,3,4,5,6,7");
+    for receiver in [uint8, uint32] {
+        assert_eq!(run(receiver, "with", &[1.0, 9.0]), "0,9,2,3,4,5,6,7");
+    }
 }
 
 #[test]

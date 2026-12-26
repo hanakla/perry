@@ -5,6 +5,7 @@
 //! Each answer is exact or `None`; on `None` the caller performs the
 //! complete operation.
 
+use super::runtime_layouts::TYPED_ARRAY_PROTOTYPE;
 use super::ObjectHeader;
 use crate::typedarray_hook_slots::{TypedArrayCell, TypedArrayHeader};
 use crate::value::{POINTER_MASK, POINTER_TAG};
@@ -135,53 +136,29 @@ fn typed_array_prototype() -> Option<usize> {
 /// # Safety
 /// `recv` is any NaN-boxed value.
 pub(crate) unsafe fn unborn_chain_builtin_method(recv: f64, name: &[u8]) -> bool {
-    use crate::object::runtime_layouts::{declared_key, DeclaredKey};
     let Some(kind) = bagless_typed_array(recv).map(|cell| cell.kind()) else {
         return false;
     };
-    if kind_prototype(kind).is_some() {
-        return false;
-    }
-    let Some(kind_atoms) = crate::object::runtime_layouts::typed_array_kind_prototype_atoms(kind)
-    else {
-        return false;
+    kind_prototype(kind).is_none()
+        && chain_declares_method(kind, name)
+        && typed_array_prototype().is_none_or(|ta_proto| {
+            on_declared_layout(ta_proto, TYPED_ARRAY_PROTOTYPE::WORD)
+                || own_data(ta_proto, name).flatten().is_some_and(|value| {
+                    super::builtin_proto::is_builtin_method(f64::from_bits(value))
+                })
+        })
+}
+
+/// Whether the first declaration that names `name` on the prototype chain of
+/// typed-array kind `kind` (its prototype, then `%TypedArray%.prototype`)
+/// declares a builtin method.
+fn chain_declares_method(kind: u8, name: &[u8]) -> bool {
+    use crate::object::runtime_layouts::{
+        declared_key, typed_array_kind_prototype_atoms, DeclaredKey,
     };
-    match declared_key(kind_atoms, name) {
-        DeclaredKey::Method => return true,
-        DeclaredKey::Other => return false,
-        DeclaredKey::Absent => {}
-    }
-    match typed_array_prototype() {
-        // Born on its declared layout and unwritten (`on_declared_layout`):
-        // it holds its declaration's builtins.
-        Some(ta_proto)
-            if on_declared_layout(
-                ta_proto,
-                crate::object::runtime_layouts::TYPED_ARRAY_PROTOTYPE::WORD,
-            ) =>
-        {
-            declared_key(
-                crate::object::runtime_layouts::TYPED_ARRAY_PROTOTYPE::ATOMS,
-                name,
-            ) == DeclaredKey::Method
-        }
-        Some(ta_proto) => match own_data(ta_proto, name) {
-            Some(Some(value)) => {
-                super::builtin_proto::is_builtin_method(f64::from_bits(value))
-                    && declared_key(
-                        crate::object::runtime_layouts::TYPED_ARRAY_PROTOTYPE::ATOMS,
-                        name,
-                    ) == DeclaredKey::Method
-            }
-            _ => false,
-        },
-        None => {
-            declared_key(
-                crate::object::runtime_layouts::TYPED_ARRAY_PROTOTYPE::ATOMS,
-                name,
-            ) == DeclaredKey::Method
-        }
-    }
+    typed_array_kind_prototype_atoms(kind).is_some_and(|atoms| {
+        declared_key(atoms.iter().chain(TYPED_ARRAY_PROTOTYPE::ATOMS), name) == DeclaredKey::Method
+    })
 }
 
 /// The typed array `value` when it has neither an own `key` nor a
@@ -219,32 +196,18 @@ unsafe fn typed_array_inheriting(value: f64, key: &[u8]) -> Option<TypedArrayCel
 /// # Safety
 /// The realm's intrinsic prototypes, when bound, are live.
 unsafe fn declared_chain_method(kind: u8, name: &[u8]) -> bool {
-    use crate::object::runtime_layouts::{declared_key, DeclaredKey, TYPED_ARRAY_PROTOTYPE};
     #[cfg(test)]
     if decl_call_sabotaged("chain") {
         return true;
     }
-    let Some(kind_atoms) = crate::object::runtime_layouts::typed_array_kind_prototype_atoms(kind)
-    else {
-        return false;
-    };
-    if let Some(kind_proto) = kind_prototype(kind) {
-        let on_layout = crate::object::runtime_layouts::typed_array_kind_prototype_word(kind)
-            .is_some_and(|word| on_declared_layout(kind_proto, word));
-        if !on_layout {
-            return false;
-        }
-    }
-    match declared_key(kind_atoms, name) {
-        DeclaredKey::Method => return true,
-        DeclaredKey::Other => return false,
-        DeclaredKey::Absent => {}
-    }
-    // Unborn, it would be born holding the declared builtin; born on its
-    // declared layout, the slot still holds its birth fill.
-    declared_key(TYPED_ARRAY_PROTOTYPE::ATOMS, name) == DeclaredKey::Method
-        && typed_array_prototype()
-            .is_none_or(|ta_proto| on_declared_layout(ta_proto, TYPED_ARRAY_PROTOTYPE::WORD))
+    // Unborn, a prototype would be born holding the declared builtin; born on
+    // its declared layout, the slot still holds its birth fill.
+    kind_prototype(kind).is_none_or(|kind_proto| {
+        crate::object::runtime_layouts::typed_array_kind_prototype_word(kind)
+            .is_some_and(|word| on_declared_layout(kind_proto, word))
+    }) && typed_array_prototype()
+        .is_none_or(|ta_proto| on_declared_layout(ta_proto, TYPED_ARRAY_PROTOTYPE::WORD))
+        && chain_declares_method(kind, name)
 }
 
 /// R-DECL-CALL at the by-name method call: `recv.name(args)` for a typed array
@@ -329,17 +292,14 @@ unsafe fn declared_chain_call(
             "a typed-array argument can move"
         );
     }
-    if cell.kind() == crate::typedarray::KIND_UINT8 {
-        Some(crate::typedarray_hook_slots::buffer_dispatch()(
-            addr, name, rooted,
-        ))
-    } else {
-        crate::typedarray_hook_slots::dispatch_typed_array_method(
-            addr as *mut TypedArrayHeader,
-            name,
-            rooted,
-        )
-    }
+    // The methods of `Uint8Array.prototype` alone (`toHex`, ...) are bodies of
+    // the byte dispatch.
+    crate::typedarray_hook_slots::dispatch_typed_array_method(cell.ptr(), name, rooted).or_else(
+        || {
+            (cell.kind() == crate::typedarray::KIND_UINT8)
+                .then(|| crate::typedarray_hook_slots::buffer_dispatch()(addr, name, rooted))
+        },
+    )
 }
 
 /// Whether no collection moves the live cell at `addr`: it lies outside the
