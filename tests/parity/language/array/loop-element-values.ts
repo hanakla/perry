@@ -1,3 +1,4 @@
+// parity-env: PERRY_VERIFY_FACTS=1
 // `t += a[i]` and `t += a[i & 7]` over declared number arrays whose elements
 // are not all Numbers, or stop being Numbers while the loop runs.
 function counted(a: number[]): number {
