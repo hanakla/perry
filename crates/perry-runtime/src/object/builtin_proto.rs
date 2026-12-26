@@ -2123,7 +2123,8 @@ pub unsafe extern "C-unwind" fn js_builtin_proto_generic_call(
     // `ta.set(source, offset)` whose `Get` structure answers: the builtin's
     // body, as the typed-array tower runs it (a missing offset is 0).
     if mode == GENERIC_RECEIVER && name == b"set" {
-        if let Some(ta) = super::typed_array_chain::builtin_set_receiver(recv) {
+        use super::typed_array_chain::{declared_method_receiver, SET};
+        if let Some(ta) = declared_method_receiver(recv, &SET) {
             let source = if argc > 0 && !args.is_null() {
                 *args
             } else {

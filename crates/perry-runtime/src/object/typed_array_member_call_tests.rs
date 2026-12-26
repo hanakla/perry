@@ -3,7 +3,7 @@
 //! structure read behind `js_typed_array_subarray_call`, one check per link
 //! against its declared layout) and the by-name
 //! dispatcher's relinked-view arm (`relinked_byte_view_call`).
-use super::{declared_method_receiver, js_typed_array_subarray_call, subarray_method};
+use super::{declared_method_receiver, js_typed_array_subarray_call, SUBARRAY};
 use crate::typedarray::{js_typed_array_new, KIND_INT16, KIND_INT32};
 use crate::value::JSValue;
 
@@ -14,13 +14,13 @@ fn boxed<T>(ptr: *mut T) -> f64 {
 #[test]
 fn a_plain_typed_array_reads_the_builtin_from_structure() {
     let ta = js_typed_array_new(KIND_INT16 as i32, 4.0);
-    let got = unsafe { declared_method_receiver(boxed(ta), &subarray_method()) };
+    let got = unsafe { declared_method_receiver(boxed(ta), &SUBARRAY) };
     assert_eq!(got, Some(ta));
 }
 
 #[test]
 fn internal_bag_keys_keep_the_structural_answer() {
-    // Materializing a view's `ArrayBuffer` (any `subarray`) gives it a bag
+    // Reading `.buffer` of an owner gives it a bag
     // that holds internal keys only: `Get(recv, "subarray")` is unchanged.
     let ta = js_typed_array_new(KIND_INT16 as i32, 4.0);
     unsafe {
@@ -32,7 +32,7 @@ fn internal_bag_keys_keep_the_structural_answer() {
         )
     };
     assert!(!unsafe { crate::buffer::store::bag(ta as usize) }.is_null());
-    let got = unsafe { declared_method_receiver(boxed(ta), &subarray_method()) };
+    let got = unsafe { declared_method_receiver(boxed(ta), &SUBARRAY) };
     assert_eq!(got, Some(ta));
 }
 
@@ -41,7 +41,7 @@ fn an_own_key_or_a_recorded_prototype_is_no_structural_answer() {
     let own = js_typed_array_new(KIND_INT16 as i32, 4.0);
     unsafe { crate::buffer::store::bag_set(own as usize, "subarray", 1.0, false) };
     assert_eq!(
-        unsafe { declared_method_receiver(boxed(own), &subarray_method()) },
+        unsafe { declared_method_receiver(boxed(own), &SUBARRAY) },
         None
     );
 
@@ -56,7 +56,7 @@ fn an_own_key_or_a_recorded_prototype_is_no_structural_answer() {
         )
     };
     assert_eq!(
-        unsafe { declared_method_receiver(boxed(relinked), &subarray_method()) },
+        unsafe { declared_method_receiver(boxed(relinked), &SUBARRAY) },
         None
     );
 }
@@ -71,10 +71,7 @@ fn other_receivers_are_no_structural_answer() {
         3.0,
         f64::from_bits(crate::value::TAG_UNDEFINED),
     ] {
-        assert_eq!(
-            unsafe { declared_method_receiver(recv, &subarray_method()) },
-            None
-        );
+        assert_eq!(unsafe { declared_method_receiver(recv, &SUBARRAY) }, None);
     }
 }
 
@@ -90,6 +87,56 @@ fn the_checked_subarray_entry_builds_the_view() {
     assert_eq!(crate::typedarray::js_typed_array_length(addr), 5);
 }
 
+/// A plain `subarray` admits its receiver once, at a typed site and by name,
+/// names the flattened owner and gives that owner no property bag: the view
+/// needs no `ArrayBuffer` object, and a bag would cost every later call a walk
+/// of its keys.
+#[test]
+fn a_plain_subarray_admits_its_receiver_once_and_materializes_nothing() {
+    use crate::buffer::{header::test_byte_cell_proofs, store};
+    let undef = f64::from_bits(crate::value::TAG_UNDEFINED);
+    let addr = |v: f64| (v.to_bits() & crate::value::POINTER_MASK) as usize;
+    for kind in [KIND_INT16, crate::typedarray::KIND_FLOAT64] {
+        let ta = js_typed_array_new(kind as i32, 10.0);
+        let size = crate::typedarray::elem_size_for_kind(kind) as u32;
+        // The first call births the family of an unread kind.
+        unsafe { js_typed_array_subarray_call(boxed(ta), 0.0, undef, 1) };
+        let before = test_byte_cell_proofs();
+        let outer = unsafe { js_typed_array_subarray_call(boxed(ta), 2.9, undef, 1) };
+        assert_eq!(test_byte_cell_proofs() - before, 1, "typed site");
+        let args = [-5.0, -1.0];
+        let before = test_byte_cell_proofs();
+        let inner =
+            unsafe { super::try_declared_chain_call(outer, "subarray", args.as_ptr(), args.len()) };
+        assert_eq!(test_byte_cell_proofs() - before, 1, "by name");
+        let inner = addr(inner.expect("the builtin"));
+        unsafe {
+            assert_eq!(store::length(addr(outer)), 8);
+            assert_eq!(store::length(inner), 4);
+            assert_eq!(store::capacity(inner), 5 * size);
+            assert_eq!(store::raw_link(inner), ta as usize);
+            assert!(store::bag(ta as usize).is_null());
+        }
+    }
+}
+
+/// A bag with other keys (`.buffer` was read, an expando) keeps the by-name
+/// call direct; an own key of the called name does not.
+#[test]
+fn unrelated_bag_keys_keep_the_by_name_call_direct() {
+    use crate::buffer::store;
+    let ta = js_typed_array_new(KIND_INT16 as i32, 4.0);
+    let direct = |name: &str| {
+        let arg = 1.0;
+        unsafe { super::try_declared_chain_call(boxed(ta), name, &arg, 1) }.is_some()
+    };
+    crate::buffer::ensure_buffer_ab_alias(ta as usize);
+    unsafe { store::bag_set(ta as usize, "label", 1.0, false) };
+    assert!(direct("subarray") && direct("at"));
+    unsafe { store::bag_set(ta as usize, "at", 1.0, false) };
+    assert!(direct("subarray") && !direct("at"));
+}
+
 fn key(name: &str) -> *const crate::StringHeader {
     crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32)
 }
@@ -101,7 +148,7 @@ fn object(value: f64) -> *mut crate::object::ObjectHeader {
 #[test]
 fn the_declared_position_is_the_subarray_key() {
     use crate::object::runtime_layouts as rl;
-    let position = subarray_method().position as usize;
+    let position = SUBARRAY.position as usize;
     let (atom, ..) = rl::TYPED_ARRAY_PROTOTYPE::ATOMS[position];
     assert_eq!(
         unsafe { crate::object::layout_desc::atom_bytes(atom) },
@@ -135,7 +182,7 @@ fn born_prototypes_are_read_at_their_declared_positions() {
                 scope.root_nanbox_f64(crate::object::js_object_get_prototype_of(int32_proto));
             assert_ne!(super::kind_prototype(KIND_INT16), None, "born");
             assert_ne!(super::typed_array_prototype(), None, "born");
-            let got = |recv: f64| declared_method_receiver(recv, &subarray_method()).is_some();
+            let got = |recv: f64| declared_method_receiver(recv, &SUBARRAY).is_some();
             assert!(
                 got(a.get_nanbox_f64()) && got(b.get_nanbox_f64()),
                 "untouched born chain"
