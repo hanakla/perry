@@ -49,6 +49,13 @@ show("default not used", e, f);
 const last = new Set<any>([1]);
 const [g, h = drop(last, 1, 2), i] = last;
 show("default at the end", g, h, i);
+const only = new Set<any>([1]);
+const [j, k = drop(only, 1, 2)] = only;
+show("last default", j, k, [...only].join());
+const [m, n = m + 1] = new Set([4]);
+show("last default reads a name", m, n);
+const [o = drop(only, 2, 3), ,] = new Set([undefined, 5]);
+show("elision after a default", o);
 const stored = new Set<any>([1, 2, 3]);
 const target = { set x(v: any) { log.push(`x ${v}`); stored.delete(2); stored.add(4); } };
 let after: any, end: any;
@@ -68,4 +75,10 @@ try {
   show("dead zone", (error as Error).name, left);
 }
 let late: any = 0;
+const fail = (): any => { throw new Error("default"); };
+try {
+  [left, right = fail()] = new Set([3]);
+} catch (error) {
+  show("last default throws", (error as Error).message, left, right);
+}
 show("log", log.join(", "));
