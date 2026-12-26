@@ -195,10 +195,13 @@ fn drain_whole_buffer(stream: &RuntimeHandle<'_>, values: &RuntimeHandle<'_>) ->
         if count == 1 {
             return rooted_array_at(&decoded, 0);
         }
-        // `js_string_concat_chain` roots its parts before it allocates.
-        let parts: Vec<f64> = (0..count).map(|i| rooted_array_at(&decoded, i)).collect();
-        let result = crate::string::js_string_concat_chain(parts.as_ptr(), parts.len() as i32);
-        return f64::from_bits(JSValue::string_ptr(result).bits());
+        // Any number of chunks can be buffered, and a concatenation chain takes
+        // at most 32 operands.
+        let separator = crate::string::js_string_from_bytes(b"".as_ptr(), 0);
+        let chunks =
+            raw_ptr_from_value(decoded.get_nanbox_f64()) as *const crate::array::ArrayHeader;
+        let joined = crate::array::js_array_join(chunks, separator);
+        return f64::from_bits(JSValue::string_ptr(joined).bits());
     }
 
     let mut bytes = Vec::new();
