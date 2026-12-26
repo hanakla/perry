@@ -106,11 +106,82 @@ macro_rules! concat_parts_fixed_entry {
 }
 
 crate::cteval!(pure: js_string_concat_parts_2, js_string_concat_parts_3, js_string_concat_parts_4);
+crate::cteval!(pure: js_string_concat_parts_short_2, js_string_concat_parts_short_3);
 concat_parts_fixed_entry! {
     js_string_concat_parts_2 = 2,
     js_string_concat_parts_3 = 3,
     js_string_concat_parts_4 = 4,
     js_string_concat_parts_5 = 5,
+}
+
+/// Two operands in registers, for literals of at most eight ASCII bytes. A
+/// value operand is a pair as in a [`ConcatPartSlot`]; a literal one is
+/// `(its bytes in memory order as a little-endian word, its length)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_string_concat_parts_short_2(w0: u64, m0: u64, w1: u64, m1: u64) -> f64 {
+    use super::concat_window::{join_short, short_text};
+    if let Some(a) = short_text(w0, m0) {
+        if let Some(b) = short_text(w1, m1) {
+            if let Some(joined) = join_short([a, b]) {
+                return joined;
+            }
+        }
+    }
+    concat_short_2_by_parts(w0, m0, w1, m1)
+}
+
+/// [`js_string_concat_parts_short_2`] for three operands.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_string_concat_parts_short_3(
+    w0: u64,
+    m0: u64,
+    w1: u64,
+    m1: u64,
+    w2: u64,
+    m2: u64,
+) -> f64 {
+    use super::concat_window::{join_short, short_text};
+    if let Some(a) = short_text(w0, m0) {
+        if let Some(b) = short_text(w1, m1) {
+            if let Some(c) = short_text(w2, m2) {
+                if let Some(joined) = join_short([a, b, c]) {
+                    return joined;
+                }
+            }
+        }
+    }
+    concat_short_3_by_parts(w0, m0, w1, m1, w2, m2)
+}
+
+// Out of line, and with the entries' own signatures, so that the entries end
+// in a tail call and keep no frame.
+#[inline(never)]
+extern "C" fn concat_short_2_by_parts(w0: u64, m0: u64, w1: u64, m1: u64) -> f64 {
+    concat_short_by_parts([(w0, m0), (w1, m1)])
+}
+
+#[inline(never)]
+extern "C" fn concat_short_3_by_parts(w0: u64, m0: u64, w1: u64, m1: u64, w2: u64, m2: u64) -> f64 {
+    concat_short_by_parts([(w0, m0), (w1, m1), (w2, m2)])
+}
+
+#[inline(always)]
+fn concat_short_by_parts<const N: usize>(operands: [(u64, u64); N]) -> f64 {
+    let texts = operands.map(|(word, _)| word.to_le_bytes());
+    let parts: [ConcatPartSlot; N] = std::array::from_fn(|i| {
+        let (word, meta) = operands[i];
+        if meta == CONCAT_PART_VALUE {
+            return ConcatPartSlot {
+                word,
+                part_meta: meta,
+            };
+        }
+        ConcatPartSlot {
+            word: texts[i].as_ptr() as u64,
+            part_meta: meta | (meta << 32),
+        }
+    });
+    concat_parts_fixed::<N>(parts.as_ptr())
 }
 
 /// The two-pass form: measure every operand, allocate once, then copy. It takes
