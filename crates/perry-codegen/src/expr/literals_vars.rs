@@ -396,7 +396,7 @@ fn is_plain_literal(expr: &Expr) -> bool {
 /// A primitive literal, a local proven to hold a primitive, the `.length` of
 /// `string` (a binding read), and the operators on those. A declared type is no
 /// proof: an object behind it runs its `valueOf` when it is coerced.
-fn runs_no_user_code(ctx: &FnCtx<'_>, expr: &Expr, string: &Expr) -> bool {
+pub(crate) fn runs_no_user_code(ctx: &FnCtx<'_>, expr: &Expr, string: &Expr) -> bool {
     match expr {
         _ if is_plain_literal(expr) => true,
         Expr::LocalGet(id) | Expr::Update { id, .. } => {
