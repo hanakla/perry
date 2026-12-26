@@ -84,6 +84,8 @@ mod prealloc_module_global_tests;
 #[cfg(test)]
 mod prealloc_tdz_path_tests;
 #[cfg(test)]
+mod number_or_undefined_accumulator_tests;
+#[cfg(test)]
 mod range_loop_dense_store_tests;
 pub(crate) mod region_loop;
 pub(crate) mod stable_packed_accumulator;

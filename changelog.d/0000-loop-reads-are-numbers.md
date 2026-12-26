@@ -1,1 +1,1 @@
-A sum over array elements that the loop has already tested, such as `t += a[i & 7]`, no longer tests the sum for NaN on every iteration.
+Loops over a `number[]` that sum its elements, such as `t += a[i & 7]`, or keep the largest or the smallest one, no longer test each result for NaN or call the runtime to compare.
