@@ -7,8 +7,8 @@
 use super::concat::canonicalize_surrogate_pairs;
 use super::concat_boundary::canonicalize_concat_boundary;
 use super::concat_parts::{
-    checked_length, concat_operands, finish, root_texts, rooted_operand, total_room,
-    write_operands, ConcatPartSlot, MAX_PARTS,
+    checked_length, concat_operands, finish, lit_blen, root_texts, rooted_operand, word_text,
+    write_operands, ConcatPartSlot, FITS, MAX_PARTS,
 };
 use super::*;
 use crate::value::JSValue;
@@ -73,18 +73,16 @@ fn append_operands(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -
 fn append_in_place(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> Option<f64> {
     let dest = JSValue::from_bits(operand(0).word).as_string_ptr() as *mut StringHeader;
     let rest = |i: usize| operand(i + 1);
-    // SAFETY: `dest` is a valid heap string, and `total_room` bounds every byte
-    // that is written. An operand can be `dest` itself: its text is in front of
+    // SAFETY: `dest` is a valid heap string, and the writer stops at its
+    // capacity. An operand can be `dest` itself: its text is in front of
     // the bytes that are written, and its header does not change before.
     unsafe {
         if (*dest).refcount != 1 {
             return None;
         }
         let len = (*dest).byte_len as usize;
-        if len + total_room(n - 1, rest)? > (*dest).capacity as usize {
-            return None;
-        }
-        let written = write_operands(n - 1, rest, string_data(dest).cast_mut().add(len));
+        let room = (*dest).capacity as usize - len;
+        let written = write_operands(n - 1, rest, string_data(dest).cast_mut().add(len), room)?;
         let units = (*dest).utf16_len as usize + written.units;
         // Throws while the header still describes the old text.
         super::check_string_length(units);
@@ -104,6 +102,34 @@ fn append_in_place(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -
     }
 }
 
+/// The room to give an operand's text: exact for a literal and a heap string,
+/// an upper bound for the kinds that need no conversion. `None`: another kind.
+#[inline(always)]
+fn text_room(operand: ConcatPartSlot) -> Option<usize> {
+    if operand.is_literal() {
+        return Some(lit_blen(operand.part_meta) as usize);
+    }
+    let value = JSValue::from_bits(operand.word);
+    if value.is_string() {
+        let header = value.as_string_ptr();
+        return is_valid_string_ptr(header).then(|| unsafe { (*header).byte_len } as usize);
+    }
+    if value.is_number() {
+        return Some(32);
+    }
+    (value.is_short_string() || word_text(value).is_some()).then_some(9)
+}
+
+/// [`text_room`] of all operands together.
+#[inline(always)]
+fn total_room(n: usize, operand: impl Fn(usize) -> ConcatPartSlot) -> Option<usize> {
+    let mut room = 0;
+    for i in 0..n {
+        room += text_room(operand(i))?;
+    }
+    Some(room)
+}
+
 /// The result in a new cell with one owner and room to grow.
 #[inline(always)]
 fn copy_with_reserve(
@@ -116,7 +142,7 @@ fn copy_with_reserve(
     let (header, text) = alloc(capacity as u32)?;
     // SAFETY: `room` covers every operand.
     unsafe {
-        let written = write_operands(n, operand, text);
+        let written = write_operands(n, operand, text, capacity).expect(FITS);
         Some(finish(header, &written, capacity, 1))
     }
 }

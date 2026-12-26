@@ -41,7 +41,7 @@ impl ConcatPartSlot {
         }
     }
 
-    fn is_literal(self) -> bool {
+    pub(super) fn is_literal(self) -> bool {
         self.part_meta != CONCAT_PART_VALUE
     }
 }
@@ -59,7 +59,7 @@ const HIGH_BITS: u64 = 0x80_8080_8080;
 const STRING_HEADER_SIZE: usize = std::mem::size_of::<StringHeader>();
 
 #[inline(always)]
-fn lit_blen(meta: u64) -> u32 {
+pub(super) fn lit_blen(meta: u64) -> u32 {
     meta as u32
 }
 
@@ -99,37 +99,9 @@ pub(super) fn concat_operands(n: usize, operand: impl Fn(usize) -> ConcatPartSlo
     concat_in_open_block(n, operand).unwrap_or_else(|| concat_collecting(n, operand))
 }
 
-/// The room to give an operand's text: exact for a literal and a heap string,
-/// an upper bound for the kinds that need no conversion. `None`: another kind.
-#[inline(always)]
-fn text_room(operand: ConcatPartSlot) -> Option<usize> {
-    if operand.is_literal() {
-        return Some(lit_blen(operand.part_meta) as usize);
-    }
-    let value = JSValue::from_bits(operand.word);
-    if value.is_string() {
-        let header = value.as_string_ptr();
-        return is_valid_string_ptr(header).then(|| unsafe { (*header).byte_len } as usize);
-    }
-    if value.is_number() {
-        return Some(32);
-    }
-    (value.is_short_string() || word_text(value).is_some()).then_some(9)
-}
-
-/// [`text_room`] of all operands together.
-#[inline(always)]
-pub(super) fn total_room(n: usize, operand: impl Fn(usize) -> ConcatPartSlot) -> Option<usize> {
-    let mut room = 0;
-    for i in 0..n {
-        room += text_room(operand(i))?;
-    }
-    Some(room)
-}
-
 /// The text of `undefined`, `null` and the booleans.
 #[inline(always)]
-fn word_text(value: JSValue) -> Option<&'static [u8]> {
+pub(super) fn word_text(value: JSValue) -> Option<&'static [u8]> {
     match value.bits() {
         TAG_UNDEFINED => Some(b"undefined"),
         TAG_NULL => Some(b"null"),
@@ -144,18 +116,17 @@ fn word_text(value: JSValue) -> Option<&'static [u8]> {
 /// where they are. `None`: write the result another way.
 #[inline(always)]
 fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> Option<f64> {
-    let room = total_room(n, operand)?;
-    // Eight more bytes for the zeros behind the text.
-    let cell = crate::arena::open_cell(STRING_HEADER_SIZE + room + 8)?;
-    // SAFETY: the cell has `room + 8` bytes behind the header, `room` covers
-    // every operand, and nothing is allocated before the claim.
+    let cell = crate::arena::open_cell()?;
+    // Eight bytes stay for the zeros behind the text.
+    let room = cell.room.checked_sub(STRING_HEADER_SIZE + 8)?;
+    // SAFETY: the cell has `room + 8` bytes behind the header, and nothing is
+    // allocated before the claim.
     unsafe {
         let text = cell.payload().add(STRING_HEADER_SIZE);
-        let written = write_operands(n, operand, text);
+        let written = write_operands(n, operand, text, room)?;
         if let Some(inline) = inline_string(text, &written) {
             return Some(inline);
         }
-        super::check_string_length(written.units);
         // The alignment padding is part of the cell
         // (`zero_alignment_padding_tail`).
         // GC_STORE_AUDIT(POINTER_FREE): bytes behind the text, not yet allocated.
@@ -175,17 +146,17 @@ fn concat_collecting(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy)
     let handles = root_texts(&scope, n, operand);
     let current = |i: usize| rooted_operand(&handles, operand, i);
     let len = checked_length(n, current);
-    // SAFETY: a heap string and a literal write exactly their length.
+    // SAFETY: both texts have the room that is passed.
     unsafe {
         if len <= SHORT_STRING_MAX_LEN {
             let mut text = [0u8; SHORT_STRING_MAX_LEN];
-            let written = write_operands(n, current, text.as_mut_ptr());
+            let written = write_operands(n, current, text.as_mut_ptr(), len).expect(FITS);
             if let Some(inline) = inline_string(text.as_ptr(), &written) {
                 return inline;
             }
         }
         let (header, text) = string_storage_alloc(len as u32);
-        let written = write_operands(n, current, text);
+        let written = write_operands(n, current, text, len).expect(FITS);
         finish(header, &written, len, 0)
     }
 }
@@ -230,17 +201,20 @@ pub(super) fn rooted_operand(
 /// The byte length of the result of literals and heap strings. An over-long
 /// result throws here, before any storage is reserved.
 pub(super) fn checked_length(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> usize {
-    let mut units = 0;
+    let (mut len, mut units) = (0, 0);
     for i in 0..n {
         let slot = operand(i);
-        units += if slot.is_literal() {
-            lit_units(slot.part_meta) as usize
+        let (operand_len, operand_units) = if slot.is_literal() {
+            (lit_blen(slot.part_meta), lit_units(slot.part_meta))
         } else {
-            unsafe { (*JSValue::from_bits(slot.word).as_string_ptr()).utf16_len as usize }
+            let header = JSValue::from_bits(slot.word).as_string_ptr();
+            unsafe { ((*header).byte_len, (*header).utf16_len) }
         };
+        len += operand_len as usize;
+        units += operand_units as usize;
     }
     super::check_string_length(units);
-    total_room(n, operand).expect("every operand is a literal or a heap string")
+    len
 }
 
 pub(super) struct Written {
@@ -249,16 +223,21 @@ pub(super) struct Written {
     pub(super) flags: u32,
 }
 
-/// Write the text of the operands one after another at `text`.
+/// [`write_operands`] with the room of [`checked_length`] or more.
+pub(super) const FITS: &str = "the room covers every operand";
+
+/// Write the text of the operands one after another at `text`. `None`: an
+/// operand does not fit `room`, or it needs the shared ToString.
 ///
 /// # Safety
-/// `text` has [`text_room`] for every operand, which must not be `None`.
+/// `text` has `room` bytes.
 #[inline(always)]
 pub(super) unsafe fn write_operands(
     n: usize,
     operand: impl Fn(usize) -> ConcatPartSlot,
     text: *mut u8,
-) -> Written {
+    room: usize,
+) -> Option<Written> {
     let mut written = Written {
         len: 0,
         units: 0,
@@ -268,14 +247,21 @@ pub(super) unsafe fn write_operands(
         let slot = operand(i);
         let value = JSValue::from_bits(slot.word);
         let out = text.add(written.len);
+        let left = room - written.len;
         // A literal, a number and a word are valid UTF-8 without a surrogate,
         // so only a string changes the flags, and only when it is not empty.
         let (len, units) = if slot.is_literal() {
             let len = lit_blen(slot.part_meta) as usize;
+            if len > left {
+                return None;
+            }
             copy_bytes_small(slot.word as *const u8, out, len);
             (len, lit_units(slot.part_meta) as usize)
         } else if value.is_string() {
             let header = value.as_string_ptr();
+            if !is_valid_string_ptr(header) || (*header).byte_len as usize > left {
+                return None;
+            }
             let len = (*header).byte_len as usize;
             copy_bytes_small(string_data(header), out, len);
             if len != 0 {
@@ -283,12 +269,21 @@ pub(super) unsafe fn write_operands(
             }
             (len, (*header).utf16_len as usize)
         } else if value.is_number() {
+            if left < 32 {
+                return None;
+            }
             let len = format_number_into(f64::from_bits(slot.word), &mut *out.cast());
             (len, len)
         } else if let Some(word) = word_text(value) {
+            if word.len() > left {
+                return None;
+            }
             copy_bytes_small(word.as_ptr(), out, word.len());
             (word.len(), word.len())
         } else {
+            if !value.is_short_string() || left < 8 {
+                return None;
+            }
             let bytes = slot.word & SHORT_STRING_DATA_MASK;
             // GC_STORE_AUDIT(POINTER_FREE): the bytes of an inline string.
             out.cast::<u64>().write_unaligned(bytes.to_le());
@@ -304,7 +299,7 @@ pub(super) unsafe fn write_operands(
         written.len += len;
         written.units += units;
     }
-    written
+    Some(written)
 }
 
 /// The text as an inline string, when it is ASCII and fits.
