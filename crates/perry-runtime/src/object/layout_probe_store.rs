@@ -32,7 +32,6 @@ pub(super) unsafe fn checked_slot(
         // An `Any` slot may hold a reference the snapshot reaches, which the
         // Number drops (an `F64` lane holds a raw double).
         if rep == crate::object::field_rep::REP_ANY {
-            crate::gc::satb_pre_store(address);
         }
         // GC_STORE_AUDIT(POINTER_FREE): a canonical finite Number.
         address.write(bits);
