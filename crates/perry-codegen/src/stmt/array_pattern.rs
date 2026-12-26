@@ -25,7 +25,6 @@
 //! well. A string, or a `Set` with the intrinsic iterator, is read at once under
 //! the same conditions (`js_iterable_pattern_elements`). When both fail, the
 //! statements above run unchanged. Where nothing can fail, they are not emitted.
-//! unchanged. Where nothing can fail, they are not emitted.
 
 use perry_hir::{CompareOp, Expr, Stmt};
 
