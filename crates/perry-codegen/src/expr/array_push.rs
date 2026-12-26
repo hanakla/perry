@@ -1052,7 +1052,16 @@ fn lower_inline_append(
         let store_slot = blk.gep(I64, &meta_ptr, &[(I64, "12")]);
         let store = blk.load(I64, &store_slot);
         let has_store = blk.icmp_ne(I64, &store, "0");
-        blk.cond_br(&has_store, &elem_check_label, &fwd_label);
+        // A plain object keeps its index keys in the same word. It is no
+        // Array: its `push` is the ordinary property lookup of the runtime arm.
+        let flags_offset = crate::runtime_abi::OBJECT_META_FLAGS_OFFSET.to_string();
+        let flags_ptr = blk.gep(I8, &meta_ptr, &[(I64, &flags_offset)]);
+        let flags = blk.load(I64, &flags_ptr);
+        let plain_flag = perry_abi::object_meta_flags::OBJECT_META_FLAG_PLAIN_ELEMENTS.to_string();
+        let plain_bits = blk.and(I64, &flags, &plain_flag);
+        let array_store = blk.icmp_eq(I64, &plain_bits, "0");
+        let ok = blk.and(I1, &has_store, &array_store);
+        blk.cond_br(&ok, &elem_check_label, &fwd_label);
         store
     };
 
