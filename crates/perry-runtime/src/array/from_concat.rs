@@ -722,9 +722,8 @@ enum IterSourceKind {
     /// the source mid-iteration observes the updated elements (spec array
     /// iterator semantics).
     LiveArray,
-    /// Strings / Sets / Maps / typed-arrays / buffers / `arguments` — no
-    /// abrupt-close or live-mutation test exercises these, so materialize a
-    /// snapshot (matches the pre-existing `js_array_clone` behavior).
+    /// A string, or a Set / Map / typed array / buffer / `arguments` whose
+    /// elements are all read before any user code runs: copied at once.
     Snapshot,
     /// A generic object iterator — drive the iterator protocol element by
     /// element so a `mapfn` throw (or a failed `CreateDataProperty`) triggers
@@ -766,7 +765,9 @@ fn items_is_iterable(items: f64) -> bool {
     crate::closure::is_closure_ptr(next_ptr)
 }
 
-fn classify_iter_source(items: f64) -> IterSourceKind {
+/// `runs_code`: user code runs between two reads (a `mapfn`, or a result that is
+/// not a plain Array). It can change the source, and the later reads see that.
+fn classify_iter_source(items: f64, runs_code: bool) -> IterSourceKind {
     // The live walk and the snapshots stand in for `%...IteratorPrototype%.next`
     // calls; a source whose `next` or `@@iterator` may be user code drives
     // the protocol instead.
@@ -785,7 +786,7 @@ fn classify_iter_source(items: f64) -> IterSourceKind {
         return IterSourceKind::Snapshot;
     }
     let raw = crate::value::js_nanbox_get_pointer(items) as usize;
-    if raw != 0 {
+    if raw != 0 && !runs_code {
         if crate::set::is_registered_set(raw)
             || crate::map::is_registered_map(raw)
             || crate::typedarray_hook_slots::lookup_typed_array_kind(raw).is_some()
@@ -829,7 +830,7 @@ unsafe fn populate_from_iterable(
     let source = if method.is_some() {
         IterSourceKind::Generic
     } else {
-        classify_iter_source(items.get_nanbox_f64())
+        classify_iter_source(items.get_nanbox_f64(), mapping || !array_result)
     };
     match source {
         IterSourceKind::LiveArray => {
