@@ -151,19 +151,29 @@ pub unsafe extern "C-unwind" fn js_iterator_next_method(iter: f64) -> f64 {
     iterator_next_method_rooted(&iter)
 }
 
-/// Admission's captured iterator is already rooted. Read next from its real
-/// family slot, including a replacement or accessor, without a second proof
-/// or handle scope. Own properties and foreign edges keep ordinary [[Get]].
+/// Get(iter, "next") of a rooted iterator. The answer is the member itself,
+/// never a method bound to `iter`: the Call that follows supplies the receiver.
 pub(super) unsafe fn iterator_next_method_rooted(iter: &crate::gc::RuntimeHandle<'_>) -> f64 {
+    use crate::object::field_get_set::runtime_read_site::object_receiver;
+    if let Some(object) = object_receiver(iter.get_nanbox_f64()) {
+        let next = crate::runtime_state_key!(b"next");
+        // Nothing before `%GeneratorPrototype%` on the chain has a property.
+        if let Some(holder) = crate::object::sync_generator_next_owner(object) {
+            if let Some(method) = next.read_own(holder.cast_mut()) {
+                return method;
+            }
+        }
+        if !super::is_builtin_iterator_class_id(object as usize) {
+            return next.read_object(object);
+        }
+    }
     let raw = js_nanbox_get_pointer(iter.get_nanbox_f64()) as usize;
     if crate::value::addr_class::pointer_value_header(iter.get_nanbox_u64())
         .is_some_and(|h| crate::gc_type_is_object!(h.obj_type))
     {
         let obj = raw as *const ObjectHeader;
-        // An actual own next slot needs only its descriptor. In particular,
-        // ordinary custom iterators must not bind a method during [[Get]];
-        // the following Call supplies the iterator as its receiver. The
-        // receiver is scanned first, then (with no own keys) its family.
+        // A built-in iterator: its own keys, then (with none) the prototype
+        // of its family, including a replacement or an accessor there.
         let mut holder = crate::object::shapes::object_shape_record(obj).map(|_| obj);
         if holder.is_none() {
             holder = crate::object::iterator_next_property_owner(obj);
