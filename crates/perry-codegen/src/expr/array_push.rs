@@ -88,6 +88,112 @@ pub(crate) fn grow_for_push_enabled() -> bool {
     std::env::var("PERRY_PUSH_GROW_INLINE").as_deref() != Ok("0")
 }
 
+/// The `i1` "the live value is a plain Number": no NaN (every tagged word is
+/// one) and no word that reads as a bare heap address.
+fn emit_is_plain_number(blk: &mut LlBlock, value: &str, value_bits: &str) -> String {
+    let ordered = blk.fcmp("ord", value, value);
+    // 0x1000..2^48, wrapped to start at 0.
+    let biased = blk.sub(I64, value_bits, "4096");
+    let no_address = blk.icmp_uge(I64, &biased, "281474976706560");
+    blk.and(I1, &ordered, &no_address)
+}
+
+/// The header word of an array that several plain Numbers can be appended to
+/// with no note: the type byte and `GC_FLAG_FORWARDED`, and in `_reserved` the
+/// integrity bits (0x7), `GC_ARRAY_CUSTOM_PROTO` (0x40) and the declarations a
+/// Number would change (0xB800: the pointer layouts, the raw-f64-or-holes and
+/// the element-shape claims). A raw-f64 layout (0x80) stays true.
+const PUSH_NUMBERS_MASK: u32 = (0xB847 << 16) | 0x80FF;
+
+/// `recv.push(v0, v1, ..)` over evaluated `values`: when `recv` is an ordinary
+/// array with room and no hole, and every value a plain Number, the slots and
+/// one length are written here. `otherwise` lowers every other call and gives
+/// its value. The result is the new length.
+///
+/// `GetValue(recv.push)` precedes the arguments and this test follows them:
+/// every mark it reads is set once and never cleared, so an array it admits
+/// had the built-in `push` before the arguments ran.
+pub(crate) fn lower_push_values(
+    ctx: &mut FnCtx<'_>,
+    recv_box: &str,
+    values: &[String],
+    otherwise: impl FnOnce(&mut FnCtx<'_>) -> Result<String>,
+) -> Result<String> {
+    let header_idx = ctx.new_block("apushn.header");
+    let room_idx = ctx.new_block("apushn.room");
+    let store_idx = ctx.new_block("apushn.store");
+    let other_idx = ctx.new_block("apushn.other");
+    let done_idx = ctx.new_block("apushn.done");
+    let header_label = ctx.block_label(header_idx);
+    let room_label = ctx.block_label(room_idx);
+    let store_label = ctx.block_label(store_idx);
+    let other_label = ctx.block_label(other_idx);
+    let done_label = ctx.block_label(done_idx);
+    let blk = ctx.block();
+    let bits = blk.bitcast_double_to_i64(recv_box);
+    let recv = super::receiver_range::emit_fused_receiver_test(blk, &bits);
+    let handle = super::receiver_range::emit_handle(blk, &recv.biased);
+    blk.cond_br(&recv.is_object_pointer, &header_label, &other_label);
+
+    ctx.current_block = header_idx;
+    let blk = ctx.block();
+    let word = super::index_get::guarded_array::emit_array_guard_word(blk, &handle);
+    let masked = blk.and(I32, &word, &PUSH_NUMBERS_MASK.cast_signed().to_string());
+    let array = crate::runtime_abi::GC_TYPE_ARRAY.to_string();
+    let mut ok = blk.icmp_eq(I32, &masked, &array);
+    for v in values {
+        let v_bits = blk.bitcast_double_to_i64(v);
+        let number = emit_is_plain_number(blk, v, &v_bits);
+        ok = blk.and(I1, &ok, &number);
+    }
+    blk.cond_br(&ok, &room_label, &other_label);
+
+    ctx.current_block = room_idx;
+    let blk = ctx.block();
+    let has_named = super::array_proto_guard::emit_array_has_named_layout(blk, &handle);
+    let pristine = super::array_proto_guard::emit_default_chain_pristine(blk);
+    let no_named = blk.xor(I1, &has_named, "true");
+    let (length, first) = push_slot(blk, &handle);
+    // A dense prefix as long as the array proves `length <= capacity`, so the
+    // sum below cannot wrap.
+    let prefix = blk.array_ek_prefix(&handle);
+    let dense = blk.icmp_eq(I32, &prefix, &length);
+    let capacity_addr = blk.add(I64, &handle, "4");
+    let capacity_ptr = blk.inttoptr(I64, &capacity_addr);
+    let capacity = blk.load(I32, &capacity_ptr);
+    let new_length = blk.add(I32, &length, &values.len().to_string());
+    let room = blk.icmp_ule(I32, &new_length, &capacity);
+    let mut ok = blk.and(I1, &no_named, &pristine);
+    ok = blk.and(I1, &ok, &dense);
+    ok = blk.and(I1, &ok, &room);
+    blk.cond_br(&ok, &store_label, &other_label);
+
+    ctx.current_block = store_idx;
+    let blk = ctx.block();
+    for (i, v) in values.iter().enumerate() {
+        let slot = blk.add(I64, &first, &(8 * i).to_string());
+        let slot = blk.inttoptr(I64, &slot);
+        // GC_STORE_AUDIT(POINTER_FREE): the test above admits plain Numbers only.
+        blk.store(DOUBLE, v, &slot);
+    }
+    let length_ptr = blk.inttoptr(I64, &handle);
+    // GC_STORE_AUDIT(POINTER_FREE): the length and the dense prefix are integers.
+    blk.store(I32, &new_length, &length_ptr);
+    blk.store_array_ek_prefix(&handle, &new_length);
+    let stored = blk.uitofp(I32, &new_length, DOUBLE);
+    blk.br(&done_label);
+
+    ctx.current_block = other_idx;
+    let other = otherwise(ctx)?;
+    let other_end = ctx.block().label.clone();
+    ctx.block().br(&done_label);
+
+    ctx.current_block = done_idx;
+    Ok(ctx
+        .block()
+        .phi(DOUBLE, &[(&stored, &store_label), (&other, &other_end)]))
+}
+
 /// `length` of a receiver the `apush.nofwd` admission has already read the
 /// header of (`payload - 6`). That read proved a live array user pointer, so
 /// `safe_load_i32_from_ptr`'s small-address guard (a compare, a select and a

@@ -65,3 +65,21 @@ fn a_spec_ordered_push_takes_the_inline_store() {
         assert!(branch.trim_start().starts_with("br i1 %"), "{branch}\n{ir}");
     }
 }
+
+/// `a.push(x, y, z)` of plain Numbers writes the three slots and one length in
+/// its own block, with no call between them.
+#[test]
+fn a_push_of_several_numbers_stores_them_in_one_step() {
+    let ir = module_ir(
+        "const g: number[] = [];
+         export function f(i: number): void { g.push(i, i + 1, i + 2); }",
+    );
+    let (_, store) = ir.split_once("\napushn.store").expect("the inline store");
+    let store = store.split_once("\n  br label").expect("its end").0;
+    assert_eq!(store.matches("store double ").count(), 3, "{store}");
+    assert_eq!(store.matches("store i32 ").count(), 2, "{store}");
+    assert!(!store.contains("call "), "{store}");
+    let (_, other) = ir.split_once("\napushn.other").expect("the other calls");
+    let other = other.split_once("\napushn.").expect("its end").0;
+    assert!(other.contains("call "), "{other}");
+}
