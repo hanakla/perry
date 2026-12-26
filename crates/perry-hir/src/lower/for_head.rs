@@ -344,12 +344,23 @@ pub(crate) fn guard_for_in_body(
 /// treatment to plain object property access (`obj.m` where `obj` is a local
 /// with an inferred `Type::Object` shape), which had the identical
 /// silently-zero-iterations symptom from a different missing arm.
+///
+/// A `const` that `new Map(…)` initializes has no type, but the loop asks the
+/// value whether it is a Map (`collection_walk`), so what the call names is
+/// enough here.
 pub(crate) fn resolve_for_of_iterable_type(
     ctx: &LoweringContext,
     subject: &ast::Expr,
 ) -> Option<Type> {
     match subject {
-        ast::Expr::Ident(ident) => ctx.lookup_local_type(ident.sym.as_ref()).cloned(),
+        ast::Expr::Ident(ident) => {
+            let declared = ctx.lookup_local_type(ident.sym.as_ref())?;
+            let constructed = ctx
+                .lookup_local(ident.sym.as_ref())
+                .and_then(|id| ctx.constructed_maps.get(&id))
+                .filter(|_| matches!(declared, Type::Any));
+            Some(constructed.unwrap_or(declared).clone())
+        }
         ast::Expr::Member(m) => {
             if matches!(m.obj.as_ref(), ast::Expr::This(_)) {
                 if let (Some(cls), ast::MemberProp::Ident(p)) = (ctx.current_class.clone(), &m.prop)
@@ -486,12 +497,9 @@ pub(crate) fn map_entry_pair(arr_id: LocalId, idx_id: LocalId) -> Expr {
 ///
 /// # Divergences this does NOT introduce
 ///
-/// A patched `Map.prototype.values`, a patched
-/// `Map.prototype[Symbol.iterator]`, and an own-instance `values` shadow are
-/// **already** ignored by Perry before this rewrite (verified against the node
-/// oracle at the parent commit); the direct `for (… of m)` fast path has the
-/// same property. A `class MyMap extends Map` receiver types as `Type::Named`,
-/// not `Type::Generic`, so an overriding subclass method is never rewritten.
+/// The type is an annotation, so the value may own a `values` or be an instance
+/// of a subclass that overrides it. The loop asks the value at its entry and
+/// then calls the method (`js_collection_walk_iterator`).
 pub(crate) fn rewrite_collection_view_for_of(
     ctx: &LoweringContext,
     stmt: &ast::ForOfStmt,
