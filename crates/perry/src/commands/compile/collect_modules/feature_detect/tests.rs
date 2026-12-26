@@ -95,6 +95,50 @@ fn get_builtin_module_gate_detects_direct_and_extracted_calls() {
 }
 
 #[test]
+fn a_computed_key_of_process_may_load_any_builtin() {
+    for (source, loads) in [
+        (
+            "const k = [\"a\"].join(); (process as any)[k](\"x\");",
+            true,
+        ),
+        (
+            "export const f = (k: string) => () => [(process as any)[k]];",
+            true,
+        ),
+        ("console.log((process as any)[\"pid\"]);", false),
+        (
+            "const o: any = {}; export const f = (k: string) => o[k];",
+            false,
+        ),
+    ] {
+        let ctx = detect_for_source(source);
+        assert_eq!(ctx.uses_get_builtin_module, loads, "{source}");
+        assert_eq!(ctx.loads_builtins_by_value, loads, "{source}");
+    }
+}
+
+#[test]
+fn a_kept_result_follows_a_computed_key_of_process() {
+    let passes: std::sync::Arc<crate::commands::compile::pass_results::KeptPasses> =
+        Default::default();
+    let path = std::path::PathBuf::from("/tmp/feature-detect/entry.ts");
+    for (key, loads) in [("k", true), ("\"pid\"", false), ("k", true)] {
+        let source = format!("const k = [\"a\"].join(); console.log((process as any)[{key}]);");
+        let ast = perry_parser::parse_typescript(&source, "entry.ts").expect("parse");
+        let module =
+            perry_hir::lower_module(&ast, "entry", &path.to_string_lossy()).expect("lower");
+        let mut ctx =
+            crate::commands::compile::CompilationContext::new(std::path::PathBuf::from("/tmp"));
+        ctx.pass_results = Some(passes.clone());
+        ctx.native_modules.insert(path.clone(), module);
+        super::detect_program_optional_feature_usage(&mut ctx).expect("detect");
+        assert_eq!(ctx.uses_get_builtin_module, loads, "{source}");
+        assert_eq!(ctx.loads_builtins_by_value, loads, "{source}");
+        assert_eq!(ctx.native_module_imports.contains("events"), loads);
+    }
+}
+
+#[test]
 fn string_normalization_gate_covers_normalize_and_locale_compare() {
     assert!(debug_hir_uses_string_normalization(
         r#"PropertyGet { property: "normalize" }"#
