@@ -13,54 +13,75 @@
 //! The reload side (`ROOT_RELOAD_LAUNDER`) is NOT lowered: it is what keeps a
 //! relocated root from being folded into the next root store after the
 //! rewrite (#9499). It reaches the backend as a tied-register identity with
-//! no machine instruction.
-use llvm_sys::{core::*, prelude::*, LLVMOpcode, LLVMTypeKind};
+//! no machine instruction. It becomes `memory(none)`, or the optimizer would
+//! load a receiver's header again after every read of any root. Equal reads
+//! may then become one, which is safe only after the rewrite: a root live
+//! across a safepoint has another value behind it.
+use llvm_sys::{core::*, prelude::*, LLVMAttributeFunctionIndex, LLVMOpcode, LLVMTypeKind};
 
-/// True when `inst` is the root box: a call or invoke of the empty `"=r,0"`
-/// inline asm that takes one `i64` and returns a `ptr addrspace(1)`.
-unsafe fn is_root_box(inst: LLVMValueRef) -> bool {
+enum Identity {
+    /// `i64` bits to a `ptr addrspace(1)` root.
+    Box,
+    /// A root to its `i64` bits.
+    Reload,
+}
+
+/// Which way `inst` takes a root, when it is a call or invoke of the empty
+/// `"=r,0"` inline asm.
+unsafe fn root_identity(inst: LLVMValueRef) -> Option<Identity> {
     unsafe {
         if !matches!(
             LLVMGetInstructionOpcode(inst),
             LLVMOpcode::LLVMCall | LLVMOpcode::LLVMInvoke
-        ) {
-            return false;
-        }
-        let ty = LLVMTypeOf(inst);
-        if LLVMGetTypeKind(ty) != LLVMTypeKind::LLVMPointerTypeKind
-            || LLVMGetPointerAddressSpace(ty) != 1
-            || LLVMGetNumArgOperands(inst) != 1
+        ) || LLVMGetNumArgOperands(inst) != 1
         {
-            return false;
+            return None;
         }
+        let is_root = |ty| {
+            LLVMGetTypeKind(ty) == LLVMTypeKind::LLVMPointerTypeKind
+                && LLVMGetPointerAddressSpace(ty) == 1
+        };
+        let is_i64 = |ty| {
+            LLVMGetTypeKind(ty) == LLVMTypeKind::LLVMIntegerTypeKind
+                && LLVMGetIntTypeWidth(ty) == 64
+        };
+        let (from, to) = (LLVMTypeOf(LLVMGetOperand(inst, 0)), LLVMTypeOf(inst));
+        let identity = if is_i64(from) && is_root(to) {
+            Identity::Box
+        } else if is_root(from) && is_i64(to) {
+            Identity::Reload
+        } else {
+            return None;
+        };
         let callee = LLVMGetCalledValue(inst);
         if callee.is_null() || LLVMIsAInlineAsm(callee).is_null() {
-            return false;
-        }
-        let arg = LLVMGetOperand(inst, 0);
-        if LLVMGetTypeKind(LLVMTypeOf(arg)) != LLVMTypeKind::LLVMIntegerTypeKind
-            || LLVMGetIntTypeWidth(LLVMTypeOf(arg)) != 64
-        {
-            return false;
+            return None;
         }
         let mut len = 0usize;
         let text = LLVMGetInlineAsmAsmString(callee, &mut len);
         if len != 0 && !text.is_null() {
-            return false;
+            return None;
         }
         let mut len = 0usize;
         let constraints = LLVMGetInlineAsmConstraintString(callee, &mut len);
-        !constraints.is_null()
-            && std::slice::from_raw_parts(constraints.cast::<u8>(), len) == b"=r,0"
+        (!constraints.is_null()
+            && std::slice::from_raw_parts(constraints.cast::<u8>(), len) == b"=r,0")
+            .then_some(identity)
     }
 }
 
-/// Replace every root box `call` in `module` by `inttoptr`. Returns the
-/// functions that still hold a box afterwards, one entry per box: an
-/// `invoke` of the box is not taken back (its unwind edge would have to go
-/// with it), and the caller reports it (`function::check_root_boxes_left`).
+/// Replace every root box `call` in `module` by `inttoptr`, and give every
+/// reload the attributes of a pure identity. Returns the functions that still
+/// hold a box afterwards, one entry per box: an `invoke` of the box is not
+/// taken back (its unwind edge would have to go with it), and the caller
+/// reports it (`function::check_root_boxes_left`).
 pub(super) fn lower(module: &inkwell::module::Module<'_>) -> Vec<String> {
     use inkwell::values::AsValueRef;
+    // The value 0 of `memory` is `memory(none)`.
+    let pure = [c"memory", c"nounwind", c"willreturn"].map(|name| unsafe {
+        let kind = LLVMGetEnumAttributeKindForName(name.as_ptr(), name.to_bytes().len());
+        LLVMCreateEnumAttribute(LLVMGetModuleContext(module.as_mut_ptr()), kind, 0)
+    });
     let mut boxes = Vec::new();
     let mut left = Vec::new();
     for function in module.get_functions() {
@@ -69,12 +90,22 @@ pub(super) fn lower(module: &inkwell::module::Module<'_>) -> Vec<String> {
             while let Some(inst) = next {
                 next = inst.get_next_instruction();
                 let raw = inst.as_value_ref();
-                if unsafe { is_root_box(raw) } {
-                    if unsafe { LLVMGetInstructionOpcode(raw) } == LLVMOpcode::LLVMCall {
-                        boxes.push(raw);
-                    } else {
-                        left.push(function.get_name().to_string_lossy().into_owned());
+                match unsafe { root_identity(raw) } {
+                    Some(Identity::Reload) => {
+                        for attribute in pure {
+                            unsafe {
+                                LLVMAddCallSiteAttribute(raw, LLVMAttributeFunctionIndex, attribute)
+                            };
+                        }
                     }
+                    Some(Identity::Box) => {
+                        if unsafe { LLVMGetInstructionOpcode(raw) } == LLVMOpcode::LLVMCall {
+                            boxes.push(raw);
+                        } else {
+                            left.push(function.get_name().to_string_lossy().into_owned());
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -190,6 +221,32 @@ mod tests {
             layout.contains("-ni:1"),
             "GC address space is non-integral: {layout}"
         );
+    }
+
+    /// What was loaded before a root is read is still known after it.
+    #[test]
+    fn a_reload_after_the_rewrite_touches_no_memory() {
+        let target = crate::codegen::default_target_triple();
+        let ir = r#"
+define i64 @header_twice(ptr %header, ptr addrspace(1) %root) gc "statepoint-example" {
+  %first = load i64, ptr %header
+  %bits = call i64 asm "", "=r,0"(ptr addrspace(1) %root) "gc-leaf-function"
+  %second = load i64, ptr %header
+  %sum = add i64 %first, %second
+  %all = xor i64 %sum, %bits
+  ret i64 %all
+}
+"#;
+        let loads = |ir: &str| ir.matches("load i64").count();
+        let early_cse = |ir: &str| {
+            let passes = "function(early-cse)";
+            crate::inprocess::statepoint_rewritten_ir_with_passes(ir, &target, "reload", passes)
+                .expect("early-cse")
+        };
+        assert_eq!(loads(&early_cse(ir)), 2);
+        let rewritten =
+            crate::inprocess::statepoint_rewritten_ir(ir, &target, "reload").expect("the rewrite");
+        assert_eq!(loads(&early_cse(&rewritten)), 1, "{rewritten}");
     }
 
     /// The external `opt` path prints the box with an attribute group; the
