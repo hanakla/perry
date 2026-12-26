@@ -719,6 +719,16 @@ fn coerce_concat_body(
         if let Expr::String(prefix) = left {
             if !prefix.is_empty() && prefix.is_ascii() && prefix.len() < (1 << 31) {
                 if let Some(literal) = chain_literal_part(ctx, left) {
+                    // A literal that fits a register takes the entry that
+                    // reads none of its bytes from memory. The memo belongs to
+                    // the other one.
+                    if literal.short_word.is_some() && !literal.memo_eligible {
+                        let args = [
+                            ConcatPartArg::Literal(literal),
+                            ConcatPartArg::Value(r_box.to_string()),
+                        ];
+                        return emit_chain_parts(ctx, &[left, right], &args);
+                    }
                     return Ok(ctx.block().call(
                         DOUBLE,
                         "js_string_concat_lit_value_box",
@@ -1049,6 +1059,20 @@ pub(crate) fn is_chain_literal(part: &Expr) -> bool {
         if text.len() < (1 << 31) && text.encode_utf16().count() < (1 << 31))
 }
 
+/// A non-empty literal operand of a two-operand `+`. The empty string is left
+/// out: `"" + s` is `s` itself, and the parts entry would copy it.
+pub(crate) fn is_text_literal(part: &Expr) -> bool {
+    is_chain_literal(part) && !matches!(part, Expr::String(text) if text.is_empty())
+}
+
+/// Two strings of which one is a `ToString` result: the parts entry writes a
+/// number's text without building that string.
+pub(crate) fn pair_has_coercion(parts: &[&Expr]) -> bool {
+    parts
+        .iter()
+        .any(|part| matches!(part, Expr::StringCoerce(_) | Expr::TemplateStringCoerce(_)))
+}
+
 /// The literal's address as a constant operand.
 pub(crate) fn literal_address_operand(literal: &LiteralPart) -> String {
     literal.address.clone()
@@ -1225,7 +1249,7 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
                     ),
                 });
             }
-            Ok(emit_string_concat_parts(ctx, &lowered))
+            emit_chain_parts(ctx, parts, &lowered)
         });
     }
 
@@ -1244,8 +1268,106 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
                 None => ConcatPartArg::Value(value.clone()),
             })
             .collect();
-        Ok(emit_string_concat_parts(ctx, &args))
+        emit_chain_parts(ctx, parts, &args)
     })
+}
+
+/// The operand of a `ToString` coercion, or the part itself.
+fn uncoerced(part: &Expr) -> &Expr {
+    match part {
+        Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner) => inner,
+        plain => plain,
+    }
+}
+
+/// The concatenation of `parts`, whose values are `args`. Two operands whose
+/// result may fit an inline string are joined at the site when it does: that
+/// needs no allocation, so it should not pay a call either.
+fn emit_chain_parts(
+    ctx: &mut FnCtx<'_>,
+    parts: &[&Expr],
+    args: &[ConcatPartArg],
+) -> Result<String> {
+    if !crate::expr::short_string::enabled() {
+        return Ok(emit_string_concat_parts(ctx, args));
+    }
+    match (parts, args) {
+        ([Expr::String(text), part], [_, ConcatPartArg::Value(value)]) => {
+            Ok(emit_literal_and_value(ctx, text, true, part, value, args))
+        }
+        ([part, Expr::String(text)], [ConcatPartArg::Value(value), _]) => {
+            Ok(emit_literal_and_value(ctx, text, false, part, value, args))
+        }
+        ([left, right], [ConcatPartArg::Value(a), ConcatPartArg::Value(b)]) => {
+            let a = emit_small_integer_as_text(ctx, left, a)?;
+            let b = emit_small_integer_as_text(ctx, right, b)?;
+            Ok(crate::expr::short_string::emit_concat_pair_or(
+                ctx,
+                &a,
+                &b,
+                |ctx| {
+                    let args = [a.clone(), b.clone()].map(ConcatPartArg::Value);
+                    emit_string_concat_parts(ctx, &args)
+                },
+            ))
+        }
+        _ => Ok(emit_string_concat_parts(ctx, args)),
+    }
+}
+
+/// `value`, or its text when `part` is a number and that text is an inline
+/// string.
+fn emit_small_integer_as_text(ctx: &mut FnCtx<'_>, part: &Expr, value: &str) -> Result<String> {
+    if !crate::type_analysis::is_numeric_expr(ctx, uncoerced(part)) {
+        return Ok(value.to_string());
+    }
+    let bits = crate::expr::number_to_string_inline::emit_small_integer_text_or_bits(ctx, value)?;
+    Ok(ctx.block().bitcast_i64_to_double(&bits))
+}
+
+/// `text + value` or `value + text`. The site tests `value` for what `part`
+/// may be, a small integer or an inline string. The operand of a plain `+` with
+/// no proof is not tested, which keeps those many sites small.
+fn emit_literal_and_value(
+    ctx: &mut FnCtx<'_>,
+    text: &str,
+    text_first: bool,
+    part: &Expr,
+    value: &str,
+    args: &[ConcatPartArg],
+) -> String {
+    // Five bytes leave no room for the operand.
+    let literal = crate::expr::short_string::canonical_literal(text).filter(|_| text.len() <= 4);
+    let Some(literal) = literal else {
+        return emit_string_concat_parts(ctx, args);
+    };
+    let inner = uncoerced(part);
+    let is_number = crate::type_analysis::is_numeric_expr(ctx, inner);
+    let is_coerced = matches!(part, Expr::StringCoerce(_) | Expr::TemplateStringCoerce(_));
+    let may_be_integer =
+        is_number || is_coerced && !crate::type_analysis::is_declared_string_expr(ctx, inner);
+    let may_be_text =
+        !is_number && crate::type_analysis::string_value_is_runtime_guaranteed(ctx, part);
+
+    let join_text = |ctx: &mut FnCtx<'_>| {
+        if !may_be_text {
+            return emit_string_concat_parts(ctx, args);
+        }
+        let (a, b) = if text_first {
+            (literal.as_str(), value)
+        } else {
+            (value, literal.as_str())
+        };
+        crate::expr::short_string::emit_concat_pair_or(ctx, a, b, |ctx| {
+            emit_string_concat_parts(ctx, args)
+        })
+    };
+    if !may_be_integer {
+        return join_text(ctx);
+    }
+    crate::expr::number_to_string_inline::emit_short_text_and_number(
+        ctx, text, text_first, value, join_text,
+    )
 }
 
 /// Emit the N-way concatenation of `parts`. Two or three operands whose
