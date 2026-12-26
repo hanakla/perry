@@ -47,7 +47,8 @@ fn unbox_buffer_ptr(value: f64) -> *mut BufferHeader {
 /// A new iterator of `kind`. Field 0 is the buffer, field 1 the cursor, field 2
 /// the kind.
 fn alloc_iterator(buf_ptr: *mut BufferHeader, kind: i32) -> f64 {
-    super::store::validated_length(buf_ptr as usize);
+    // SAFETY: every caller passes the live buffer it iterates.
+    unsafe { super::store::validated_length(buf_ptr as usize) };
     crate::object::new_builtin_iterator(
         BUFFER_ITERATOR_CLASS_ID,
         js_nanbox_pointer(buf_ptr as i64),
