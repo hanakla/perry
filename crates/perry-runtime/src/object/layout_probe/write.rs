@@ -144,6 +144,15 @@ pub(super) unsafe fn add_verdict(
     key_bits: u64,
     hash: u64,
 ) -> i32 {
+    match receiver_add_verdict(dir, obj) {
+        ADD_ADMITTED => chain_add_verdict(dir, obj, r, key_bits, hash),
+        verdict => verdict,
+    }
+}
+
+/// [`add_verdict`]'s question about `obj` alone, before its prototype chain.
+#[inline(always)]
+pub(super) unsafe fn receiver_add_verdict(dir: *const u8, obj: *mut ObjectHeader) -> i32 {
     let gc = crate::gc::header_from_trusted_user_ptr(obj as *const u8);
     if (*gc)._reserved
         & (crate::gc::OBJ_FLAG_SEALED
@@ -194,7 +203,7 @@ pub(super) unsafe fn add_verdict(
     if object_prototype(dir) == Some(obj as *const ObjectHeader) {
         return ADD_DECLINED;
     }
-    chain_add_verdict(dir, obj, r, key_bits, hash)
+    ADD_ADMITTED
 }
 
 /// [`add_verdict`] admits the add.
