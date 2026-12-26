@@ -161,6 +161,8 @@ pub(crate) mod collection_brand;
 pub(crate) mod collection_receiver;
 pub(crate) mod facts_canonical;
 pub(crate) mod facts_number;
+#[cfg(test)]
+mod facts_number_loop_read_tests;
 mod helpers;
 mod i32_fast_path;
 mod index;
