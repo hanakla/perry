@@ -355,3 +355,51 @@ fn a_proven_push_holds_no_array_for_a_constant() {
     let (_, made) = origin(&body, array);
     assert!(!made.starts_with(ROOT_READ), "held for a constant: {made}");
 }
+
+/// `new B()` that never leaves the function has no address: the head goes
+/// back into the variable that is the field, and no store asks for `this`.
+#[test]
+fn a_grown_head_goes_back_into_a_field_kept_in_a_variable() {
+    const SOURCE: &str = "
+class B {
+  items: number[] = [];
+  constructor() { for (let i = 0; i < 9; i++) this.items.push(i); }
+}
+export function go(): number { const b = new B(); return b.items.length; }
+";
+    let ast = perry_parser::parse_typescript(SOURCE, "kept.ts").unwrap();
+    let module = perry_hir::lower_module(&ast, "kept", "kept.ts").unwrap();
+    let census = perry_hir::ProtoCensus::default();
+    let opts = crate::CompileOptions {
+        emit_ir_only: true,
+        ..Default::default()
+    };
+    let bytes = crate::proto_constants::with_test_census(census, || {
+        crate::compile_module(&module, opts).expect("test module compiles")
+    });
+    let ir = String::from_utf8(bytes).expect("LLVM IR is UTF-8");
+    let head = ir
+        .lines()
+        .find(|line| line.starts_with("define ") && line.contains("__go("))
+        .expect("go is defined");
+    let body = ir.split_once(head).unwrap().1;
+    let body = body.split_once("\n}").unwrap().0;
+    let arm = write_back(body);
+    assert!(arm.contains("@js_array_refresh_local_head("), "{arm}");
+    assert!(!arm.contains("@js_array_field_head_store("), "{arm}");
+}
+
+/// An array that owns a property, or one whose prototype was replaced, is
+/// pushed to by name. That call may move the array as well.
+#[test]
+fn a_push_by_name_writes_the_head_back() {
+    let ir = push_ir(field(Expr::LocalGet(0), "items"));
+    let (_, arm) = ir
+        .split_once("\nownoverride.folded.own.")
+        .expect("the push has an arm by name");
+    let arm = arm.split_once("\n  br label").expect("the arm ends").0;
+    let call = arm.find("@js_builtin_proto_generic_call1(").expect("call");
+    let head = arm.find("@js_array_refresh_local_head(").expect("head");
+    let store = arm.find("@js_array_field_head_store(").expect("store");
+    assert!(call < head && head < store, "{arm}");
+}
