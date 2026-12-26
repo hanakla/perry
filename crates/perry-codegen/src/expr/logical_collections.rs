@@ -81,6 +81,67 @@ pub(crate) fn emit_private_site_cache(ctx: &mut FnCtx<'_>, words: usize) -> Stri
     format!("@{slot_name}")
 }
 
+/// Layouts a spread site keeps (`WAYS`, `perry-runtime/src/object/spread_site.rs`).
+/// The site has one more word, the count of what it learned.
+const SPREAD_SITE_WAYS: usize = 4;
+
+/// A literal's leading spread while the static definitions after it are
+/// lowered: they and the source layout determine the result layout. A later
+/// spread or computed key does not, so the site is finished before one.
+struct SpreadSite {
+    layouts: String,
+    /// The source layout to learn from, or at most [`NOTHING_TO_LEARN`].
+    learn: String,
+}
+
+/// `NOT_LEARNED` of `spread_site.rs`; `BORN` is below it.
+const NOTHING_TO_LEARN: &str = "1";
+
+fn finish_spread_site(ctx: &mut FnCtx<'_>, acc: &rooting::RootedAcc, site: Option<SpreadSite>) {
+    let Some(SpreadSite { layouts, learn }) = site else {
+        return;
+    };
+    let learn_idx = ctx.new_cold_block("spread.learn");
+    let done_idx = ctx.new_block("spread.done");
+    let learn_label = ctx.block_label(learn_idx);
+    let done_label = ctx.block_label(done_idx);
+    let blk = ctx.block();
+    let word = blk.load(I64, &learn);
+    let unknown = blk.icmp_ugt(I64, &word, NOTHING_TO_LEARN);
+    blk.cond_br(&unknown, &learn_label, &done_label);
+    ctx.current_block = learn_idx;
+    acc.call_void(
+        ctx,
+        "js_object_spread_site_learn",
+        &[Arg::Plain(I64, &word), Arg::Plain(PTR, &layouts)],
+    );
+    ctx.block().br(&done_label);
+    ctx.current_block = done_idx;
+}
+
+/// `key: value` in the run of definitions of a site.
+fn define_in_spread_site(
+    ctx: &mut FnCtx<'_>,
+    acc: &rooting::RootedAcc,
+    site: &SpreadSite,
+    key_global: &str,
+    value: &str,
+) {
+    let memo = emit_private_site_cache(ctx, SPREAD_SITE_WAYS);
+    let key = ctx.block().load(DOUBLE, key_global);
+    acc.call(
+        ctx,
+        DOUBLE,
+        "js_object_spread_site_define",
+        &[
+            Arg::Plain(DOUBLE, &key),
+            Arg::Plain(DOUBLE, value),
+            Arg::Plain(PTR, &memo),
+            Arg::Plain(PTR, &site.learn),
+        ],
+    );
+}
+
 /// `i1`: no fresh ClassDefinitionEvaluation of private-class template
 /// `class_id` exists yet (its bit in `PERRY_PRIVATE_TEMPLATE_EVALUATED` is
 /// clear), so every private access of the class resolves the template's own
@@ -1191,6 +1252,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                     .call(I64, "js_object_alloc_plain", &[(I32, &count)]);
                 nanbox_pointer_inline(ctx.block(), &handle)
             };
+            let mut site = None;
             rooting::with_rooted_accumulator(
                 ctx,
                 Repr::Boxed,
@@ -1198,12 +1260,19 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                 true,
                 |ctx, acc| {
                     for (index, part) in parts.iter().enumerate() {
+                        if !matches!(part, ObjectPart::Define(..)) {
+                            finish_spread_site(ctx, acc, site.take());
+                        }
                         match part {
                             ObjectPart::Define(key, value_expr) => {
                                 let value = lower_expr(ctx, value_expr)?;
                                 let key_idx = ctx.strings.intern(key);
                                 let global =
                                     format!("@{}", ctx.strings.entry(key_idx).handle_global);
+                                if let Some(site) = &site {
+                                    define_in_spread_site(ctx, acc, site, &global, &value);
+                                    continue;
+                                }
                                 let key_box = ctx.block().load(DOUBLE, &global);
                                 acc.call(
                                     ctx,
@@ -1257,18 +1326,30 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                                     .filter(|part| part.defines_key())
                                     .count()
                                     .to_string();
-                                acc.advance(
-                                    ctx,
-                                    if index == 0 {
-                                        "js_object_spread_fresh_leading"
-                                    } else {
-                                        "js_object_spread_fresh"
-                                    },
-                                    &[Arg::Plain(DOUBLE, &value), Arg::Plain(I32, &tail)],
-                                );
+                                let source = Arg::Plain(DOUBLE, &value);
+                                let tail = Arg::Plain(I32, &tail);
+                                if index == 0 {
+                                    let layouts =
+                                        emit_private_site_cache(ctx, SPREAD_SITE_WAYS + 1);
+                                    let learn = ctx.func.alloca_entry(I64);
+                                    acc.advance(
+                                        ctx,
+                                        "js_object_spread_site",
+                                        &[
+                                            source,
+                                            tail,
+                                            Arg::Plain(PTR, &layouts),
+                                            Arg::Plain(PTR, &learn),
+                                        ],
+                                    );
+                                    site = Some(SpreadSite { layouts, learn });
+                                } else {
+                                    acc.advance(ctx, "js_object_spread_fresh", &[source, tail]);
+                                }
                             }
                         }
                     }
+                    finish_spread_site(ctx, acc, site);
                     Ok(())
                 },
                 |_ctx, value| Ok(value.to_string()),
