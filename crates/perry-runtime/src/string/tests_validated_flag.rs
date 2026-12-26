@@ -75,7 +75,7 @@ fn append_and_append_chain_recompute_the_proof_for_the_written_payload() {
         unsafe {
             (*dest).refcount = 1;
         }
-        let appended = js_string_append(dest, piece);
+        let appended = js_string_append_known_heap(dest, piece);
         assert_eq!(appended, dest, "the test needs the in-place path");
         assert_eq!(carries(appended), known);
 
@@ -87,8 +87,10 @@ fn append_and_append_chain_recompute_the_proof_for_the_written_payload() {
             crate::value::js_nanbox_string(dest as i64),
             crate::value::js_nanbox_string(piece as i64),
             crate::value::js_nanbox_string(heap("ef") as i64),
-        ];
+        ]
+        .map(concat_parts::ConcatPartSlot::value);
         let chained = js_string_append_chain(parts.as_ptr(), 3);
+        let chained = crate::value::JSValue::from_bits(chained.to_bits()).as_string_ptr();
         assert_eq!(chained, dest, "the test needs the in-place chain path");
         assert_eq!(carries(chained), known);
     }

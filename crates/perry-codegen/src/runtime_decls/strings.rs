@@ -68,14 +68,13 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     // Self-append variant of the N-way chain. The first part is the binding's
     // current owner value; the runtime may extend it in place when unique and
     // otherwise writes the complete result in one allocation.
-    module.declare_function("js_string_append_chain", I64, &[I64, I32]);
+    module.declare_function("js_string_append_chain", DOUBLE, &[I64, I32]);
 
     // In-place append for the `x = x + y` pattern. When `x` has
     // refcount=1 (unique owner), the runtime mutates in-place and
     // returns the same pointer; otherwise it allocates a new string.
     // Either way the caller must use the returned pointer.
     // (`crates/perry-runtime/src/string.rs:88`)
-    module.declare_function("js_string_append", I64, &[I64, I64]);
     module.declare_function("js_string_append_known_heap", I64, &[I64, I64]);
 
     // String methods (Phase B.12).

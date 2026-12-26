@@ -269,7 +269,7 @@ fn store_generator_state_slot(
     Ok(())
 }
 
-/// The one funnel for the sole-owner state `js_string_append` grows in place
+/// The one funnel for the sole-owner state `js_string_append_known_heap` grows in place
 /// (#16029): a sole-owned string is named by exactly one binding, the one the
 /// append writes, so every read of that binding that can hand the value on
 /// (a call argument or receiver, a return, a binding, a store, a capture, an
@@ -838,7 +838,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
         //
         // SPECIAL FAST PATH: `x = x + y` where `x` is a string-typed local.
         // Uses
-        // `js_string_append` (in-place for refcount=1 unique owners)
+        // `js_string_append_known_heap` (in-place for refcount=1 unique owners)
         // instead of `js_string_concat` (always allocates). For a 10K-
         // iteration `str = str + "a"` build loop, this turns O(n²) total
         // work into O(n) and is the difference between 700 ms and 200 ms

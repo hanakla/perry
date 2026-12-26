@@ -157,9 +157,9 @@ pub(crate) fn can_lower_string_self_append(ctx: &FnCtx<'_>, local_id: u32) -> bo
 }
 
 /// Lower the `str = str + rhs` self-append pattern. Uses the in-place
-/// `js_string_append` runtime function (refcount=1 → mutate in place,
+/// `js_string_append_known_heap` runtime function (refcount=1 → mutate in place,
 /// otherwise allocate). The returned pointer is stored back to the binding's
-/// slot/cell/root — `js_string_append` may realloc when growing past capacity.
+/// slot/cell/root — `js_string_append_known_heap` may realloc when growing past capacity.
 ///
 /// This is the load-bearing optimization for the canonical `let str = "";
 /// for (...) str = str + "a"` string-build pattern.
@@ -271,11 +271,16 @@ pub(crate) fn lower_string_self_append_chain(
         }
 
         let mut values = Vec::with_capacity(suffix_parts.len() + 1);
-        values.push(group.reread_emitted(ctx, lhs_root));
-        for root in suffix_roots {
-            values.push(group.reread(ctx, root)?);
+        values.push(ConcatPartArg::Value(group.reread_emitted(ctx, lhs_root)));
+        for (part, root) in suffix_parts.iter().zip(suffix_roots) {
+            values.push(match chain_literal_part(ctx, part) {
+                Some(literal) => ConcatPartArg::Literal(literal),
+                None => ConcatPartArg::Value(group.reread(ctx, root)?),
+            });
         }
-        let result = emit_string_append_chain(ctx, &values);
+        // `parts[0]` is the binding's owner read rather than an ordinary
+        // `LocalGet`, which is what lets the runtime see its one owner.
+        let result = emit_operand_slots_call(ctx, "js_string_append_chain", &values);
         target.store(ctx, &result)?;
         Ok(result)
     })
@@ -388,7 +393,7 @@ pub(crate) fn str_operand_handle_tag_dispatched(
 /// selection cannot introduce a wrong answer.
 ///
 /// - **both heap** (`STRING_TAG` on both sides): `and POINTER_MASK` →
-///   `js_string_append(h, h)` → `or STRING_TAG` — the hot accumulator-loop
+///   `js_string_append_known_heap(h, h)` → `or STRING_TAG` — the hot accumulator-loop
 ///   arm; keeps the refcount==1 in-place append (every alias demote site is
 ///   untouched by this phase, so `let b = a` still demotes first).
 /// - **both strings, SSO involved**: `js_string_concat_box(box, box)` —
@@ -495,7 +500,7 @@ fn lower_tag_dispatched_str_self_append(
     // a collecting rhs therefore gets a temporary root for that old value.
     //
     // Arm layout — the load-bearing property is that a HEAP destination
-    // ALWAYS reaches `js_string_append` (whose refcount==1 in-place path is
+    // ALWAYS reaches `js_string_append_known_heap` (whose refcount==1 in-place path is
     // what makes accumulator loops amortized O(n)). Routing a heap-dest /
     // SSO-rhs iteration through `js_string_concat_box` instead would copy
     // the whole accumulator every time a ≤5-byte part arrives — O(n²).
@@ -1217,6 +1222,11 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
 /// for a literal. The buffer is hoisted to the entry block like the chain's
 /// (issue #167).
 pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartArg]) -> String {
+    emit_operand_slots_call(ctx, "js_string_concat_parts", parts)
+}
+
+/// Call `entry` with `parts` in a buffer of operand slots.
+fn emit_operand_slots_call(ctx: &mut FnCtx<'_>, entry: &str, parts: &[ConcatPartArg]) -> String {
     debug_assert!(parts.len() >= 2);
     debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
     let n = parts.len();
@@ -1239,33 +1249,5 @@ pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartA
     }
     let base_i64 = blk.next_reg();
     blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
-    blk.call(
-        DOUBLE,
-        "js_string_concat_parts",
-        &[(I64, &base_i64), (I32, &n.to_string())],
-    )
-}
-
-/// Emit the shared parts buffer for an accumulator chain. `parts[0]` is the
-/// binding's owner read rather than an ordinary `LocalGet`, which is what lets
-/// the runtime preserve unique ownership across loop iterations.
-fn emit_string_append_chain(ctx: &mut FnCtx<'_>, parts: &[String]) -> String {
-    debug_assert!(parts.len() >= 3);
-    debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
-
-    let n = parts.len();
-    let buf_reg = ctx.func.alloca_entry_array(DOUBLE, CONCAT_CHAIN_MAX_PARTS);
-    let blk = ctx.block();
-    for (i, val) in parts.iter().enumerate() {
-        let slot = blk.gep(DOUBLE, &buf_reg, &[(I64, &i.to_string())]);
-        blk.store(DOUBLE, val, &slot);
-    }
-    let base_i64 = blk.next_reg();
-    blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
-    let result_handle = blk.call(
-        I64,
-        "js_string_append_chain",
-        &[(I64, &base_i64), (I32, &n.to_string())],
-    );
-    nanbox_string_inline(blk, &result_handle)
+    blk.call(DOUBLE, entry, &[(I64, &base_i64), (I32, &n.to_string())])
 }

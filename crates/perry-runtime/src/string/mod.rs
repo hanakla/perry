@@ -148,6 +148,8 @@ mod utf8_if_valid_tests;
 pub(crate) mod wtf8;
 
 #[cfg(test)]
+mod append_chain_tests;
+#[cfg(test)]
 mod append_holders_tests;
 #[cfg(test)]
 mod as_str_wtf8_tests;
@@ -186,7 +188,7 @@ pub use alloc::{
     js_string_from_bytes_longlived, js_string_from_bytes_with_capacity, js_string_from_wtf8_bytes,
     js_string_length, js_string_materialize_to_heap, js_string_new_sso,
 };
-pub use append::{js_string_append, js_string_append_known_heap};
+pub use append::{js_string_append_chain, js_string_append_known_heap};
 pub use base64_codec::{forgiving_base64_decode, js_atob, js_btoa};
 #[cfg(test)]
 pub(crate) use char_ops::test_string_to_char_array_with_pre_element_alloc_hook;
@@ -222,8 +224,8 @@ pub(crate) use compare::{
     js_string_key_matches_bytes, key_bytes_equal, utf16_cmp_bytes,
 };
 pub use concat::{
-    js_string_add_value, js_string_append_chain, js_string_concat, js_string_concat_box,
-    js_string_concat_value, js_value_add_string, js_value_concat_string, scan_concat_memo_roots,
+    js_string_add_value, js_string_concat, js_string_concat_box, js_string_concat_value,
+    js_value_add_string, js_value_concat_string, scan_concat_memo_roots,
     scan_concat_memo_roots_mut,
 };
 pub(crate) use concat_parts::concat_values;
@@ -565,11 +567,11 @@ pub(crate) fn intern_ascii_literal(bytes: &[u8]) -> *const StringHeader {
 /// `utf16_len` is at offset 0 so codegen can inline `.length` as a single i32 load.
 /// `byte_len` tracks the actual byte count for internal memcpy/slice operations.
 ///
-/// The `refcount` field enables in-place append optimization in `js_string_append`:
+/// The `refcount` field lets `string/append.rs` append in place:
 /// - refcount=0: shared/unknown ownership — never mutated in-place (safe default)
-/// - refcount=1: unique owner — `js_string_append` can append in-place if capacity allows
+/// - refcount=1: unique owner — an append can grow it in place if capacity allows
 ///
-/// Only strings created by `js_string_append` get refcount=1. When a string pointer is
+/// Only `string/append.rs` creates strings with refcount=1. When a string pointer is
 /// copied to another variable, codegen calls `js_string_addref_if_heap_string` to set refcount=0 (shared).
 ///
 /// `flags`: STRING_FLAG_HAS_LONE_SURROGATES (=1) marks WTF-8 strings with lone surrogates.

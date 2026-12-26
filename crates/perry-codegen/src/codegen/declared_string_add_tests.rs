@@ -400,7 +400,7 @@ fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
     let ir = function_ir(module);
 
     assert!(
-        ir.contains("call i64 @js_string_append_chain("),
+        ir.contains("call double @js_string_append_chain("),
         "the growing prefix must reach the amortized append path:\n{ir}"
     );
     assert_eq!(
@@ -467,7 +467,7 @@ fn a_self_append_chain_keeps_an_opaque_numeric_head_pair_intact() {
     let ir = function_ir(module);
 
     assert!(
-        !ir.contains("call i64 @js_string_append_chain("),
+        !ir.contains("call double @js_string_append_chain("),
         "an opaque numeric-capable head pair must remain in source-tree order:\n{ir}"
     );
 }
@@ -501,7 +501,7 @@ fn a_module_global_self_append_uses_the_amortized_path_and_demotes_extractions()
     let ir = function_ir(module);
 
     assert!(
-        ir.contains("call i64 @js_string_append_chain("),
+        ir.contains("call double @js_string_append_chain("),
         "a module root is binding storage and can retain the unique string owner across the fused chain:\n{ir}"
     );
     assert!(

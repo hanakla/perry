@@ -91,7 +91,7 @@ pub(crate) fn concat_values(values: &[f64]) -> f64 {
 }
 
 #[inline(always)]
-fn concat_operands(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> f64 {
+pub(super) fn concat_operands(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> f64 {
     let n = n.min(MAX_PARTS);
     concat_in_open_block(n, operand).unwrap_or_else(|| concat_collecting(n, operand))
 }
@@ -114,6 +114,16 @@ fn text_room(operand: ConcatPartSlot) -> Option<usize> {
     (value.is_short_string() || word_text(value).is_some()).then_some(9)
 }
 
+/// [`text_room`] of all operands together.
+#[inline(always)]
+pub(super) fn total_room(n: usize, operand: impl Fn(usize) -> ConcatPartSlot) -> Option<usize> {
+    let mut room = 0;
+    for i in 0..n {
+        room += text_room(operand(i))?;
+    }
+    Some(room)
+}
+
 /// The text of `undefined`, `null` and the booleans.
 #[inline(always)]
 fn word_text(value: JSValue) -> Option<&'static [u8]> {
@@ -131,10 +141,7 @@ fn word_text(value: JSValue) -> Option<&'static [u8]> {
 /// where they are. `None`: write the result another way.
 #[inline(always)]
 fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> Option<f64> {
-    let mut room = 0;
-    for i in 0..n {
-        room += text_room(operand(i))?;
-    }
+    let room = total_room(n, operand)?;
     // Eight more bytes for the zeros behind the text.
     let cell = crate::arena::open_cell(STRING_HEADER_SIZE + room + 8)?;
     // SAFETY: the cell has `room + 8` bytes behind the header, `room` covers
@@ -151,7 +158,7 @@ fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Co
         // GC_STORE_AUDIT(POINTER_FREE): bytes behind the text, not yet allocated.
         text.add(written.len).cast::<u64>().write_unaligned(0);
         let header = cell.claim(STRING_HEADER_SIZE + written.len, crate::gc::GC_TYPE_STRING);
-        Some(finish(header.cast(), &written))
+        Some(finish(header.cast(), &written, written.len, 0))
     }
 }
 
@@ -162,6 +169,32 @@ fn concat_in_open_block(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Co
 #[inline(never)]
 fn concat_collecting(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
+    let handles = root_texts(&scope, n, operand);
+    let current = |i: usize| rooted_operand(&handles, operand, i);
+    let len = checked_length(n, current);
+    // SAFETY: a heap string and a literal write exactly their length.
+    unsafe {
+        if len <= SHORT_STRING_MAX_LEN {
+            let mut text = [0u8; 8];
+            let written = write_operands(n, current, text.as_mut_ptr());
+            if let Some(inline) = inline_string(text.as_ptr(), &written) {
+                return inline;
+            }
+        }
+        let (header, text) = string_storage_alloc(len as u32);
+        let written = write_operands(n, current, text);
+        finish(header, &written, len, 0)
+    }
+}
+
+pub(super) type RootedTexts<'s> = [Option<crate::gc::RuntimeHandle<'s>>; MAX_PARTS];
+
+/// Turn every value operand into a string rooted in `scope`.
+pub(super) fn root_texts<'s>(
+    scope: &'s crate::gc::RuntimeHandleScope,
+    n: usize,
+    operand: impl Fn(usize) -> ConcatPartSlot,
+) -> RootedTexts<'s> {
     let mut handles = [None; MAX_PARTS];
     for i in 0..n {
         let slot = operand(i);
@@ -176,42 +209,41 @@ fn concat_collecting(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy)
         }
         handle.set_nanbox_u64(JSValue::string_ptr(text).bits());
     }
-    let current = |i: usize| match handles[i] {
+    handles
+}
+
+/// Operand `i` as [`root_texts`] left it, at its present address.
+pub(super) fn rooted_operand(
+    handles: &RootedTexts<'_>,
+    operand: impl Fn(usize) -> ConcatPartSlot,
+    i: usize,
+) -> ConcatPartSlot {
+    match handles[i] {
         Some(handle) => ConcatPartSlot::value(handle.get_nanbox_f64()),
         None => operand(i),
-    };
+    }
+}
 
-    let (mut len, mut units) = (0, 0);
+/// The byte length of the result of literals and heap strings. An over-long
+/// result throws here, before any storage is reserved.
+pub(super) fn checked_length(n: usize, operand: impl Fn(usize) -> ConcatPartSlot + Copy) -> usize {
+    let mut units = 0;
     for i in 0..n {
-        let slot = current(i);
-        len += text_room(slot).expect("every operand is a literal or a heap string");
+        let slot = operand(i);
         units += if slot.is_literal() {
             lit_units(slot.part_meta) as usize
         } else {
             unsafe { (*JSValue::from_bits(slot.word).as_string_ptr()).utf16_len as usize }
         };
     }
-    // An over-long result throws before any storage is reserved.
     super::check_string_length(units);
-    // SAFETY: a heap string and a literal write exactly their length.
-    unsafe {
-        if len <= SHORT_STRING_MAX_LEN {
-            let mut text = [0u8; 8];
-            let written = write_operands(n, current, text.as_mut_ptr());
-            if let Some(inline) = inline_string(text.as_ptr(), &written) {
-                return inline;
-            }
-        }
-        let (header, text) = string_storage_alloc(len as u32);
-        let written = write_operands(n, current, text);
-        finish(header, &written)
-    }
+    total_room(n, operand).expect("every operand is a literal or a heap string")
 }
 
-struct Written {
-    len: usize,
-    units: usize,
-    flags: u32,
+pub(super) struct Written {
+    pub(super) len: usize,
+    pub(super) units: usize,
+    pub(super) flags: u32,
 }
 
 /// Write the text of the operands one after another at `text`.
@@ -219,7 +251,7 @@ struct Written {
 /// # Safety
 /// `text` has [`text_room`] for every operand, which must not be `None`.
 #[inline(always)]
-unsafe fn write_operands(
+pub(super) unsafe fn write_operands(
     n: usize,
     operand: impl Fn(usize) -> ConcatPartSlot,
     text: *mut u8,
@@ -286,12 +318,25 @@ unsafe fn inline_string(text: *const u8, written: &Written) -> Option<f64> {
     })
 }
 
+/// The value of the fresh string cell `header`, whose text is `written`.
+///
 /// # Safety
-/// `header` is a fresh string cell whose text is `written`.
+/// The cell has room for `capacity` bytes of text.
 #[inline(always)]
-unsafe fn finish(header: *mut StringHeader, written: &Written) -> f64 {
-    let len = written.len as u32;
-    init_string_header(header, written.units as u32, len, len, 0, written.flags);
+pub(super) unsafe fn finish(
+    header: *mut StringHeader,
+    written: &Written,
+    capacity: usize,
+    refcount: u32,
+) -> f64 {
+    init_string_header(
+        header,
+        written.units as u32,
+        written.len as u32,
+        capacity as u32,
+        refcount,
+        written.flags,
+    );
     // Two lone surrogates that meet become one character, in a new string.
     let string = if written.flags & STRING_FLAG_HAS_LONE_SURROGATES != 0 {
         canonicalize_surrogate_pairs(header)
