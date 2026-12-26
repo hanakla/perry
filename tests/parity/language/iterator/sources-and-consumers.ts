@@ -52,7 +52,6 @@ const sources: [string, () => any][] = [
   ["string object", () => new String("a😀")],
   ["typed array", () => new Float64Array([1.5, -0, NaN])],
   ["byte array", () => new Uint8Array([7, 8, 9])],
-  ["typed array with own", () => withOwn(new Uint8Array([7, 8]))],
   ["buffer", () => Buffer.from("xyz")],
   ["arguments", () => args(1, 2)],
   ["arguments with own", () => withOwn(args(1, 2))],
@@ -71,14 +70,19 @@ const sources: [string, () => any][] = [
   ["proxy of an object", () => new Proxy({ name: "target", [Symbol.iterator]: two }, {})],
   ["array-like", () => ({ length: 2, 0: "x", 1: "y" })],
   ["object without", () => ({ a: 1 })],
-  ["null member", () => ({ length: 1, 0: "x", [Symbol.iterator]: null })],
-  ["not callable", () => ({ [Symbol.iterator]: 1 })],
   ["number", () => 5],
   ["null", () => null],
   ["undefined", () => undefined],
 ];
-for (const [name, make] of sources) {
-  for (const [consumer, use] of consumers) {
+// `language/array/from-*.ts` reads these with `Array.from`.
+const members: [string, () => any][] = [
+  ["typed array with own", () => withOwn(new Uint8Array([7, 8]))],
+  ["null member", () => ({ length: 1, 0: "x", [Symbol.iterator]: null })],
+  ["not callable", () => ({ [Symbol.iterator]: 1 })],
+];
+const protocol = consumers.filter(([name]) => name !== "from" && name !== "mapped");
+for (const [name, make] of [...sources, ...members]) {
+  for (const [consumer, use] of sources.some(([other]) => other === name) ? consumers : protocol) {
     let result: string;
     try { result = text(use(make())); } catch (e) { result = (e as Error).name; }
     console.log(`${name} | ${consumer} | ${result} ${calls.splice(0).join("+")}`);
