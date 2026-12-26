@@ -170,8 +170,8 @@ fn empty_opts() -> CompileOptions {
         module_init_deps: Vec::new(),
         program_has_tla: false,
         program_may_register_loader_hooks: false,
-        performance_now_is_clock: false,
-        process_stdio_unlinked: false,
+        performance_now_is_clock: false.into(),
+        process_stdio_unlinked: false.into(),
         module_graph_has_tla: false,
         is_dynamic_import_target: false,
         namespace_adopts_cjs_exports: false,
@@ -1449,6 +1449,30 @@ fn typed_feedback_guards_numeric_array_push_specialization() {
     assert!(ir.contains("apush.inbounds"));
     assert!(ir.contains("store double 7.0"));
     assert!(ir.contains("call i64 @js_array_push_f64_spec_or_method("));
+}
+
+/// A `number` annotation is no proof that the value is a plain double. The
+/// guard answers that in a feedback build and records it; a default build asks
+/// inline, before the store.
+#[test]
+fn a_module_array_push_calls_the_number_guard_only_with_typed_feedback() {
+    let source = "const a: number[] = []; export function add(v: number): void { a.push(v); }";
+    let mut cache = perry_diagnostics::SourceCache::new();
+    let parsed = perry_parser::parse_typescript_with_cache(source, "push.ts", &mut cache).unwrap();
+    let module = perry_hir::lower_module(&parsed.module, "push", "push.ts").unwrap();
+    let ir_with = |feedback| {
+        let _env = EnvVarGuard::set("PERRY_TYPED_FEEDBACK", feedback);
+        String::from_utf8(compile_module(&module, empty_opts()).unwrap()).unwrap()
+    };
+    let guard = "call i32 @js_typed_feedback_numeric_array_push_guard(";
+
+    let _lock = env_lock();
+    let _trace = EnvVarGuard::set("PERRY_TYPED_FEEDBACK_TRACE", None);
+    let recorded = ir_with(Some("1"));
+    assert!(recorded.contains(guard), "{recorded}");
+    let default = ir_with(None);
+    assert!(!default.contains(guard), "{default}");
+    assert!(default.contains("\napush.inbounds"), "{default}");
 }
 
 #[test]

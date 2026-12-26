@@ -29,6 +29,7 @@ impl Model {
             Cons::IndexHoleIn { key } => format!("indexholein {n} {key}"),
             Cons::IndexKept => format!("indexkept {n}"),
             Cons::LenIndex { lo, hi } => format!("lenindex {n} {lo} {hi}"),
+            Cons::RestLen { lo, hi } => format!("restlen {n} {lo} {hi}"),
             Cons::LenPermuted { t } => format!("lenpermuted {n} {t}"),
             Cons::CopyLen { out } => format!("copylen {n} {out}"),
             Cons::ClassBindingGet { dst } => format!("classbindingget {n} {dst}"),
@@ -308,6 +309,7 @@ impl Model {
             Cons::Captures { rec, pat } => format!("captures {n} {rec} {pat}"),
             Cons::ObjTagProbe { t, key } => format!("objtagprobe {n} {t} {key}"),
             Cons::StrReplace { dst, .. } => format!("strreplace {n} {dst}"),
+            Cons::StrSplit { dst, .. } => format!("strsplit {n} {dst}"),
             Cons::StrIndex { dst, .. } => format!("strindex {n} {dst}"),
             Cons::StrSubstring { dst, .. } => format!("strsubstring {n} {dst}"),
             Cons::StrAt { dst, .. } => format!("strat {n} {dst}"),
@@ -327,6 +329,7 @@ impl Model {
             Cons::Plus { str, num, .. } => format!("plus {n} {str} {num}"),
             Cons::ArrayLenArg { dst } => format!("arraylenarg {n} {dst}"),
             Cons::CaseMap { dst, upper } => format!("casemap {n} {dst} {upper}"),
+            Cons::TextOp { dst, op, .. } => format!("textop {n} {dst} {op:?}"),
             Cons::ConsoleFormat {
                 reason,
                 agg,

@@ -110,8 +110,8 @@ fn ir_opts() -> CompileOptions {
         module_deferred_readiness: Vec::new(),
         program_has_tla: false,
         program_may_register_loader_hooks: false,
-        performance_now_is_clock: false,
-        process_stdio_unlinked: false,
+        performance_now_is_clock: false.into(),
+        process_stdio_unlinked: false.into(),
         module_graph_has_tla: false,
         is_dynamic_import_target: false,
         namespace_adopts_cjs_exports: false,
@@ -925,6 +925,11 @@ fn the_elements_probe_loads_only_behind_the_branch_that_proves_the_address() {
     assert!(
         elements.contains("getelementptr i64, ptr %") && elements.contains(", i64 12"),
         "word 12 is read in its own block, through the proven meta pointer:\n{elements}"
+    );
+    let plain_flag = perry_abi::object_meta_flags::OBJECT_META_FLAG_PLAIN_ELEMENTS;
+    assert!(
+        elements.contains("and i64 %") && elements.contains(&format!(", {plain_flag}\n")),
+        "a plain object's index store is no Array to push onto:\n{elements}"
     );
     for body in [&gate, &object_gate, &meta, &elements] {
         assert!(

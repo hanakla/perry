@@ -1352,13 +1352,11 @@ fn push_array_spec_path(arr: *mut ArrayHeader, value: f64) -> *mut ArrayHeader {
     if !next.is_null() {
         arr_handle.set_raw_mut_ptr(next);
     }
-    unsafe {
-        let current = clean_arr_ptr_mut(arr_handle.get_raw_mut_ptr::<ArrayHeader>());
-        arr_handle.set_raw_mut_ptr(current);
-        // An inherited setter above can change either integrity condition.
-        if array_is_frozen(current) {
-            push_guard(current, 1);
-        }
+    let current = clean_arr_ptr_mut(arr_handle.get_raw_mut_ptr::<ArrayHeader>());
+    arr_handle.set_raw_mut_ptr(current);
+    // An inherited setter can freeze the array.
+    if array_is_frozen(current) {
+        push_guard(current, 1);
     }
     finish_spec_length(&arr_handle, length + 1)
 }
@@ -1867,33 +1865,26 @@ fn array_set_length(arr: *mut ArrayHeader, new_length: f64) -> Result<(), u32> {
             // With no indexed descriptors and no side-table properties, every
             // own index in the truncated suffix is an ordinary dense slot.
             // ArraySetLength has no observable per-index operation in this
-            // case, so clear the suffix in one runtime region and rebuild the
-            // live-prefix GC layout once. This preserves the holes required if
-            // the array grows again without paying String construction and
-            // three descriptor/expando probes for every removed element.
+            // case, so clear the suffix in one runtime region. This preserves
+            // the holes required if the array grows again without paying String
+            // construction and three descriptor/expando probes per element.
             if !array_has_element_descriptors(arr)
                 && cur <= capacity
                 && !array_has_named_properties_resolved(arr)
             {
                 // Plain shrink: nothing below can run user code or allocate
-                // on the GC heap (hole stores, a length write, a layout
-                // rebuild from the surviving slots), so the head needs no
-                // handle scope. `pooled.length = 0` in an object pool is this
-                // branch every time.
-                let elements =
-                    crate::array::array_elements_ptr(arr as *const ArrayHeader) as *mut u64;
-                // GCCONC slice 3 (SATB): the suffix leaves the object.
-                crate::gc::satb_log_range(elements.add(n as usize), (cur - n) as usize);
-                for i in n..cur {
-                    // GC_STORE_AUDIT(BARRIERED): the suffix becomes unreachable
-                    // when length is published below; rebuild_array_layout then
-                    // rebuilds the complete live-prefix layout/barrier state.
-                    ptr::write(elements.add(i as usize), value::TAG_HOLE);
+                // on the GC heap (hole stores, a length write, at most a
+                // layout rebuild), so the head needs no handle scope.
+                // `pooled.length = 0` in an object pool is this branch every
+                // time.
+                // As `pop` does: every layout claim over `[0, length)` still holds
+                // for a prefix, so a short suffix costs only what it removes.
+                crate::array::array_truncate_length(arr, n);
+                // A rebuild may recover a tighter layout; take it only when the
+                // removed slots pay for reading the survivors.
+                if n <= cur - n {
+                    rebuild_array_layout(arr);
                 }
-                (*arr).length = n;
-                // EK §3.1 `length = n`: the prefix stops at the new length.
-                crate::array::ek_lower_prefix(arr, n);
-                rebuild_array_layout(arr);
                 return Ok(());
             }
             let scope = gc::RuntimeHandleScope::new();
@@ -2422,13 +2413,11 @@ fn unshift_array_spec_path(arr: *mut ArrayHeader, items: &[f64]) -> *mut ArrayHe
         shift_array_spec_set(&arr_handle, index as u32, value);
     }
 
-    unsafe {
-        let current = clean_arr_ptr_mut(arr_handle.get_raw_mut_ptr::<ArrayHeader>());
-        arr_handle.set_raw_mut_ptr(current);
-        // Getters/setters in the indexed moves may have changed this state.
-        if array_is_frozen(current) {
-            throw_frozen_array_mutation();
-        }
+    let current = clean_arr_ptr_mut(arr_handle.get_raw_mut_ptr::<ArrayHeader>());
+    arr_handle.set_raw_mut_ptr(current);
+    // Getters/setters in the indexed moves may have changed this state.
+    if array_is_frozen(current) {
+        throw_frozen_array_mutation();
     }
     finish_spec_length(&arr_handle, new_length)
 }

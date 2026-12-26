@@ -57,6 +57,7 @@ impl Model {
             | Cons::ProtoKey { .. }
             | Cons::CjsPublish { .. }
             | Cons::LenIndex { .. }
+            | Cons::RestLen { .. }
             | Cons::LenPermuted { .. }
             | Cons::CopyLen { .. }
             | Cons::IndexHole { .. }
@@ -207,6 +208,8 @@ impl Model {
             | Cons::ArrayLenArg { .. }
             | Cons::ViewedBuffer { .. }
             | Cons::StrReplace { .. }
+            | Cons::TextOp { .. }
+            | Cons::StrSplit { .. }
             | Cons::StrIndex { .. }
             | Cons::StrSubstring { .. }
             | Cons::StrAt { .. }
