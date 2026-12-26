@@ -1,0 +1,1 @@
+`push` runs inline on every array binding: also on a module variable, a captured or reassigned variable, and with an argument that could rebind the array. Pushing a number of unknown type skips two bookkeeping calls.

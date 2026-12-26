@@ -94,7 +94,7 @@ fn an_annotated_parameter_is_pointer_tested_before_its_header_is_read() {
     // The header loads sit in the block the band test admits.
     let hdr = block(&ir, "apush.recv.hdr");
     assert!(
-        hdr.contains("load i8"),
+        hdr.contains("load i32"),
         "the header is read only behind the band test:\n{hdr}"
     );
     // The miss takes the forwarded arm, whose push entry first sends a
