@@ -422,56 +422,33 @@ unsafe fn uint8_custom_species(addr: usize) -> Option<f64> {
     }
 }
 
-/// `slice` / `subarray` of a Uint8Array whose species constructor `c` is not
-/// the default: `A = TypedArraySpeciesCreate(O, « count »)` filled element by
-/// element (`Get(O, k)`, `Set(A, n)`: `c` may make any kind), or
-/// `TypedArraySpeciesCreate(O, « buffer, beginByteOffset[, newLength] »)`, the
-/// new view over the receiver's buffer (no length for a length-tracking
-/// receiver without an `end`).
+/// `slice` of a Uint8Array whose species constructor `c` is not the default:
+/// `A = TypedArraySpeciesCreate(O, « count »)` filled element by element
+/// (`Get(O, k)`, `Set(A, n)`: `c` may make any kind).
 unsafe fn uint8_species_slice(
     scope: &crate::gc::RuntimeHandleScope,
     recv: &RootedUint8Buffer<'_>,
     c: f64,
-    method: &str,
     start: usize,
     end: usize,
-    end_absent: bool,
 ) -> f64 {
     use crate::typedarray::species;
     let count = end.saturating_sub(start);
     let kind = crate::typedarray::KIND_UINT8;
-    if method == "slice" {
-        let made = species::species_create_length(&species::SpeciesChoice::Custom(c), kind, count);
-        let made = scope.root_nanbox_f64(made);
-        if count == 0 {
-            return made.get_nanbox_f64();
-        }
-        let live = crate::buffer::store::validated_length(recv.live().0);
-        for n in 0..count.min(live.saturating_sub(start)) {
-            let (addr, _) = recv.live();
-            let value = uint8_get(addr, start + n) as f64;
-            let out = crate::typedarray_props::typed_array_addr_from_value(made.get_nanbox_f64())
-                .unwrap_or(0);
-            crate::typedarray_props::species_result_store(out, n, value);
-        }
+    let made = species::species_create_length(&species::SpeciesChoice::Custom(c), kind, count);
+    let made = scope.root_nanbox_f64(made);
+    if count == 0 {
         return made.get_nanbox_f64();
     }
-    let (addr, _) = recv.live();
-    let buffer = crate::buffer::ensure_buffer_ab_alias(addr);
-    let offset = crate::buffer::view::lookup(addr).map_or(0, |v| v.offset) as usize + start;
-    let length = if end_absent && crate::buffer::view::is_length_tracking(addr) {
-        undefined()
-    } else {
-        count as f64
-    };
-    species::species_create_args(
-        c,
-        &[
-            crate::value::js_nanbox_pointer(buffer as i64),
-            offset as f64,
-            length,
-        ],
-    )
+    let live = crate::buffer::store::validated_length(recv.live().0);
+    for n in 0..count.min(live.saturating_sub(start)) {
+        let (addr, _) = recv.live();
+        let value = uint8_get(addr, start + n) as f64;
+        let out = crate::typedarray_props::typed_array_addr_from_value(made.get_nanbox_f64())
+            .unwrap_or(0);
+        crate::typedarray_props::species_result_store(out, n, value);
+    }
+    made.get_nanbox_f64()
 }
 
 unsafe fn uint8_copy_to_new(source_addr: usize) -> *mut crate::buffer::BufferHeader {
@@ -916,9 +893,10 @@ unsafe fn uint8_cell_plain_after(
     }
 }
 
-/// The one `slice` / `subarray` body of a byte cell. `uint8_brand`: the cell
-/// is a `Uint8Array` (TypedArraySpeciesCreate); a Node `Buffer` keeps its
-/// same-brand result. `cell_plain`: the caller's own-key answer, if it has one
+/// `slice` / `subarray` of a byte cell. `uint8_brand`: the cell is a
+/// `Uint8Array` (TypedArraySpeciesCreate), whose `subarray` is the one of every
+/// typed-array kind; a Node `Buffer` keeps its same-brand result.
+/// `cell_plain`: the caller's own-key answer, if it has one
 /// ([`uint8_slice_method`]).
 #[inline(always)]
 unsafe fn uint8_slice_body(
@@ -928,6 +906,11 @@ unsafe fn uint8_slice_body(
     uint8_brand: bool,
     cell_plain: Option<bool>,
 ) -> f64 {
+    if method == "subarray" && crate::typedarray::lookup_typed_array_kind(addr).is_some() {
+        let ta = addr as *mut crate::typedarray::TypedArrayHeader;
+        return super::native_call_method::dispatch_typed_array_method(ta, method, args)
+            .unwrap_or_else(undefined);
+    }
     // subarray defers the detached check to the species constructor.
     let len = if method == "slice" {
         crate::buffer::store::validated_length(addr)
@@ -940,6 +923,7 @@ unsafe fn uint8_slice_body(
     let end_absent = args.get(1).is_none_or(is_undefined_arg);
     let end = uint8_relative_index_arg(args, 1, len, len);
     if uint8_brand
+        && method == "slice"
         && !(uint8_cell_plain_after(recv.live().0, args, cell_plain)
             && crate::typedarray::species::realm_default(crate::typedarray::KIND_UINT8))
         && let crate::typedarray::species::SpeciesChoice::Custom(c) =
@@ -948,7 +932,7 @@ unsafe fn uint8_slice_body(
                 crate::typedarray::KIND_UINT8,
             )
     {
-        return uint8_species_slice(&scope, &recv, c, method, start, end, end_absent);
+        return uint8_species_slice(&scope, &recv, c, start, end);
     }
     let (addr, _) = recv.live();
     let source = addr as *const crate::buffer::BufferHeader;

@@ -166,12 +166,12 @@ fn slice_reads_end_from_its_root() {
 
 #[test]
 fn subarray_reads_end_from_its_root() {
-    for receiver in [uint8, node_buffer] {
-        check(receiver, "subarray", &[1.0, 4.0], "1,2,3");
-    }
+    check(node_buffer, "subarray", &[1.0, 4.0], "1,2,3");
     // The typed-array entry roots `end` by itself, not through the view.
     let _gc = moving_gc();
-    assert_eq!(run(uint32, "subarray", &[1.0, 4.0]), "1,2,3");
+    for receiver in [uint8, uint32] {
+        assert_eq!(run(receiver, "subarray", &[1.0, 4.0]), "1,2,3");
+    }
 }
 
 #[test]
