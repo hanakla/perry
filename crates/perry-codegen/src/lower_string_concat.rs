@@ -279,7 +279,7 @@ pub(crate) fn lower_string_self_append_chain(
             let converts = chain_part_needs_default_primitive(ctx, part);
             let mut value = lower_expr(ctx, part)?;
             // Each `+` converts its operand before the next one is evaluated.
-            if converts {
+            if converts && false {
                 value = emit_to_primitive_for_add_tested(ctx, &value, true);
             }
             let protect = later_collects || length.is_some();
