@@ -669,93 +669,84 @@ pub(crate) fn emit_layout_note_slot_aware_on_block(
     );
 }
 
-/// Scalar-aware slot store whose GC bookkeeping is gated INLINE on the runtime
-/// note's own early return.
+/// The layout note of a store over the element slot `slot_index` of the live
+/// array `arr_handle`, gated inline on the runtime note's own early returns.
 ///
-/// `gc::layout::layout_note_slot_aware` opens with
-/// `if !value_is_pointer && !old_is_pointer { return; }` — two tag tests on
-/// values the caller already holds. Emitting the call regardless means a
-/// `boolean[]` store loop pays a call per element to be told there is nothing
-/// to note: 23.5% of such a loop, against 16% for the loop itself (#9237).
+/// `gc::layout::layout_note_slot_aware` acts in three cases, and the call is
+/// made only for them:
 ///
-/// The test is `new || old`, never `new` alone: overwriting a pointer with a
-/// boolean IS a pointer→scalar transition the runtime must see, which is why
-/// `emit_jsvalue_slot_store_pointer_tested` (new-value only, for class fields
-/// under a conforming layout) is not usable here.
+/// * the old and the new value differ in pointer classification (a transition
+///   `layout_note_slot` must see, in either direction);
+/// * both are pointers and the array carries an element-shape proof
+///   (`GC_ARRAY_ELEMENT_SHAPE`), which a pointer over a pointer maintains;
+/// * the old word is a hole and the array claims all-pointer elements or an
+///   element shape (`0x2800`): the store ADDS an element the claim must cover.
 ///
-/// The write barrier rides inside the same arm: it is a no-op unless the NEW
-/// value is pointer-bearing, so an arm entered whenever EITHER is
-/// pointer-bearing is a superset of what it needs.
+/// The classification is the exact runtime predicate
+/// ([`emit_layout_pointer_bearing_check`]), not the superset the barrier
+/// uses: a value the superset calls a pointer and the runtime does not would
+/// hide a transition. `value_may_be_pointer == false` is the caller's proof
+/// that the value carries non-pointer bits by construction
+/// (`array_store_needs_write_barrier`), so only the retired value is tested.
 ///
-/// Every call comes before the slot write (barrier, then note, then the store
-/// in a block of its own).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn emit_scalar_aware_store_gated_on_pointerness(
+/// `arr_handle` must be a live, non-forwarded array head and `old_bits` the
+/// word the slot holds now. The caller stores the slot in the continuation
+/// this leaves current.
+pub(crate) fn emit_array_element_layout_note_gated(
     ctx: &mut FnCtx<'_>,
-    slot_ptr: &str,
-    value_double: &str,
-    layout_parent_bits: &str,
+    arr_handle: &str,
     slot_index: &str,
-    layout_note_needed: bool,
-    barrier_parent_bits: &str,
-    slot_addr: &str,
-    write_barrier_needed: bool,
+    value_bits: &str,
+    old_bits: &str,
+    value_may_be_pointer: bool,
     stem: &str,
-) -> String {
-    let (old_bits, value_bits) = {
-        let blk = ctx.block();
-        let old_double = blk.load(DOUBLE, slot_ptr);
-        let old_bits = blk.bitcast_double_to_i64(&old_double);
-        let value_bits = blk.bitcast_double_to_i64(value_double);
-        (old_bits, value_bits)
-    };
-    let write_barrier_emitted = write_barrier_needed && crate::codegen::write_barriers_enabled();
-    // The layout note is bookkeeping in its own right: an array literal is
-    // born `GC_LAYOUT_POINTER_FREE`, and the note is the only thing that takes
-    // it out of that state when a pointer is stored. The caller that emits the
-    // barrier itself (`index.rs`'s in-bounds arm) passes no barrier here, so
-    // returning early on "no barrier" dropped the note: the
-    // collector then skipped the slot and `a = [undefined]; a[0] = f` read a
-    // stale pointer after the next scavenge.
-    if !layout_note_needed && !write_barrier_emitted {
-        // GC_STORE_AUDIT(POINTER_FREE): the caller proved that neither a note
-        // nor a barrier is owed here (it emits its own barrier first).
-        ctx.block().store(DOUBLE, value_double, slot_ptr);
-        return value_bits;
-    }
-    let book_idx = ctx.new_block(&format!("{stem}.gc_bookkeeping"));
-    let done_idx = ctx.new_block(&format!("{stem}.gc_bookkeeping.done"));
-    let book_label = ctx.block_label(book_idx);
+) {
+    let note_idx = ctx.new_block(&format!("{stem}.laynote"));
+    let done_idx = ctx.new_block(&format!("{stem}.laynote.done"));
+    let unchanged_idx = ctx.new_block(&format!("{stem}.laynote.unchanged"));
+    let claim_idx = ctx.new_block(&format!("{stem}.laynote.add"));
+    let note_label = ctx.block_label(note_idx);
     let done_label = ctx.block_label(done_idx);
+    let unchanged_label = ctx.block_label(unchanged_idx);
+    let claim_label = ctx.block_label(claim_idx);
     {
         let blk = ctx.block();
-        let new_ptr = emit_may_carry_heap_pointer_check(blk, &value_bits);
-        let old_ptr = emit_may_carry_heap_pointer_check(blk, &old_bits);
-        let either = blk.or(I1, &new_ptr, &old_ptr);
-        blk.cond_br(&either, &book_label, &done_label);
+        let reserved = super::index_set_guarded::emit_array_reserved(blk, arr_handle);
+        let new_is_pointer = if value_may_be_pointer {
+            emit_layout_pointer_bearing_check(blk, value_bits)
+        } else {
+            "false".to_string()
+        };
+        let old_is_pointer = emit_layout_pointer_bearing_check(blk, old_bits);
+        let classification_changed = blk.icmp_ne(I1, &new_is_pointer, &old_is_pointer);
+        let shape_bits = blk.and(I16, &reserved, "2048"); // GC_ARRAY_ELEMENT_SHAPE
+        let has_element_shape = blk.icmp_ne(I16, &shape_bits, "0");
+        let pointer_over_pointer_noted = blk.and(I1, &new_is_pointer, &has_element_shape);
+        let note_needed = blk.or(I1, &classification_changed, &pointer_over_pointer_noted);
+        blk.cond_br(&note_needed, &note_label, &unchanged_label);
     }
-    ctx.current_block = book_idx;
+    // Only an add reads the claim bits; an overwrite pays the one compare.
+    ctx.current_block = unchanged_idx;
     {
         let blk = ctx.block();
-        if write_barrier_emitted {
-            emit_write_barrier_slot_on_block(blk, barrier_parent_bits, slot_addr, &value_bits);
-        }
-        if layout_note_needed {
-            emit_layout_note_slot_aware_on_block(
-                blk,
-                layout_parent_bits,
-                slot_index,
-                &value_bits,
-                &old_bits,
-            );
-        }
+        let old_hole = blk.icmp_eq(I64, old_bits, crate::nanbox::TAG_HOLE_I64);
+        blk.cond_br(&old_hole, &claim_label, &done_label);
+    }
+    ctx.current_block = claim_idx;
+    {
+        let blk = ctx.block();
+        let reserved = super::index_set_guarded::emit_array_reserved(blk, arr_handle);
+        let claim_bits = blk.and(I16, &reserved, "10240"); // 0x2800
+        let has_claim = blk.icmp_ne(I16, &claim_bits, "0");
+        blk.cond_br(&has_claim, &note_label, &done_label);
+    }
+    ctx.current_block = note_idx;
+    {
+        let blk = ctx.block();
+        emit_layout_note_slot_aware_on_block(blk, arr_handle, slot_index, value_bits, old_bits);
         blk.br(&done_label);
     }
     ctx.current_block = done_idx;
-    // GC_STORE_AUDIT(BARRIERED): the slot write is unconditional; the
-    // bookkeeping above is what the pointer test gates.
-    ctx.block().store(DOUBLE, value_double, slot_ptr);
-    value_bits
 }
 
 /// `_reserved` bits under which `layout_note_slot` may act on a non-pointer
