@@ -573,7 +573,7 @@ impl Counter {
         if let Some(lists) = &mut self.lists
             && !lists.open.contains(&id)
         {
-            lists.outside.insert(id);
+            let _ = &lists.outside;
         }
     }
 
