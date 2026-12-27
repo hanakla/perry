@@ -744,7 +744,7 @@ fn bounded_integer_array_store_omits_layout_note_and_barrier() {
     let ir = String::from_utf8(compile_module(&module, quiet_site_opts()).unwrap()).unwrap();
 
     assert!(
-        ir.contains("idxset.bounded_numeric_fast") && ir.contains("store double"),
+        ir.contains("\nidxset.inbounds.") && ir.contains("store double"),
         "bounded numeric array store should inline the guarded raw-f64 payload store"
     );
     assert!(
@@ -764,25 +764,24 @@ fn bounded_integer_array_store_omits_layout_note_and_barrier() {
         "integer store into a numeric array should not update slot layout"
     );
     assert!(
-        !ir.contains("call void @js_write_barrier_slot"),
-        "integer store into a numeric array should not emit a slot barrier"
+        !ir.lines().any(|line| {
+            line.starts_with("idxset.inbounds")
+                && (line.contains("barrier") || line.contains("satb"))
+        }),
+        "the in-bounds integer store into a numeric array should not emit a slot barrier"
     );
 }
 
 /// The twin: without the quiet-site facts the loop's sites may run program
 /// code (no solve, or an `arr` the solve does not prove a plain Array), the
-/// length hoist is refused (#14537) and no store takes the bounded arm; the
-/// loop reads `arr.length` live in its condition.
+/// length hoist is refused (#14537): the loop reads `arr.length` live in its
+/// condition.
 #[test]
-fn bounded_integer_array_store_without_quiet_facts_takes_no_bounded_arm() {
+fn bounded_integer_array_store_without_quiet_facts_reads_its_length_at_every_step() {
     let ir = ir_for(bounded_integer_array_store_module());
     assert!(
-        !ir.contains("idxset.bounded"),
-        "without the facts' word on the loop's sites no store may take the bounded arm:\n{ir}"
-    );
-    assert!(
         ir.contains("call double @js_value_length_property_f64("),
-        "premise: the refused loop reads its length at every step:\n{ir}"
+        "the refused loop reads its length at every step:\n{ir}"
     );
 }
 

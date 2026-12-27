@@ -3296,7 +3296,6 @@ fn packed_f64_loop_store_update_versions_with_side_exit() {
     // `js_array_set_index_or_string`.
     assert!(
         slow_clone.contains("call i32 @js_typed_feedback_numeric_array_index_set_guard")
-            && slow_clone.contains("idxset.bounded_numeric_fallback")
             && slow_clone.contains("call double @js_typed_feedback_array_index_set_fallback_boxed"),
         "packed store side exit must preserve a complete guarded store with a boxed fallback arm in the slow clone:\n{ir}"
     );

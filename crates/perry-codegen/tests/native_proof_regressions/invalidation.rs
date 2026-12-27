@@ -935,10 +935,6 @@ fn assert_array_alias_blocks_loop_proof(ir: &str) {
         ir.contains("\nidxset.check_cap."),
         "aliased array loop must keep the checked IndexSet path:\n{ir}"
     );
-    assert!(
-        !ir.contains("\nidxset.bounded_numeric_fast."),
-        "aliased array loop must not install bounded-index facts:\n{ir}"
-    );
 }
 
 fn aliased_array_loop(mutator: Expr) -> Vec<Stmt> {
@@ -1086,10 +1082,6 @@ fn non_mutating_array_alias_preserves_length_and_bounds_proofs() {
         !cond_ir.contains("plen."),
         "non-mutating alias should not force a live length read in the condition:\n{cond_ir}"
     );
-    assert!(
-        ir.contains("\nidxset.bounded_numeric_fast."),
-        "non-mutating alias should keep the bounded IndexSet path:\n{ir}"
-    );
 }
 
 #[test]
@@ -1112,10 +1104,6 @@ fn loop_length_effect_artifact_records_consumed_preservation_fact() {
     assert!(
         !cond_ir.contains("plen."),
         "accepted length effect should keep the hoisted length slot:\n{cond_ir}"
-    );
-    assert!(
-        ir.contains("\nidxset.bounded_numeric_fast."),
-        "accepted length effect should keep bounded IndexSet facts:\n{ir}"
     );
 
     let artifact =

@@ -1,0 +1,1 @@
+codegen: an element read or store whose key a loop bounds by the receiver's `length` (`for (let i = 0; i < a.length; i++) a[i]`) takes the same guarded read and store as any other key. The tier of its own that tested the receiver's tag, type, flags, descriptor layout, capacity and hole at every read, and the store that called a runtime guard at every numeric write, are removed.
