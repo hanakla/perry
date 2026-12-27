@@ -240,6 +240,26 @@ pub(crate) fn emit_digit_arm(ctx: &mut FnCtx<'_>, v: &str, else_label: &str) -> 
     (blk.bitcast_i64_to_double(&bits), digit_idx)
 }
 
+/// The text and the length of an inline string, each an i64.
+pub(crate) struct InlineText {
+    /// Byte 0 lowest, zero past the length.
+    pub(crate) payload: String,
+    pub(crate) len: String,
+}
+
+/// Test whether `value` is an inline ASCII string (an i1). The text is only
+/// meaningful where it is.
+pub(crate) fn emit_inline_ascii_test(ctx: &mut FnCtx<'_>, value: &str) -> (InlineText, String) {
+    let blk = ctx.block();
+    let bits = blk.bitcast_double_to_i64(value);
+    let low = blk.xor(I64, &bits, &i64_literal(SHORT_STRING_TAG));
+    let bad = blk.and(I64, &low, &i64_literal(NOT_INLINE_ASCII));
+    let is_inline = blk.icmp_eq(I64, &bad, "0");
+    let payload = blk.and(I64, &low, &i64_literal(PAYLOAD_MASK));
+    let len = blk.lshr(I64, &low, &LEN_SHIFT.to_string());
+    (InlineText { payload, len }, is_inline)
+}
+
 /// `a + b` of two values the caller lowers as a string concatenation: the
 /// inline result when both are inline ASCII strings of at most five bytes
 /// together, `js_string_concat_box(a, b)` otherwise (module docs).
