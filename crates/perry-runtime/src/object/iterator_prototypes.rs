@@ -243,7 +243,7 @@ extern "C" fn map_iterator_next_thunk(
         if (*obj).class_id != crate::collection_iter_object::MAP_ITERATOR_CLASS_ID {
             return brand_type_error("next");
         }
-        crate::collection_iter_object::dispatch_map_iterator_method_builtin(obj, "next")
+        crate::collection_iter_object::collection_iterator_next(obj)
     }
 }
 extern "C" fn set_iterator_next_thunk(
@@ -258,7 +258,7 @@ extern "C" fn set_iterator_next_thunk(
         if (*obj).class_id != crate::collection_iter_object::SET_ITERATOR_CLASS_ID {
             return brand_type_error("next");
         }
-        crate::collection_iter_object::dispatch_set_iterator_method_builtin(obj, "next")
+        crate::collection_iter_object::collection_iterator_next(obj)
     }
 }
 extern "C" fn string_iterator_next_thunk(
