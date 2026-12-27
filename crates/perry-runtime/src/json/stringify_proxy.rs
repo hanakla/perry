@@ -373,3 +373,7 @@ fn newline(buf: &mut String, indent: &str, depth: usize) {
 #[cfg(test)]
 #[path = "stringify_error_tests.rs"]
 mod stringify_error_tests;
+
+#[cfg(test)]
+#[path = "stringify_bagged_tests.rs"]
+mod stringify_bagged_tests;
