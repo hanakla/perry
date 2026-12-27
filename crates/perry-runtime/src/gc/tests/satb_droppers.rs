@@ -489,16 +489,16 @@ fn every_dropper_with_the_log_sabotaged_loses_the_object() {
 }
 
 unsafe fn cut_fill_const(h: usize, _x: u64) {
-    crate::array::js_array_fill_f64_const_extend(h as *mut _, 3, 0.0);
+    crate::array::fill_extend::js_array_fill_f64_const_extend(h as *mut _, 3, 0.0);
 }
 unsafe fn cut_fill_const_len(h: usize, _x: u64) {
-    crate::array::js_array_fill_f64_const_len_extend(h as *mut _, 0.0);
+    crate::array::fill_extend::js_array_fill_f64_const_len_extend(h as *mut _, 0.0);
 }
 unsafe fn cut_fill_counter(h: usize, _x: u64) {
-    crate::array::js_array_fill_f64_iota_extend(h as *mut _, 3);
+    crate::array::fill_extend::js_array_fill_f64_iota_extend(h as *mut _, 3);
 }
 unsafe fn cut_fill_counter_len(h: usize, _x: u64) {
-    crate::array::js_array_fill_f64_iota_len_extend(h as *mut _);
+    crate::array::fill_extend::js_array_fill_f64_iota_len_extend(h as *mut _);
 }
 
 const FILLS: &[Dropper] = &[
