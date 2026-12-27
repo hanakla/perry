@@ -1064,27 +1064,61 @@ pub(in crate::gc) fn old_arena_parent_store(
     if unsafe { bits.is_recorded(slot_addr) } {
         return;
     }
+    if !super::policy::gc_trace_known_off() {
+        return old_arena_slot_unrecorded_general(
+            parent_addr,
+            slot_addr,
+            child_addr,
+            bits.base(),
+            bits.words(),
+            bits.rs(),
+        );
+    }
     old_arena_slot_unrecorded(
         parent_addr,
         slot_addr,
         child_addr,
-        bits.base(),
-        bits.words(),
-        bits.rs(),
+        crate::arena::classify_heap_generation(child_addr),
+        bits,
+        old_arena_slot_insert,
     );
 }
 
-/// [`old_arena_parent_store`] for a slot without its bit: only a child the
-/// minor must keep sets it. The bitmap comes as its three words in registers
-/// (a by-reference struct would make the hit path spill it to the stack).
-///
-/// Its body is the insert itself, a leaf like the hit test: an old or
-/// longlived child returns, a nursery child stored into a slot that takes a
-/// bit sets it. A malloc candidate child (the registry lookup), the owner
-/// form, the trace counters and the evacuation verifier's page note take
+/// [`old_arena_parent_store`] for a slot without its bit, in an untraced
+/// store, given the `generation` of the child: only a child the minor must
+/// keep sets it. An old or longlived child
+/// returns here, in the caller's own frame; a nursery child goes to `insert`
+/// and a malloc candidate (the registry lookup) to
+/// [`old_arena_slot_unrecorded_general`]. Both get the bitmap as its three
+/// words in registers (a by-reference struct would make the hit path spill
+/// it to the stack).
+#[inline(always)]
+pub(in crate::gc) fn old_arena_slot_unrecorded(
+    parent_addr: usize,
+    slot_addr: usize,
+    child_addr: usize,
+    generation: crate::arena::HeapGeneration,
+    bits: crate::arena::RememberedBits,
+    insert: fn(usize, usize, usize, usize, usize, *mut u64),
+) {
+    let (base, words, rs) = (bits.base(), bits.words(), bits.rs());
+    match generation {
+        crate::arena::HeapGeneration::Nursery => {
+            insert(parent_addr, slot_addr, child_addr, base, words, rs)
+        }
+        crate::arena::HeapGeneration::Old | crate::arena::HeapGeneration::Longlived => {}
+        crate::arena::HeapGeneration::Unknown => {
+            old_arena_slot_unrecorded_general(parent_addr, slot_addr, child_addr, base, words, rs)
+        }
+    }
+}
+
+/// The insert of [`old_arena_slot_unrecorded`] for a nursery child: a slot
+/// that takes a bit sets it. A leaf. The owner form's weak-holder lookup and
+/// the evacuation verifier's page note take
 /// [`old_arena_slot_unrecorded_general`].
 #[inline(never)]
-pub(in crate::gc) fn old_arena_slot_unrecorded(
+pub(in crate::gc) fn old_arena_slot_insert(
     parent_addr: usize,
     slot_addr: usize,
     child_addr: usize,
@@ -1092,30 +1126,6 @@ pub(in crate::gc) fn old_arena_slot_unrecorded(
     words: usize,
     rs: *mut u64,
 ) {
-    if !super::policy::gc_trace_known_off() {
-        return old_arena_slot_unrecorded_general(
-            parent_addr,
-            slot_addr,
-            child_addr,
-            base,
-            words,
-            rs,
-        );
-    }
-    match crate::arena::classify_heap_generation(child_addr) {
-        crate::arena::HeapGeneration::Nursery => {}
-        crate::arena::HeapGeneration::Old | crate::arena::HeapGeneration::Longlived => return,
-        crate::arena::HeapGeneration::Unknown => {
-            return old_arena_slot_unrecorded_general(
-                parent_addr,
-                slot_addr,
-                child_addr,
-                base,
-                words,
-                rs,
-            );
-        }
-    }
     let header = (parent_addr - GC_HEADER_SIZE) as *mut GcHeader;
     #[cfg(test)]
     let sabotaged = crate::arena::sabotage::skipping(crate::arena::sabotage::BARRIER);
@@ -1148,14 +1158,13 @@ pub(in crate::gc) fn old_arena_slot_unrecorded(
     }
 }
 
-/// [`old_arena_slot_unrecorded`] for an array element slot
+/// [`old_arena_slot_insert`] for an array element slot
 /// (`js_write_barrier_slot_array_element`): the parent is an old `GC_TYPE_ARRAY` and
 /// the slot an inline element, an in-body strong word of a hook-free parent
 /// that is never a weak holder, so the parent questions of the general insert
-/// have their answer by type. The hit test already sent a traced store to
-/// the general path. What is left is the child's generation and the bit.
+/// have their answer by type. What is left is the bit.
 #[inline(never)]
-pub(in crate::gc) fn old_arena_array_slot_unrecorded(
+pub(in crate::gc) fn old_arena_array_slot_insert(
     parent_addr: usize,
     slot_addr: usize,
     child_addr: usize,
@@ -1163,30 +1172,20 @@ pub(in crate::gc) fn old_arena_array_slot_unrecorded(
     words: usize,
     rs: *mut u64,
 ) {
-    match crate::arena::classify_heap_generation(child_addr) {
-        crate::arena::HeapGeneration::Nursery => {}
-        crate::arena::HeapGeneration::Old | crate::arena::HeapGeneration::Longlived => return,
-        crate::arena::HeapGeneration::Unknown => {
-            return old_arena_slot_unrecorded_general(
-                parent_addr,
-                slot_addr,
-                child_addr,
-                base,
-                words,
-                rs,
-            );
-        }
-    }
+    debug_assert!(
+        matches!(
+            crate::arena::classify_heap_generation(child_addr),
+            crate::arena::HeapGeneration::Nursery
+        ) && unsafe {
+            let header = (parent_addr - GC_HEADER_SIZE) as *mut GcHeader;
+            crate::gc_type_is_array!((*header).obj_type)
+                && slot_takes_remembered_bit(header, slot_addr)
+        },
+        "js_write_barrier_slot_array_element: slot {slot_addr:#x} is not an element of the array {parent_addr:#x}, or {child_addr:#x} is not young"
+    );
     #[cfg(test)]
-    {
-        let header = (parent_addr - GC_HEADER_SIZE) as *mut GcHeader;
-        assert!(
-            unsafe { crate::gc_type_is_array!((*header).obj_type) && slot_takes_remembered_bit(header, slot_addr) },
-            "js_write_barrier_slot_array_element: slot {slot_addr:#x} is not an element of the array {parent_addr:#x}"
-        );
-        if crate::arena::sabotage::skipping(crate::arena::sabotage::BARRIER) {
-            return;
-        }
+    if crate::arena::sabotage::skipping(crate::arena::sabotage::BARRIER) {
+        return;
     }
     // SAFETY: the parts of the `RememberedBits` the hit test just used.
     let bits = unsafe { crate::arena::RememberedBits::from_parts(base, words, rs) };

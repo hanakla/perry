@@ -256,13 +256,23 @@ pub extern "C" fn js_write_barrier_slot(parent: u64, slot_addr: u64, child: u64)
 
 /// The hit test of the validated-parent entries, expanded into each so that
 /// its `become`s are tail calls of that entry. `$miss` is the remembered-set
-/// insert for a clear bit.
+/// insert for a clear bit and a nursery child.
 macro_rules! validated_parent_hit_test {
     ($parent_user:ident, $slot_addr:ident, $child:ident, $miss:path) => {{
         let (parent_user, slot_addr, child) = ($parent_user, $slot_addr, $child);
-        // SATB pre-store half: one byte load while no cycle marks; the log
-        // itself is out of line (`satb::satb_log_slot`).
-        unsafe { super::barrier::satb_pre_store(slot_addr as *const u64) };
+        // SATB pre-store half: one byte load while no cycle marks. The log
+        // is a call, so a marking cycle takes the whole store out of this
+        // leaf.
+        if super::barrier::satb_marking() {
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            {
+                become validated_parent_store_marking(parent_user, slot_addr, child);
+            }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+            {
+                return validated_parent_store_marking(parent_user, slot_addr, child);
+            }
+        }
         let tag = child & TAG_MASK;
         if tag != POINTER_TAG && tag != STRING_TAG && tag != BIGINT_TAG {
             // `decode_heap_addr`'s non-heap arms: a double that cannot be an
@@ -306,6 +316,20 @@ macro_rules! validated_parent_hit_test {
                 return validated_parent_store_general(parent_user, slot_addr, child);
             }
         }
+        // The child's generation comes before the parent's bitmap: an old or
+        // longlived child owes an arena parent no record, whatever the slot's
+        // bit says. An image cell (no `GC_FLAG_ARENA`) remembers every
+        // collectable child and goes on to the general path below.
+        let generation = crate::arena::classify_heap_generation(child_addr);
+        if matches!(
+            generation,
+            crate::arena::HeapGeneration::Old | crate::arena::HeapGeneration::Longlived
+        ) && unsafe { (*super::layout::header_from_user_ptr(parent_user as *const u8)).gc_flags }
+            & super::types::GC_FLAG_ARENA
+            != 0
+        {
+            return;
+        }
         let Some(bits) = crate::arena::remembered_bits_for_old(parent_user as usize) else {
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             {
@@ -319,13 +343,13 @@ macro_rules! validated_parent_hit_test {
         if unsafe { bits.is_recorded(slot_addr as usize) } {
             return;
         }
-        $miss(
+        super::barrier::old_arena_slot_unrecorded(
             parent_user as usize,
             slot_addr as usize,
             child_addr,
-            bits.base(),
-            bits.words(),
-            bits.rs(),
+            generation,
+            bits,
+            $miss,
         )
     }};
 }
@@ -361,7 +385,7 @@ pub extern "C" fn js_write_barrier_slot_validated_parent(
         parent_user,
         slot_addr,
         child,
-        super::barrier::old_arena_slot_unrecorded
+        super::barrier::old_arena_slot_insert
     )
 }
 
@@ -375,9 +399,9 @@ crate::cteval!(pure);
 /// `emit_write_barrier_slot_generation_tested`).
 /// Such a slot is an in-body strong word of a parent with no rewrite hook
 /// that is never a weak holder, which is everything
-/// `slot_takes_remembered_bit` asks of the parent. So the insert for a clear
-/// bit asks only the child's generation
-/// ([`old_arena_array_slot_unrecorded`](super::barrier::old_arena_array_slot_unrecorded)).
+/// `slot_takes_remembered_bit` asks of the parent. So the insert for a nursery
+/// child sets the bit without asking it
+/// ([`old_arena_array_slot_insert`](super::barrier::old_arena_array_slot_insert)).
 /// The hit test and every other path are those of the validated-parent entry.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_write_barrier_slot_array_element(
@@ -389,8 +413,17 @@ pub extern "C" fn js_write_barrier_slot_array_element(
         parent_user,
         slot_addr,
         child,
-        super::barrier::old_arena_array_slot_unrecorded
+        super::barrier::old_arena_array_slot_insert
     )
+}
+
+/// [`js_write_barrier_slot_validated_parent`] while a cycle marks: the SATB
+/// log of the word the store drops, then the full barrier.
+#[cold]
+#[inline(never)]
+extern "C" fn validated_parent_store_marking(parent_user: u64, slot_addr: u64, child: u64) {
+    unsafe { super::barrier::satb_pre_store(slot_addr as *const u64) };
+    validated_parent_store_general(parent_user, slot_addr, child);
 }
 
 /// [`js_write_barrier_slot_validated_parent`] outside its hit test: the
