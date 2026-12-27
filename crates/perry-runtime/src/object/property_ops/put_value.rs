@@ -1095,10 +1095,6 @@ fn object_array_numeric_write_slots(
         trace_object_array_numeric_write_rejection("disabled gate or invalid field/count bound");
         return None;
     }
-    if crate::gc::satb_marking() {
-        trace_object_array_numeric_write_rejection("a cycle marks");
-        return None;
-    }
 
     let array_bits = array.to_bits();
     if (array_bits & !POINTER_MASK) != POINTER_TAG {
