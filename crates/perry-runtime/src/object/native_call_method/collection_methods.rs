@@ -253,11 +253,13 @@ unsafe fn dispatch_map_set_installed(
         };
         if check_ptr >= 0x10000 {
             if crate::map::is_registered_map(check_ptr) {
+                if super::at_checkpoint(args_ptr, args_len, 18.0) { return Some(f64::from_bits(crate::value::TAG_UNDEFINED)); }
                 if let Some(result) =
                     call_inherited_user_method(root_scope, object, method_name, refreshed_args)
                 {
                     return Some(result);
                 }
+                if super::at_checkpoint(args_ptr, args_len, 19.0) { return Some(f64::from_bits(crate::value::TAG_UNDEFINED)); }
                 let map = check_ptr as *mut crate::map::MapHeader;
                 let args = if !args_ptr.is_null() && args_len > 0 {
                     std::slice::from_raw_parts(args_ptr, args_len)

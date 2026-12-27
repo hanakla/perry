@@ -1136,6 +1136,7 @@ unsafe fn native_call_method_tower_keyed(
     {
         return result;
     }
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 2.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // #9675: a LEGACY BARE managed receiver — a real GC pointer that was never
     // NaN-boxed — must be reboxed under its true tag HERE, before the root
     // below and before the first probe. See `bare_receiver` for why the tail
@@ -1182,6 +1183,7 @@ unsafe fn native_call_method_tower_keyed(
     }
     // The name is validated once; the arms below ask for its text again.
     key.text = key.text();
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 3.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // The three arms below answer for a heap cell only.
     let is_cell = JSValue::from_bits(object.to_bits()).is_pointer();
     // An own member of a native namespace (`process.cwd()` on a value): one
@@ -1249,6 +1251,7 @@ unsafe fn native_call_method_tower_keyed(
             }
         }
     }
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 4.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // A function object on its base Function shape: the key's slot on the
     // prototype the shape names decides the call (`function_shape`).
     if !method_name_ptr.is_null() && method_name_len > 0 {
@@ -1304,6 +1307,7 @@ unsafe fn native_call_method_tower_keyed(
         }
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 5.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // Get the method name (parsed early for depth guard logging).
     //
     // #7769: borrowed, not owned. Codegen interns every method name as valid
@@ -1386,6 +1390,7 @@ unsafe fn native_call_method_tower_keyed(
     let object = || object_handle.get_nanbox_f64();
     let jsval = || JSValue::from_bits(object().to_bits());
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 6.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // Calls with no observable arguments can skip the split lookup. They
     // still perform the deferred namespace's [[Get]], never slot-only native
     // dispatch. Reuse this tower's receiver/argv roots across module evaluation.
@@ -1475,6 +1480,7 @@ unsafe fn native_call_method_tower_keyed(
         }
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 7.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // A member read that can run code (a getter on the chain, a Proxy trap) is
     // the call's one [[Get]] (ECMA-262 13.3.6.1): its value, `undefined`
     // included, is what the call calls, and no arm below reads the member
@@ -1507,6 +1513,7 @@ unsafe fn native_call_method_tower_keyed(
         );
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 8.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // An explicit `Object.setPrototypeOf(instance, proto)` replaces the
     // instance's class prototype. Resolve a method value through ordinary
     // property lookup before any class/native dispatch: that lookup preserves
@@ -1636,6 +1643,7 @@ unsafe fn native_call_method_tower_keyed(
     // objects linked to a per-family prototype, so a fused dynamic call on a type-erased
     // receiver resolves `decode` / `encode` / `encodeInto` through the generic prototype walk
     // below, exactly as it does for a user class.
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 9.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // #5961/#6710: native URLSearchParams (class_id == 0, leading `_entries`
     // slot) AND `class X extends URLSearchParams` subclass instances resolve
     // their method surface via static type-directed lowering. A fused dynamic
@@ -1748,6 +1756,7 @@ unsafe fn native_call_method_tower_keyed(
             return result;
         }
     }
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 10.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // #4795: dynamic dispatch for `DisposableStack` / `AsyncDisposableStack`
     // instance methods. The codegen fast path handles statically-typed stack
     // locals, but a stack held in an `any`-typed value — e.g. the result of
@@ -1896,6 +1905,7 @@ unsafe fn native_call_method_tower_keyed(
         }
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 11.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // Check if this is a JS handle (V8 object from JS runtime)
     if crate::value::is_js_handle(object()) {
         let func_ptr =
@@ -1998,6 +2008,7 @@ unsafe fn native_call_method_tower_keyed(
         return result;
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 12.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // #10943: an own property BEATS the builtin. Every kind dispatcher below
     // resolves a method by NAME against the receiver's kind — a Map's `get`, a
     // Date's `getTime` — and none of them consults the receiver's own
@@ -2022,6 +2033,7 @@ unsafe fn native_call_method_tower_keyed(
         }
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 13.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // A typed array, Uint8Array or Buffer with a [[Prototype]] of its own (a
     // subclass instance, `Reflect.construct(Uint16Array, args, F)`'s
     // `F.prototype` (OrdinaryCreateFromConstructor), a relinked view) does
@@ -2047,6 +2059,7 @@ unsafe fn native_call_method_tower_keyed(
         return call_builtin_object_proto_method(object(), method_name, &refreshed_args());
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 14.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     if let Some(r) = primitive_methods::dispatch_primitive(
         &root_scope,
         &object_handle,
@@ -2062,6 +2075,7 @@ unsafe fn native_call_method_tower_keyed(
         return r;
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 15.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     if let Some(r) = string_methods::dispatch_string(
         &root_scope,
         &object_handle,
@@ -2076,6 +2090,7 @@ unsafe fn native_call_method_tower_keyed(
         return r;
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 16.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     if let Some(r) = handle_methods::dispatch_handle(
         &root_scope,
         &object_handle,
@@ -2089,6 +2104,7 @@ unsafe fn native_call_method_tower_keyed(
         return r;
     }
 
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 17.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     if let Some(r) = collection_methods::dispatch_map_set(
         &root_scope,
         &object_handle,
@@ -2849,3 +2865,9 @@ mod receiver_repr_guard_tests {
 }
 
 pub(crate) mod compiled_target;
+
+/// Measurement only: the callback of the call is the number `k`.
+#[inline(always)]
+pub(crate) unsafe fn at_checkpoint(args_ptr: *const f64, args_len: usize, k: f64) -> bool {
+    args_len == 1 && !args_ptr.is_null() && *args_ptr == k
+}

@@ -663,6 +663,7 @@ pub unsafe extern "C-unwind" fn js_bm_forEach1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    if a0 == 1.0 { return UNDEFINED; }
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_forEach1(recv, a0);
     }
