@@ -2,7 +2,10 @@
 //! Classification copies facts, never pins payload or remote bitmap storage.
 use super::{Kind, ALIGN, META};
 use crate::arena::{HeapGeneration, HeapSpace, RegionOwnership};
-use std::sync::atomic::{AtomicPtr, AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{
+    AtomicPtr, AtomicU64, AtomicUsize,
+    Ordering::{Relaxed, SeqCst},
+};
 use std::sync::{Mutex, OnceLock};
 const MAX_PAYLOAD: usize = 1 << 40;
 const MIN_PAYLOAD: usize = 16 * ALIGN;
@@ -205,13 +208,18 @@ fn owned_descriptor(addr: usize) -> Option<(&'static Descriptor, u64)> {
 /// thread's that runs it.
 #[inline(always)]
 fn owned_descriptor_by(addr: usize, owner: usize) -> Option<(&'static Descriptor, u64)> {
-    let r = existing()?;
+    let r = RESERVATION.load(Relaxed);
+    if r.is_null() {
+        return None;
+    }
+    // SAFETY: the reservation is never freed.
+    let r = unsafe { &*r };
     let d = r.descriptor(r.slot(addr)?);
-    let word = d.publication.load(SeqCst);
+    let word = d.publication.load(Relaxed);
     if word & (MAPPED | UPDATING) != MAPPED {
         return None;
     }
-    if d.thread.load(SeqCst) != owner {
+    if d.thread.load(Relaxed) != owner {
         return None;
     }
     Some((d, word))
@@ -265,15 +273,20 @@ pub(crate) fn owned_space(addr: usize) -> Option<(HeapSpace, usize, *mut u64)> {
 /// or PromotedYoung space with metadata), and the owner thread.
 #[inline(always)]
 pub(crate) fn owned_remembered(addr: usize) -> Option<(usize, usize, *mut u64)> {
-    let r = existing()?;
+    let r = RESERVATION.load(Relaxed);
+    if r.is_null() {
+        return None;
+    }
+    // SAFETY: the reservation is never freed.
+    let r = unsafe { &*r };
     let d = r.descriptor(r.slot(addr)?);
-    let rs = d.remembered.load(SeqCst);
-    if rs == 0 || d.thread.load(SeqCst) != crate::tls_hot::thread_identity() {
+    let rs = d.remembered.load(Relaxed);
+    if rs == 0 || d.thread.load(Relaxed) != crate::tls_hot::thread_identity() {
         return None;
     }
     Some((
-        d.base.load(SeqCst),
-        d.remembered_words.load(SeqCst),
+        d.base.load(Relaxed),
+        d.remembered_words.load(Relaxed),
         rs as *mut u64,
     ))
 }
