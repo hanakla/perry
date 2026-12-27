@@ -262,7 +262,9 @@ impl DirectCall3 {
             return None;
         }
         let info = resolve_direct_info(value.as_pointer(), 3)?;
-        if info.flags & crate::codegen_abi::FN_COMPILED_BODY == 0 {
+        if !crate::closure::has_direct_call_body(info)
+            || info.code == crate::object::global_this_array_thunk as *const u8
+        {
             return None;
         }
         Some(Self(unsafe {
