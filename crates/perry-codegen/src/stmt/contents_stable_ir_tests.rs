@@ -66,8 +66,8 @@ fn a_literal_local_nothing_writes_keeps_its_contents_proof() {
     );
 }
 
-/// Whether `"[" + <read> + "]"` joins the read as a proven string. Anything
-/// else is added by the runtime, which looks at the value.
+/// Whether `"[" + <read> + "]"` joins the read as a proven string. Any other
+/// value takes ToPrimitive first.
 fn joins_as_a_proven_string(read: &str) -> bool {
     let ir = compile(&format!(
         r#"
@@ -82,7 +82,7 @@ fn joins_as_a_proven_string(read: &str) -> bool {
         console.log(text(1), wide, pick);
         "#
     ));
-    !body(&ir, "text").contains("@js_dynamic_string_or_number_add(")
+    !body(&ir, "text").contains("@js_to_primitive_default_for_add(")
 }
 
 #[test]
