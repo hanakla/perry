@@ -229,7 +229,7 @@ pub(crate) fn addref_heap_string_bits(bits: u64) {
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_addref_if_heap_string(value: f64) {
     let bits = value.to_bits();
-    if crate::value::is_heap_string_bits(bits) {
+    if crate::value::is_heap_string_bits(bits) && bits == 0 {
         js_string_addref((bits & crate::value::POINTER_MASK) as *mut StringHeader);
     }
 }
