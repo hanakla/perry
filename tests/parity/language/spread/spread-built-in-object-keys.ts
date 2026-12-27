@@ -1,13 +1,16 @@
 // A Date, an Error, a Map, a Set or a Promise can have properties of its own. A copy takes all of
 // them in [[OwnPropertyKeys]] order: array indices ascending, other strings, symbols. The lists of
 // keys use the same order. Each getter allocates, so a collection can move the source and its keys.
+import fs from "node:fs";
 class Failure extends Error { code = "E"; }
 class Cache extends Map { name = "cache"; }
+const missing = (): any => { try { fs.statSync("/no/such/file"); } catch (e) { return e; } };
 const kinds: [string, () => any][] = [
   ["Date", () => new Date(0)],
   ["Error", () => new Error("e")],
   ["Error subclass", () => new Failure("e")],
   ["Error with a cause", () => new Error("e", { cause: 1 })],
+  ["fs error", missing],
   ["Map", () => new Map([[1, 2]])],
   ["Map subclass", () => new Cache()],
   ["Set", () => new Set([1])],
@@ -43,4 +46,11 @@ for (const [kind, make] of kinds) {
   console.log(kind, "| keys |", Object.keys(data).join(), "|", strings(data), "|", Object.entries(data).join(";"));
   console.log(kind, "| all keys |", Reflect.ownKeys(data).map(String).join(), "|", Object.getOwnPropertyNames(data).join());
   console.log(kind, "| JSON |", JSON.stringify(data));
+  // Getters and values take one order, the order in which they were created.
+  const mixed = make();
+  accessor(mixed, "m", () => 1);
+  mixed.n = 2;
+  accessor(mixed, "k", () => 3);
+  mixed.j = 4;
+  console.log(kind, "| mixed |", Object.keys(mixed).join(), "|", Reflect.ownKeys(mixed).join(), "|", show({ ...mixed }), "|", show(Object.assign({}, mixed)));
 }
