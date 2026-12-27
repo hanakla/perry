@@ -9,10 +9,23 @@ use std::ptr;
 
 use super::*;
 
-#[test]
-fn growth_of_old_array_keeps_forwarding_target_out_of_copying_nursery() {
-    let _triggers = crate::gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
-    let capacity = MIN_ARRAY_CAPACITY;
+/// Which of the complete payload pages of a retired store are still resident.
+#[cfg(target_os = "linux")]
+pub(crate) fn retired_pages(stub: *const ArrayHeader, capacity: u32) -> Vec<bool> {
+    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
+    let dead_start = stub as usize + std::mem::size_of::<u64>();
+    let first = dead_start.div_ceil(page) * page;
+    let end = (stub as usize + array_byte_size(capacity as usize)) / page * page;
+    assert!(end > first, "fixture contains complete dead payload pages");
+    let mut resident = vec![0u8; (end - first) / page];
+    let start = first as *mut libc::c_void;
+    let answer = unsafe { libc::mincore(start, end - first, resident.as_mut_ptr()) };
+    assert_eq!(answer, 0);
+    resident.iter().map(|state| state & 1 != 0).collect()
+}
+
+/// An empty array of `capacity` slots whose backing no minor takes.
+pub(crate) fn old_array(capacity: u32) -> *mut ArrayHeader {
     let initial = crate::arena::arena_alloc_gc_old_born_tenured(
         array_byte_size(capacity as usize),
         8,
@@ -31,7 +44,14 @@ fn growth_of_old_array_keeps_forwarding_target_out_of_copying_nursery() {
         set_array_numeric_layout(initial, NumericArrayLayout::RawF64);
         crate::gc::layout_init_pointer_free(initial as *mut u8);
     }
+    initial
+}
 
+#[test]
+fn growth_of_old_array_keeps_forwarding_target_out_of_copying_nursery() {
+    let _triggers = crate::gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
+    let capacity = MIN_ARRAY_CAPACITY;
+    let initial = old_array(capacity);
     let mut head = initial;
     for i in 0..=capacity {
         head = js_array_push_f64(head, i as f64);
@@ -239,7 +259,7 @@ fn retired_growth_payload_pages_are_dead_but_alias_and_gc_reachability_survive()
     let _triggers = crate::gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
     let scope = crate::gc::RuntimeHandleScope::new();
     let capacity = 8192;
-    let original = js_array_alloc(capacity);
+    let original = old_array(capacity);
     let alias = scope.root_raw_mut_ptr(original);
     let mut head = original;
     for i in 0..capacity {
@@ -253,26 +273,9 @@ fn retired_growth_payload_pages_are_dead_but_alias_and_gc_reachability_survive()
         capacity as f64 - 0.75
     );
     #[cfg(target_os = "linux")]
-    unsafe {
-        let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
-        let dead_start = original as usize + std::mem::size_of::<u64>();
-        let first = dead_start.div_ceil(page) * page;
-        let end = (original as usize + array_byte_size(capacity as usize)) / page * page;
-        assert!(end > first, "fixture contains complete dead payload pages");
-        let mut resident = vec![0u8; (end - first) / page];
-        assert_eq!(
-            libc::mincore(
-                first as *mut libc::c_void,
-                end - first,
-                resident.as_mut_ptr()
-            ),
-            0
-        );
-        assert!(
-            resident.iter().all(|v| v & 1 == 0),
-            "the kernel must release the actual retired payload pages"
-        );
-    }
+    assert!(retired_pages(original, capacity)
+        .iter()
+        .all(|resident| !resident));
     let (_, live) = alias.across_mut(crate::gc::test_collect_synchronous_full_trace);
     let live = clean_arr_ptr_mut(live);
     for i in 0..capacity {
@@ -308,4 +311,21 @@ fn the_length_of_a_grown_arrays_stub_is_its_live_heads() {
         array_value_length(crate::value::js_nanbox_pointer(object as i64)),
         None
     );
+}
+
+/// Only a store that the next minor frees soon and that is small keeps them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_retired_young_store_keeps_its_pages_below_the_size_of_a_block() {
+    let _triggers = crate::gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
+    let block = (crate::arena::BLOCK_SIZE / std::mem::size_of::<u64>()) as u32;
+    for (capacity, kept) in [(block / 2, true), (block, false)] {
+        let source = js_array_alloc(capacity);
+        let grown = js_array_grow(source, capacity + 1);
+        assert_ne!(grown, source);
+        assert!(!crate::arena::pointer_in_old_gen(grown as usize));
+        assert!(retired_pages(source, capacity)
+            .iter()
+            .all(|&resident| resident == kept));
+    }
 }

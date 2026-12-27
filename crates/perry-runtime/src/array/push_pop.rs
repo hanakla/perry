@@ -480,8 +480,12 @@ unsafe fn grow_backing_unguarded<const MAY_COLLECT: bool>(
         let stub_bytes = std::mem::size_of::<u64>();
         // An image cell's bytes are the program's data section: never
         // returned to the OS (the stub is immortal and the cell keeps its extent).
-        let discard_pages =
-            !source_is_image && old_size - stub_bytes >= crate::arena::GENERATION_PAGE_SIZE;
+        // A source that is still young goes whole at the next minor, and its warm
+        // pages serve the births after it. From a nursery block's size on, the
+        // copy outweighs the system call, and waiting would cost memory.
+        let discard_pages = !source_is_image
+            && (young.is_null() || old_size >= crate::arena::BLOCK_SIZE)
+            && old_size - stub_bytes >= crate::arena::GENERATION_PAGE_SIZE;
         #[cfg(feature = "external-gc")]
         let discard_pages = discard_pages && !gc::host_active();
         if discard_pages {

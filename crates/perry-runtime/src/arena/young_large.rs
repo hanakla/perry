@@ -55,7 +55,6 @@ fn extent_size(total: usize) -> usize {
 }
 
 fn publish(data: *mut u8, size: usize, total: usize, align: usize) -> *mut u8 {
-    unsafe { super::region::advise(data, size, Kind::LargeObject) };
     let mut block = ArenaBlock {
         extent_kind: Kind::LargeObject,
         data,

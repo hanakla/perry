@@ -1,0 +1,1 @@
+An array that grows while it is young keeps the pages of its old store for the next allocations instead of returning them to the system, and reused memory is not advised again. A `push` onto a growing array gets cheaper.
