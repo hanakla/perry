@@ -1528,7 +1528,15 @@ pub(crate) fn define_builtin_data_property_bytes(
                 );
             });
             return;
-        } else if super::key_attrs::attrs_live_in_keys_for_install(obj as usize) {
+        }
+        // A newborn prototype whose layout holds the key and its attributes.
+        if let Some(fill) = super::runtime_layouts::decl_fill_of(obj)
+            && let Some(pos) = fill.string_position(name)
+            && fill.define(pos, value, attrs)
+        {
+            return;
+        }
+        if super::key_attrs::attrs_live_in_keys_for_install(obj as usize) {
             // The runtime's own definition, not a program write: a marked
             // prototype's slot store sets no shadow bit (`shadow`).
             super::own_override::as_builtin_definition(|| {

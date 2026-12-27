@@ -1,4 +1,5 @@
 //! Runtime declarations using the step-0 ABI, shared with emitted code.
+use super::descriptor_state::{KeyTarget, holder_target};
 use super::layout_desc::{PerryLayoutDesc, PerryLayoutKey, StaticAtom};
 use crate::gc::GcHeader;
 use crate::string::StringHeader;

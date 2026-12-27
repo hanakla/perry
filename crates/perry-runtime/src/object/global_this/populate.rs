@@ -1333,38 +1333,17 @@ pub(super) fn birth_family(
             b"constructor".as_ptr(),
             "constructor".len() as u32,
         );
-        if let Some(fill) = decl_fill {
-            // R-DECL-FILL: `constructor` is the layout's first key.
-            // SAFETY: position 0 of the newborn's own declared layout, once.
-            unsafe {
-                fill.fill(
-                    crate::object::runtime_layouts::DECL_FILL_CONSTRUCTOR,
-                    ctor_value,
-                )
-            };
-        } else {
-            super::super::define_builtin_data_property(
-                proto_obj,
-                ctor_key,
-                ctor_value,
-                "constructor".to_string(),
-                super::super::PropertyAttrs::new(true, false, true),
-            );
-        }
+        super::super::define_builtin_data_property(
+            proto_obj,
+            ctor_key,
+            ctor_value,
+            "constructor".to_string(),
+            super::super::PropertyAttrs::new(true, false, true),
+        );
         if is_web_fetch_constructor(name) {
             super::super::define_builtin_data_property(
                 proto_obj,
                 ctor_key,
-                ctor_value,
-                "constructor".to_string(),
-                super::super::PropertyAttrs::new(true, false, true),
-            );
-        }
-        if name == "Array" {
-            let constructor_key = crate::string::js_string_from_bytes(b"constructor".as_ptr(), 11);
-            super::super::define_builtin_data_property(
-                proto_obj,
-                constructor_key,
                 ctor_value,
                 "constructor".to_string(),
                 super::super::PropertyAttrs::new(true, false, true),

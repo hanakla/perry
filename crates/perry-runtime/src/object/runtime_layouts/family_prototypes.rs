@@ -280,14 +280,12 @@ pub(crate) mod text_decoder_proto_pos {
     pub(crate) const ENCODING: u32 = 2;
     pub(crate) const FATAL: u32 = 3;
     pub(crate) const IGNORE_BOM: u32 = 4;
-    pub(crate) const TO_STRING_TAG: u32 = 5;
 }
 
 /// R-DECL-FILL: the key positions of [`EVENT_TARGET_PROTOTYPE`]: its three
 /// operations take `ADD_EVENT_LISTENER..+3` in the installer's order.
 pub(crate) mod event_target_proto_pos {
     pub(crate) const ADD_EVENT_LISTENER: u32 = 1;
-    pub(crate) const TO_STRING_TAG: u32 = 4;
 }
 
 // `%Error.prototype%` (ECMA-262 §20.5.3), in the realm's own-key order.
@@ -364,7 +362,7 @@ mod family_fill_positions {
                 (tp::ENCODING, &TD_ATOM_ENCODING),
                 (tp::FATAL, &TD_ATOM_FATAL),
                 (tp::IGNORE_BOM, &TD_ATOM_IGNORE_BOM),
-                (tp::TO_STRING_TAG, &ATOM_SYMBOL_TO_STRING_TAG),
+                (tp::IGNORE_BOM + 1, &ATOM_SYMBOL_TO_STRING_TAG),
             ],
         );
         use event_target_proto_pos as ep;
@@ -376,7 +374,7 @@ mod family_fill_positions {
                 (ep::ADD_EVENT_LISTENER, &ET_ATOM_ADD_EVENT_LISTENER),
                 (ep::ADD_EVENT_LISTENER + 1, &ET_ATOM_REMOVE_EVENT_LISTENER),
                 (ep::ADD_EVENT_LISTENER + 2, &ET_ATOM_DISPATCH_EVENT),
-                (ep::TO_STRING_TAG, &ATOM_SYMBOL_TO_STRING_TAG),
+                (ep::ADD_EVENT_LISTENER + 3, &ATOM_SYMBOL_TO_STRING_TAG),
             ],
         );
         use error_proto_pos as xp;

@@ -136,31 +136,11 @@ fn web_method_enumerable(proto_obj: *mut ObjectHeader, name: &str) {
 /// (test262-style reflection, and libraries that copy descriptors off the
 /// prototype rather than reading the instance).
 unsafe fn install_web_builtin_to_string_tag(proto_obj: *mut ObjectHeader, tag: &str) {
-    if proto_obj.is_null() {
-        return;
-    }
-    // R-DECL-FILL: a declared layout already holds the tag key and its
-    // read-only entry; the tag fills its slot.
-    if let Some(pos) = crate::object::runtime_layouts::decl_fill_tag_position(proto_obj) {
-        if let Some(f) = crate::object::runtime_layouts::decl_fill_of(proto_obj) {
-            crate::object::decl_fill_members::string(f, pos, tag);
-        }
-        return;
-    }
-    let symbol = crate::symbol::well_known_symbol("toStringTag");
-    if symbol.is_null() {
-        return;
-    }
-    let key = crate::string::js_string_from_bytes(tag.as_ptr(), tag.len() as u32);
-    let value = f64::from_bits(crate::value::js_nanbox_string(key as i64).to_bits());
-    crate::symbol::js_object_set_symbol_property(
-        crate::value::js_nanbox_pointer(proto_obj as i64),
-        crate::value::js_nanbox_pointer(symbol as i64),
-        value,
-    );
-    crate::symbol::set_symbol_property_attrs(
-        proto_obj as usize,
-        symbol as usize,
+    let text = crate::string::js_string_from_bytes(tag.as_ptr(), tag.len() as u32);
+    install_builtin_well_known_symbol_value(
+        proto_obj,
+        "toStringTag",
+        f64::from_bits(crate::value::js_nanbox_string(text as i64).to_bits()),
         crate::object::PropertyAttrs::new(false, false, true),
     );
 }
@@ -290,6 +270,12 @@ pub(crate) fn install_builtin_well_known_symbol_value(
         return;
     }
     unsafe {
+        if let Some(fill) = crate::object::runtime_layouts::decl_fill_of(proto_obj)
+            && let Some(pos) = fill.symbol_position(iter as usize)
+            && fill.define(pos, value, attrs)
+        {
+            return;
+        }
         crate::symbol::js_object_set_symbol_property(
             crate::value::js_nanbox_pointer(proto_obj as i64),
             f64::from_bits(crate::value::JSValue::pointer(iter as *const u8).bits()),
@@ -672,13 +658,7 @@ pub(crate) fn populate_native_array_methods(holder: *mut ObjectHeader) {
             // matching Map/Set/String/%TypedArray%, which already do this
             // (`install_collection_iterator_symbol`). Attributes are the spec's
             // `{ writable: true, enumerable: false, configurable: true }`.
-            let key = crate::string::intern_ascii_literal(b"values");
-            super::super::js_object_set_field_by_name(proto_obj, key, values.get_nanbox_f64());
-            super::super::set_builtin_property_attrs(
-                proto_obj as usize,
-                "values".into(),
-                super::super::PropertyAttrs::new(true, false, true),
-            );
+            install_proto_method_alias(proto_obj, "values", values.get_nanbox_f64());
             install_proto_method(
                 proto_obj,
                 "pop",

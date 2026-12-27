@@ -441,11 +441,16 @@ pub(crate) fn declared_fill_layout(id: u32) -> bool {
         || id == TEXT_DECODER_PROTOTYPE::WORD
         || id == EVENT_TARGET_PROTOTYPE::WORD
         || id == ERROR_PROTOTYPE::WORD
+        || id == ARRAY_PROTOTYPE_NAMED::WORD
         || typed_array_prototype_desc(id).is_some()
 }
 
-/// The fill of `obj` when it is a prototype newborn on a layout the runtime
-/// fills ([`declared_fill_layout`]), else None.
+/// The fill of the object that holds `obj`'s own keys (the named properties of
+/// `%Array.prototype%`, any other prototype itself) when it is a prototype
+/// newborn on a layout the runtime fills ([`declared_fill_layout`]), else None:
+/// it has no chain node before [`DeclFill::establish`], and one after.
+///
+/// [`DeclFill::establish`]: crate::object::layout_desc::DeclFill::establish
 ///
 /// # Safety
 /// `obj` is null or a live `ObjectHeader`.
@@ -453,6 +458,12 @@ pub(crate) unsafe fn decl_fill_of(
     obj: *mut crate::object::ObjectHeader,
 ) -> Option<crate::object::layout_desc::DeclFill> {
     if obj.is_null() {
+        return None;
+    }
+    let KeyTarget::Object(obj) = holder_target(obj as usize) else {
+        return None;
+    };
+    if obj.is_null() || !crate::object::layout_probe::chain_glue::desc_of(obj).is_null() {
         return None;
     }
     let word = (*obj).parent_class_id;
@@ -463,32 +474,13 @@ pub(crate) unsafe fn decl_fill_of(
         w if w == TEXT_DECODER_PROTOTYPE::WORD => TEXT_DECODER_PROTOTYPE::desc(),
         w if w == EVENT_TARGET_PROTOTYPE::WORD => EVENT_TARGET_PROTOTYPE::desc(),
         w if w == ERROR_PROTOTYPE::WORD => ERROR_PROTOTYPE::desc(),
+        w if w == ARRAY_PROTOTYPE_NAMED::WORD => ARRAY_PROTOTYPE_NAMED::desc(),
         w => typed_array_prototype_desc(w)?,
     };
     Some(crate::object::layout_desc::DeclFill::of(obj, desc, word))
 }
 
-/// The fill position of `@@toStringTag` in `obj`'s declared layout, when the
-/// layout is filled and declares one: the WebIDL tag installer fills it.
-///
-/// # Safety
-/// `obj` is null or a live `ObjectHeader`.
-pub(crate) unsafe fn decl_fill_tag_position(
-    obj: *const crate::object::ObjectHeader,
-) -> Option<u32> {
-    if obj.is_null() {
-        return None;
-    }
-    match (*obj).parent_class_id {
-        w if w == MAP_PROTOTYPE::WORD => Some(map_proto_pos::TO_STRING_TAG),
-        w if w == SET_PROTOTYPE::WORD => Some(set_proto_pos::TO_STRING_TAG),
-        w if w == TEXT_DECODER_PROTOTYPE::WORD => Some(text_decoder_proto_pos::TO_STRING_TAG),
-        w if w == EVENT_TARGET_PROTOTYPE::WORD => Some(event_target_proto_pos::TO_STRING_TAG),
-        _ => None,
-    }
-}
-
-/// `constructor`'s position in every filled layout: its first key.
+/// `constructor`'s position in the layouts filled by position: the first key.
 pub(crate) const DECL_FILL_CONSTRUCTOR: u32 = 0;
 const _: () = assert!(map_proto_pos::CONSTRUCTOR == DECL_FILL_CONSTRUCTOR);
 const _: () = assert!(set_proto_pos::CONSTRUCTOR == DECL_FILL_CONSTRUCTOR);

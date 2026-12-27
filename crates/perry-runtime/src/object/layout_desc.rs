@@ -1174,6 +1174,39 @@ impl DeclFill {
         Self { obj, desc }
     }
 
+    /// The key position of the string `name`.
+    ///
+    /// # Safety
+    /// The filled object is live.
+    pub(crate) unsafe fn string_position(self, name: &[u8]) -> Option<u32> {
+        let keys = super::object_keys(self.obj);
+        super::keys_find_property_slot_by_bytes(keys, keys.count(), name)
+    }
+
+    /// The key position of the symbol at `symbol`.
+    ///
+    /// # Safety
+    /// The filled object is live.
+    pub(crate) unsafe fn symbol_position(self, symbol: usize) -> Option<u32> {
+        super::shaped_symbols::position(self.obj, symbol)
+    }
+
+    /// [`Self::fill`] of a key that the runtime defines with `attrs`: false
+    /// when its slot is filled.
+    ///
+    /// # Safety
+    /// As [`Self::fill`].
+    pub(crate) unsafe fn define(self, pos: u32, value: f64, attrs: super::PropertyAttrs) -> bool {
+        let key = &*(*self.desc).keys.add(pos as usize);
+        let slots = crate::meta_slots_of!(crate::meta_obj_runtime_born!(self.obj));
+        if *slots.add(key.slot as usize) != crate::value::TAG_HOLE {
+            return false;
+        }
+        debug_assert_eq!(key.attrs, super::key_attrs::attr_bits_to_entry(attrs.bits));
+        self.fill(pos, value);
+        true
+    }
+
     /// Store `value` into the slot of key position `pos` of the layout. Each
     /// position is filled once, from the hole the birth left.
     ///
