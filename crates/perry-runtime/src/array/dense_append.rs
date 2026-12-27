@@ -26,22 +26,22 @@ pub(super) unsafe fn append_dense_run(
     if added == 0 {
         return;
     }
-    crate::gc::satb_log_range(to, added);
-    let run = if flags & crate::gc::GC_ARRAY_ELEMENT_SHAPE == 0 {
+    let run = if flags & crate::gc::GC_ARRAY_ELEMENT_SHAPE == 0 && !crate::gc::satb_marking() {
         classify_run(values, source, count)
     } else {
         None
     };
     let Some(run) = run else {
+        crate::gc::satb_log_range(to, added);
         return append_each_kind(dest, values, source, count);
     };
     settle_layout(dest, flags, run);
     store_run(dest, values, source, count);
 }
 
-/// [`append_dense_run`] for a run that [`classify_run`] does not describe, and
-/// for an array whose elements share a proven shape. The caller owes a running
-/// mark the words that the slots held.
+/// [`append_dense_run`] for a run that [`classify_run`] does not describe, for an
+/// array whose elements share a proven shape, and while a mark runs. The caller
+/// owes that mark the words that the slots held.
 ///
 /// # Safety
 /// As [`append_dense_run`].
