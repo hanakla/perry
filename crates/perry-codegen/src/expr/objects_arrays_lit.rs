@@ -33,7 +33,7 @@ use anyhow::Result;
 use perry_hir::Expr;
 
 use crate::rooting::{self, Arg, Repr};
-use crate::types::{DOUBLE, I32, I64};
+use crate::types::{DOUBLE, I32, I64, PTR};
 
 use super::{lower_array_literal, lower_expr, lower_object_literal, nanbox_pointer_inline, FnCtx};
 
@@ -115,20 +115,42 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             // handed back", so the republish is not a statement a later edit can
             // drop.
             //
-            // A leading spread is the birth itself: the array is born with the
-            // operand's elements and room for the rest of the literal.
-            let (current_arr, rest) = match elements.as_slice() {
+            // The first spread is the birth itself: the array is born with the
+            // values before it, its operand's elements and room for the rest of
+            // the literal. No program code can tell when the array is born.
+            let values: Vec<&Expr> = elements
+                .iter()
+                .map_while(|element| match element {
+                    ArrayElement::Expr(value) => Some(value),
+                    _ => None,
+                })
+                .collect();
+            let (current_arr, rest) = match &elements[values.len()..] {
                 [ArrayElement::Spread(first), rest @ ..] => {
-                    let src_box = lower_expr(ctx, first)?;
                     let extra = room_for(rest);
-                    let born = ctx.block().call(
-                        I64,
-                        "js_array_spread_first",
-                        &[(DOUBLE, &src_box), (I32, &extra)],
-                    );
+                    let born = rooting::with_rooted_group(ctx, values.len() + 1, |ctx, group| {
+                        for value in &values {
+                            group.lower(ctx, value, true)?;
+                        }
+                        group.lower(ctx, first, false)?;
+                        let mut operands = group.reread_all(ctx)?;
+                        let source = operands.pop().expect("the spread is the last operand");
+                        let (values, count) = super::lower_js_args_array(ctx, &operands);
+                        Ok(ctx.block().call(
+                            I64,
+                            "js_array_spread_first",
+                            &[
+                                (PTR, &values),
+                                (I32, &count),
+                                (DOUBLE, &source),
+                                (I32, &extra),
+                            ],
+                        ))
+                    })?;
                     (born, rest)
                 }
-                all => {
+                _ => {
+                    let all = elements.as_slice();
                     let cap = room_for(all);
                     let born = ctx.block().call(I64, "js_array_alloc", &[(I32, &cap)]);
                     (born, all)

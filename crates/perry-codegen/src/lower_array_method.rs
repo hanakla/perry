@@ -175,14 +175,15 @@ pub(crate) fn emit_new_length(ctx: &mut FnCtx<'_>, array_box: &str) -> String {
 
 /// `recv.push(..args)` with a spread, where the facts prove the member the
 /// realm's `Array.prototype.push` (R3): the arguments become one list
-/// (13.3.8.1), then one call pushes it. A lone spread needs no list: the call
-/// iterates the operand itself. `None`: any other call.
+/// (13.3.8.1), then one call pushes it. Plain arguments and then one spread
+/// need no list: the call iterates the operand itself. `None`: any other call.
 pub(crate) fn try_lower_proven_spread_push(
     ctx: &mut FnCtx<'_>,
     callee: &Expr,
     args: &[perry_hir::CallArg],
 ) -> Result<Option<String>> {
     use perry_hir::folded_call::{named_callee, Site, SITE_ARRAY_MEMBER};
+    use perry_hir::CallArg;
     let Expr::PropertyGet {
         object,
         property,
@@ -203,19 +204,35 @@ pub(crate) fn try_lower_proven_spread_push(
     {
         return Ok(None);
     }
-    rooting::with_rooted_group(ctx, 2, |ctx, group| {
+    let values: Option<Vec<&Expr>> = args[..args.len().saturating_sub(1)]
+        .iter()
+        .map(|arg| match arg {
+            CallArg::Expr(value) => Some(value),
+            CallArg::Spread(_) => None,
+        })
+        .collect();
+    rooting::with_rooted_group(ctx, args.len() + 1, |ctx, group| {
         let recv = group.lower(ctx, object, true)?;
-        if let [perry_hir::CallArg::Spread(source)] = args {
+        if let (Some(values), Some(CallArg::Spread(source))) = (&values, args.last()) {
             if crate::expr::call_spread::spread_takes_the_drain(ctx, source) {
+                let values = values
+                    .iter()
+                    .map(|value| group.lower(ctx, value, true))
+                    .collect::<Result<Vec<_>>>()?;
                 let source = group.lower(ctx, source, false)?;
                 let source_box = group.reread(ctx, source)?;
                 let recv_box = group.reread(ctx, recv)?;
+                let values = values
+                    .into_iter()
+                    .map(|value| group.reread(ctx, value))
+                    .collect::<Result<Vec<_>>>()?;
+                let (values, count) = lower_js_args_array(ctx, &values);
                 let new_box = emit_fill_with_writeback(
                     ctx,
                     object,
                     &recv_box,
                     "js_array_push_spread",
-                    &[(DOUBLE, &source_box)],
+                    &[(PTR, &values), (I32, &count), (DOUBLE, &source_box)],
                 )?;
                 return Ok(Some(emit_new_length(ctx, &new_box)));
             }

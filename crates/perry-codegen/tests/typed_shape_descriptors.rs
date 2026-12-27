@@ -564,7 +564,7 @@ fn c262_array_spread_uses_strict_iterator_append_and_preserves_holes() {
 }
 
 #[test]
-fn a_leading_spread_is_the_birth_of_the_array_literal() {
+fn the_first_spread_is_the_birth_of_the_array_literal() {
     let list = |value| Stmt::Let {
         lexical: false,
         byte_offset: 0,
@@ -575,6 +575,7 @@ fn a_leading_spread_is_the_birth_of_the_array_literal() {
         init: Some(Expr::Array(vec![Expr::Number(value)], None)),
     };
     let literal = Expr::ArraySpread(vec![
+        ArrayElement::Expr(Expr::Number(0.0)),
         ArrayElement::Spread(Expr::LocalGet(1)),
         ArrayElement::Expr(Expr::Number(1.0)),
         ArrayElement::Spread(Expr::LocalGet(1)),

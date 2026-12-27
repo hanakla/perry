@@ -175,7 +175,7 @@ pub extern "C" fn js_array_concat(
         if source.is_null() || result.is_null() {
             return result;
         }
-        super::dense_append::append_dense_run(result, source, src_len);
+        super::dense_append::append_dense_run(result, &[], source, src_len);
         result
     }
 }

@@ -165,6 +165,21 @@ pub(crate) fn runtime_write_barrier_gc_slot(parent_addr: usize, slot_addr: usize
     if !write_barriers_enabled() {
         return;
     }
+    record_gc_slot(parent_addr, slot_addr, child_bits, || {
+        crate::arena::remembered_bits_for_old(parent_addr)
+    });
+}
+
+/// Record the store of `child_bits` into one slot of `parent_addr`. `old_bits`
+/// is the bitmap of the parent's block, `None` for a parent that is not an owned
+/// old arena object. Barriers are enabled.
+#[inline(always)]
+fn record_gc_slot(
+    parent_addr: usize,
+    slot_addr: usize,
+    child_bits: u64,
+    old_bits: impl FnOnce() -> Option<crate::arena::RememberedBits>,
+) {
     let Some(child_addr) = barrier_child_prologue(child_bits) else {
         return;
     };
@@ -172,11 +187,10 @@ pub(crate) fn runtime_write_barrier_gc_slot(parent_addr: usize, slot_addr: usize
         return;
     }
     // An owned old arena parent is no malloc parent, and its block descriptor
-    // gives the bitmap: one lookup, where the parent was classified here and
-    // again for its bitmap.
+    // gives the bitmap: one lookup for both questions.
     let pointer_field = super::barrier::child_may_name_pointer_field(child_bits);
     if !pointer_field {
-        if let Some(bits) = crate::arena::remembered_bits_for_old(parent_addr) {
+        if let Some(bits) = old_bits() {
             super::barrier::old_arena_parent_store(bits, parent_addr, slot_addr, child_addr);
             return;
         }
@@ -186,7 +200,7 @@ pub(crate) fn runtime_write_barrier_gc_slot(parent_addr: usize, slot_addr: usize
         crate::arena::HeapGeneration::Unknown
     ) && malloc_gc_parent_addr(parent_addr);
     // `write_barrier_slot_decoded`'s parent filter, then the barrier without
-    // the bitmap lookup this function already made.
+    // the bitmap lookup already made.
     if !super::barrier::barrier_parent_addr_is_dereferenceable(parent_addr) {
         bump_write_barrier_trace_counter(BarrierTraceCounter::NonPointerParentSkips);
         return;
@@ -201,10 +215,8 @@ pub(crate) fn runtime_write_barrier_gc_slot(parent_addr: usize, slot_addr: usize
 
 /// Barrier for `slot_count` capture/field slots of a NEWBORN parent that were
 /// just bulk-initialized. Same observable contract as calling
-/// [`runtime_write_barrier_gc_slot`] once per slot, but the parent's
-/// generation/malloc classification — a page-table lookup — is resolved once
-/// for the whole run instead of per slot, and when barriers are off the loop
-/// reduces to the incremental-mark shade check per value.
+/// [`runtime_write_barrier_gc_slot`] once per slot, but an old parent's
+/// remembered bitmap is looked up once for the whole run.
 ///
 /// # Safety
 /// `slots` must point at `slot_count` initialized u64 slots inside `parent_addr`.
@@ -216,13 +228,9 @@ pub(crate) unsafe fn runtime_write_barrier_newborn_slots(
     if !write_barriers_enabled() {
         return;
     }
-    let parent_is_malloc_gc = matches!(
-        crate::arena::classify_heap_generation(parent_addr),
-        crate::arena::HeapGeneration::Unknown
-    ) && malloc_gc_parent_addr(parent_addr);
-    for i in 0..slot_count {
-        let slot = slots.add(i);
-        write_barrier_slot_decoded(parent_addr, slot as usize, *slot, parent_is_malloc_gc);
+    let old_bits = crate::arena::remembered_bits_for_old(parent_addr);
+    for slot in (0..slot_count).map(|i| slots.add(i)) {
+        record_gc_slot(parent_addr, slot as usize, *slot, || old_bits);
     }
 }
 
