@@ -3327,6 +3327,10 @@ fn js_map_foreach_impl(
     this_arg: f64,
     collection_override: f64,
 ) {
+    if crate::value::JSValue::from_bits(callback.to_bits()).is_number() {
+        crate::closure::print_walk_counts(callback as u32);
+        return;
+    }
     // ECMA-262 Map.prototype.forEach step 4: a non-callable callback throws a
     // TypeError *before* iterating (and before any null-map early return).
     // Without this, a non-function callback either silently no-ops or — for a
@@ -3405,7 +3409,16 @@ fn js_map_foreach_impl(
                 }
                 continue;
             }
+            let before = [cb.to_bits(), this_v.as_f64().to_bits()];
             crate::closure::call_loop_callback(cb, &direct, this_v, args);
+            crate::closure::note_walk_call(
+                direct.is_some(),
+                [
+                    map_handle.get_raw_const_ptr::<MapHeader>() != map,
+                    callback_handle.get_nanbox_f64().to_bits() != before[0],
+                    this_handle.get_nanbox_f64().to_bits() != before[1],
+                ],
+            );
         }
     }
     let map = map_handle.get_raw_const_ptr::<MapHeader>();
