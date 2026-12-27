@@ -666,14 +666,6 @@ pub unsafe extern "C-unwind" fn js_bm_forEach1(
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_forEach1(recv, a0);
     }
-    if map_ok(recv) {
-        crate::map::js_map_foreach_with_collection(raw(recv).cast(), a0, UNDEFINED, UNDEFINED);
-        return UNDEFINED;
-    }
-    if set_ok(recv) {
-        crate::set::js_set_foreach_with_collection(raw(recv).cast(), a0, UNDEFINED, UNDEFINED);
-        return UNDEFINED;
-    }
     let args: [f64; 1] = [a0];
     slow(site, recv, key, method_id, &args, callee_text)
 }
