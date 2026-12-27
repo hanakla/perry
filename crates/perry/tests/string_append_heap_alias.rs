@@ -1,5 +1,5 @@
 //! Regression: a string built with the in-place `+=` fast path
-//! (`js_string_append`, which mutates a refcount==1 buffer in place) must not
+//! (`js_string_append_known_heap`, which mutates a refcount==1 buffer in place) must not
 //! corrupt an alias of that string that has escaped into the GC heap — an
 //! object field or array element.
 //!

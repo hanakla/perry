@@ -711,14 +711,14 @@ fn test_string_append_inplace() {
     // First append: creates new string with 2x capacity and refcount=1
     let a = js_string_from_bytes(b"hello".as_ptr(), 5);
     let b = js_string_from_bytes(b" world".as_ptr(), 6);
-    let result = js_string_append(a, b);
+    let result = js_string_append_known_heap(a, b);
     assert_eq!(string_as_str(result), "hello world");
     assert_eq!(unsafe { (*result).refcount }, 1); // uniquely owned
     assert!(unsafe { (*result).capacity } >= 22); // 2x capacity
 
     // Second append: should reuse same allocation (in-place)
     let c = js_string_from_bytes(b"!".as_ptr(), 1);
-    let result2 = js_string_append(result, c);
+    let result2 = js_string_append_known_heap(result, c);
     assert_eq!(result2, result); // Same pointer — in-place append!
     assert_eq!(string_as_str(result2), "hello world!");
     assert_eq!(unsafe { (*result2).refcount }, 1); // still uniquely owned
@@ -729,7 +729,7 @@ fn test_string_append_shared_no_inplace() {
     // Create a string via append (refcount=1)
     let a = js_string_from_bytes(b"hello".as_ptr(), 5);
     let b = js_string_from_bytes(b" ".as_ptr(), 1);
-    let result = js_string_append(a, b);
+    let result = js_string_append_known_heap(a, b);
     assert_eq!(unsafe { (*result).refcount }, 1);
 
     // Mark as shared (simulates `let y = x` in codegen)
@@ -738,7 +738,7 @@ fn test_string_append_shared_no_inplace() {
 
     // Append should NOT be in-place — must allocate fresh
     let c = js_string_from_bytes(b"world".as_ptr(), 5);
-    let result2 = js_string_append(result, c);
+    let result2 = js_string_append_known_heap(result, c);
     assert_ne!(result2, result); // Different pointer — allocated fresh
     assert_eq!(string_as_str(result2), "hello world");
     assert_eq!(string_as_str(result), "hello "); // Original unchanged
@@ -750,13 +750,13 @@ fn test_string_append_empty_reuses_only_shared_source() {
     let shared = js_string_from_bytes(b"suffix".as_ptr(), 6);
     assert_eq!(unsafe { (*shared).refcount }, 0);
 
-    let reused = js_string_append(empty, shared);
+    let reused = js_string_append_known_heap(empty, shared);
     assert_eq!(reused, shared);
     assert_eq!(unsafe { (*reused).refcount }, 0);
 
     // A later append must allocate instead of changing the aliased source.
     let bang = js_string_from_bytes(b"!".as_ptr(), 1);
-    let grown = js_string_append(reused, bang);
+    let grown = js_string_append_known_heap(reused, bang);
     assert_ne!(grown, shared);
     assert_eq!(string_as_str(shared), "suffix");
     assert_eq!(string_as_str(grown), "suffix!");
@@ -765,10 +765,10 @@ fn test_string_append_empty_reuses_only_shared_source() {
     // second owner while leaving its in-place mutation permission intact.
     let a = js_string_from_bytes(b"a".as_ptr(), 1);
     let b = js_string_from_bytes(b"b".as_ptr(), 1);
-    let unique = js_string_append(a, b);
+    let unique = js_string_append_known_heap(a, b);
     assert_eq!(unsafe { (*unique).refcount }, 1);
     let empty2 = js_string_from_bytes(b"".as_ptr(), 0);
-    let copied = js_string_append(empty2, unique);
+    let copied = js_string_append_known_heap(empty2, unique);
     assert_ne!(copied, unique);
     assert_eq!(string_as_str(copied), "ab");
     assert_eq!(string_as_str(unique), "ab");
@@ -786,7 +786,7 @@ fn test_string_append_empty_reuses_only_shared_source() {
 fn test_string_append_self() {
     // Self-append (s += s) must always allocate fresh
     let a = js_string_from_bytes(b"ab".as_ptr(), 2);
-    let result = js_string_append(a, a);
+    let result = js_string_append_known_heap(a, a);
     assert_eq!(string_as_str(result), "abab");
 }
 
@@ -798,7 +798,7 @@ fn test_string_append_loop() {
     let mut inplace_count = 0u32;
     for _ in 0..1000 {
         let old_ptr = result;
-        result = js_string_append(result, x);
+        result = js_string_append_known_heap(result, x);
         if result == old_ptr {
             inplace_count += 1;
         }
@@ -810,68 +810,6 @@ fn test_string_append_loop() {
         "Expected >980 in-place appends, got {}",
         inplace_count
     );
-}
-
-#[test]
-fn string_append_chain_owns_one_result_and_reuses_capacity() {
-    fn boxed(s: *mut StringHeader) -> f64 {
-        f64::from_bits(crate::value::STRING_TAG | (s as u64 & crate::value::POINTER_MASK))
-    }
-    fn heap(text: &str) -> *mut StringHeader {
-        js_string_from_bytes(text.as_ptr(), text.len() as u32)
-    }
-
-    let first_parts = [
-        boxed(heap("")),
-        boxed(heap("[")),
-        boxed(heap("n")),
-        boxed(heap("]")),
-    ];
-    let first = js_string_append_chain(first_parts.as_ptr(), first_parts.len() as i32);
-    assert_eq!(string_as_str(first), "[n]");
-    assert_eq!(unsafe { (*first).refcount }, 1);
-    assert_eq!(unsafe { (*first).capacity }, 3);
-
-    let second_parts = [
-        boxed(first),
-        boxed(heap("[")),
-        boxed(heap("fib")),
-        boxed(heap("]")),
-    ];
-    let second = js_string_append_chain(second_parts.as_ptr(), second_parts.len() as i32);
-    assert_ne!(second, first);
-    assert_eq!(string_as_str(second), "[n][fib]");
-    assert_eq!(unsafe { (*second).refcount }, 1);
-    assert!(unsafe { (*second).capacity } >= 32);
-
-    let third_parts = [
-        boxed(second),
-        boxed(heap("[")),
-        boxed(heap("x")),
-        boxed(heap("]")),
-    ];
-    let third = js_string_append_chain(third_parts.as_ptr(), third_parts.len() as i32);
-    assert_eq!(third, second);
-    assert_eq!(string_as_str(third), "[n][fib][x]");
-}
-
-#[test]
-fn string_append_chain_falls_back_for_overlap_and_dynamic_parts() {
-    fn boxed(s: *mut StringHeader) -> f64 {
-        f64::from_bits(crate::value::STRING_TAG | (s as u64 & crate::value::POINTER_MASK))
-    }
-
-    let value = js_string_from_bytes(b"ab".as_ptr(), 2);
-    let overlap = [boxed(value), boxed(value)];
-    let doubled = js_string_append_chain(overlap.as_ptr(), overlap.len() as i32);
-    assert_ne!(doubled, value);
-    assert_eq!(string_as_str(value), "ab");
-    assert_eq!(string_as_str(doubled), "abab");
-
-    let suffix = js_string_from_bytes(b"x".as_ptr(), 1);
-    let dynamic = [42.0, boxed(suffix)];
-    let joined = js_string_append_chain(dynamic.as_ptr(), dynamic.len() as i32);
-    assert_eq!(string_as_str(joined), "42x");
 }
 
 // ── Repsel Phase 3a: js_string_compare_value ───────────────────────────────

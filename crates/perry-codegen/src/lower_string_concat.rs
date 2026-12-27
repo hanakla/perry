@@ -21,7 +21,6 @@ use crate::expr::{
     FnCtx, current_closure_ptr_value, emit_root_nanbox_store_on_block, lower_expr,
     nanbox_string_inline, operand_keeps_string, unbox_str_handle,
 };
-use crate::type_analysis::is_string_expr;
 use crate::types::{DOUBLE, I1, I32, I64};
 
 use crate::rooting::{
@@ -156,26 +155,86 @@ pub(crate) fn can_lower_string_self_append(ctx: &FnCtx<'_>, local_id: u32) -> bo
     StringAppendTarget::for_local(ctx, local_id).is_some()
 }
 
-/// Lower the `str = str + rhs` self-append pattern. Uses the in-place
-/// `js_string_append` runtime function (refcount=1 → mutate in place,
-/// otherwise allocate). The returned pointer is stored back to the binding's
-/// slot/cell/root — `js_string_append` may realloc when growing past capacity.
-///
-/// This is the load-bearing optimization for the canonical `let str = "";
-/// for (...) str = str + "a"` string-build pattern.
+/// Lower `s = s + rhs`, which builds a string in place in a loop
+/// (`js_string_append_chain`). The declared type of `s` selects this lowering
+/// and proves nothing.
 pub(crate) fn lower_string_self_append(
     ctx: &mut FnCtx<'_>,
     local_id: u32,
     rhs: &Expr,
 ) -> Result<String> {
+    // `s += a + "," + b`: the operands of a right side that is a string go
+    // behind `s` one by one.
+    if let Expr::Binary {
+        op: perry_hir::BinaryOp::Add,
+        left,
+        right,
+        ..
+    } = rhs
+    {
+        if let Some(parts) = flatten_string_add_chain(ctx, left, right) {
+            if parts.len() < CONCAT_CHAIN_MAX_PARTS && chain_fold_is_sound(ctx, &parts) {
+                return lower_string_append_parts(ctx, local_id, &parts, AppendOrder::RightFirst);
+            }
+        }
+    }
     let target = StringAppendTarget::for_local(ctx, local_id)
         .ok_or_else(|| anyhow!("string self-append: local {} not in scope", local_id))?;
+    let lhs = target.load(ctx)?;
+    let collects = operand_may_collect(ctx, rhs);
+    let length = length_before_rhs(ctx, local_id, &lhs, &[rhs], operand_may_collect);
+    with_rooted_group(ctx, 0, |ctx, group| {
+        let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, collects);
+        let mut value = lower_expr(ctx, rhs)?;
+        if let Some(length) = &length {
+            let value_root = group.adopt_emitted(ctx, Repr::Boxed, &value, true);
+            lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
+            value = group.reread_emitted(ctx, value_root);
+        }
+        let lhs = group.reread_emitted(ctx, lhs_root);
 
-    // A declared string type is permission to select this lowering, not proof
-    // that the slot contains a string. Use the same inline tag dispatch for
-    // canonical and ordinary boxed locals: this keeps the true-string append
-    // arm direct and makes the annotation-lie arm choose the real JS `+`.
-    lower_tag_dispatched_str_self_append(ctx, local_id, rhs, &target)
+        // Only a heap string grows in place, by a value that needs no
+        // conversion. The full `+` decides everything else.
+        let append_idx = ctx.new_block("strapp.append");
+        let other_idx = ctx.new_block("strapp.other");
+        let merge_idx = ctx.new_block("strapp.merge");
+        let append_label = ctx.block_label(append_idx);
+        let other_label = ctx.block_label(other_idx);
+        let merge_label = ctx.block_label(merge_idx);
+        let lhs_bits = ctx.block().bitcast_double_to_i64(&lhs);
+        let value_bits = ctx.block().bitcast_double_to_i64(&value);
+        let other = emit_value_needs_conversion(ctx, &value_bits);
+        let blk = ctx.block();
+        let tag = blk.lshr(I64, &lhs_bits, "48");
+        // Emitted inline for speed; `value/string_word.rs` is the runtime's copy.
+        let is_heap = blk.icmp_eq(I64, &tag, crate::nanbox::STRING_TAG_TOP16_I64);
+        let grows = blk.select(I1, &other, I1, "false", &is_heap);
+        blk.cond_br(&grows, &append_label, &other_label);
+
+        ctx.current_block = append_idx;
+        let operands = [lhs.clone(), value.clone()].map(ConcatPartArg::Value);
+        let appended = emit_operand_slots_call(ctx, "js_string_append_chain", &operands);
+        let append_pred = ctx.block().label.clone();
+        ctx.block().br(&merge_label);
+
+        ctx.current_block = other_idx;
+        // The conversion of an object can run code that appends to `s`.
+        crate::expr::emit_string_addref_if_heap_string(ctx, &lhs);
+        let added = ctx.block().call(
+            DOUBLE,
+            "js_string_concat_box",
+            &[(DOUBLE, &lhs), (DOUBLE, &value)],
+        );
+        let other_pred = ctx.block().label.clone();
+        ctx.block().br(&merge_label);
+
+        ctx.current_block = merge_idx;
+        let result = ctx
+            .block()
+            .phi(DOUBLE, &[(&appended, &append_pred), (&added, &other_pred)]);
+        target.store(ctx, &result)?;
+        Ok(result)
+    })
 }
 
 /// The length of the heap string in `value`; 0 for any other value.
@@ -250,52 +309,110 @@ fn append_part_may_collect(ctx: &FnCtx<'_>, part: &Expr) -> bool {
     operand_may_collect(ctx, part) || chain_part_needs_default_primitive(ctx, part)
 }
 
-/// Lower `str = str + a + b + ...` without allocating the `a + b + ...`
-/// suffix first. The first array element is an owner read of `str`, so it
-/// retains the unique-string bit; the runtime either grows that value in
-/// place or allocates the complete result once.
-pub(crate) fn lower_string_self_append_chain(
+/// Which `+` takes `s` in an append of several operands.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum AppendOrder {
+    /// `s = s + a + b`: the first `+`.
+    LeftFirst,
+    /// `s += a + b`: the last one, after the operands are one string.
+    RightFirst,
+}
+
+/// Lower an append of `suffix` to `s`, whose result is a string. `s` is an
+/// owner read, so it retains the unique-string bit; the runtime either grows
+/// that value in place or allocates the complete result once.
+pub(crate) fn lower_string_append_parts(
     ctx: &mut FnCtx<'_>,
     local_id: u32,
-    suffix_parts: &[&Expr],
+    suffix: &[&Expr],
+    order: AppendOrder,
 ) -> Result<String> {
-    debug_assert!(suffix_parts.len() >= 2);
-    debug_assert!(suffix_parts.len() < CONCAT_CHAIN_MAX_PARTS);
+    concat_operand::with_chain_operands(suffix, || {
+        lower_marked_append_parts(ctx, local_id, suffix, order)
+    })
+}
+
+fn lower_marked_append_parts(
+    ctx: &mut FnCtx<'_>,
+    local_id: u32,
+    suffix: &[&Expr],
+    order: AppendOrder,
+) -> Result<String> {
+    debug_assert!(suffix.len() >= 2);
+    debug_assert!(suffix.len() < CONCAT_CHAIN_MAX_PARTS);
+    const CONVERT: &str = "js_to_primitive_default_for_add";
 
     let target = StringAppendTarget::for_local(ctx, local_id)
-        .ok_or_else(|| anyhow!("string self-append chain: local {} not in scope", local_id))?;
+        .ok_or_else(|| anyhow!("string append: local {} not in scope", local_id))?;
     let lhs = target.load(ctx)?;
-    let lhs_collects = suffix_parts
+    let collects: Vec<bool> = suffix
         .iter()
-        .any(|part| append_part_may_collect(ctx, part));
-    let mut length = length_before_rhs(ctx, local_id, &lhs, suffix_parts, append_part_may_collect);
+        .map(|part| append_part_may_collect(ctx, part))
+        .collect();
+    let mut length = length_before_rhs(ctx, local_id, &lhs, suffix, append_part_may_collect);
     let converts_lhs = chain_part_needs_default_primitive(ctx, &Expr::LocalGet(local_id));
+    let converts: Vec<bool> = suffix
+        .iter()
+        .map(|part| chain_part_needs_default_primitive(ctx, part))
+        .collect();
+    let suffix: Vec<&Expr> = suffix
+        .iter()
+        .map(|part| chain_part_without_redundant_coerce(ctx, part))
+        .collect();
+    let last = suffix.len() - 1;
+    // `a + b` evaluates both before it converts either.
+    let first_pair = order == AppendOrder::RightFirst && converts[0];
 
-    with_rooted_group(ctx, suffix_parts.len() + 1, |ctx, group| {
-        let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, lhs_collects);
-        let mut suffix_roots = Vec::with_capacity(suffix_parts.len());
-        for (index, part) in suffix_parts.iter().enumerate() {
-            let later_collects = suffix_parts[index + 1..]
-                .iter()
-                .any(|later| append_part_may_collect(ctx, later));
-            let converts = chain_part_needs_default_primitive(ctx, part);
+    with_rooted_group(ctx, suffix.len() + 1, |ctx, group| {
+        let mut lhs_root = group.adopt_emitted(
+            ctx,
+            Repr::Boxed,
+            &lhs,
+            collects.contains(&true) || converts_lhs,
+        );
+        let mut roots = Vec::with_capacity(suffix.len());
+        for (index, part) in suffix.iter().enumerate() {
+            let keep = collects[index + 1..].contains(&true) || length.is_some() || converts_lhs;
             let mut value = lower_expr(ctx, part)?;
-            // Each `+` converts its operand before the next one is evaluated.
-            if converts {
-                value = emit_convert_tested(ctx, &value, "js_to_primitive_default_for_add", true);
+            if index == 0 && first_pair {
+                roots.push(group.adopt_emitted(ctx, Repr::Boxed, &value, true));
+                continue;
             }
-            let protect = later_collects || length.is_some();
-            let first = index == 0 && converts_lhs;
-            suffix_roots.push(group.adopt(ctx, part, &value, protect || first));
-            // The first `+` converts `s` after it has evaluated its right
-            // operand, which is a string: `s` is not known to be one.
-            if first {
+            let keep = keep
+                && !is_chain_literal(part)
+                && !crate::rooting::expr_is_inert_primitive(ctx, part);
+            if index == 1 && first_pair {
+                let second = group.adopt_emitted(ctx, Repr::Boxed, &value, true);
+                let first = group.reread_emitted(ctx, roots[0]);
+                let first = emit_convert_tested(ctx, &first, CONVERT, !converts[1]);
+                roots[0] = group.adopt_emitted(ctx, Repr::Boxed, &first, true);
+                value = group.reread_emitted(ctx, second);
+                if converts[1] {
+                    value = emit_convert_tested(ctx, &value, CONVERT, false);
+                    let second = group.adopt_emitted(ctx, Repr::Boxed, &value, true);
+                    let first = group.reread_emitted(ctx, roots[0]);
+                    emit_symbol_check_tested(ctx, &first);
+                    value = group.reread_emitted(ctx, second);
+                    emit_symbol_check_tested(ctx, &value);
+                }
+            } else if converts[index] {
+                // Each `+` converts its operand before the next one is evaluated.
+                value = emit_convert_tested(ctx, &value, CONVERT, true);
+            }
+            roots.push(group.adopt_emitted(ctx, Repr::Boxed, &value, keep));
+            // The `+` that takes `s` converts it after its right operand, which
+            // is a string: `s` is not known to be one.
+            let takes_lhs = match order {
+                AppendOrder::LeftFirst => 0,
+                AppendOrder::RightFirst => last,
+            };
+            if index == takes_lhs && converts_lhs {
                 if let Some(length) = &length {
                     lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
                 }
                 let lhs = group.reread_emitted(ctx, lhs_root);
-                let lhs = emit_convert_tested(ctx, &lhs, "js_to_primitive_default_for_add", true);
-                lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, protect);
+                let lhs = emit_convert_tested(ctx, &lhs, CONVERT, true);
+                lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, true);
                 length = length.map(|_| heap_string_length(ctx, &lhs));
             }
         }
@@ -303,12 +420,15 @@ pub(crate) fn lower_string_self_append_chain(
             lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
         }
 
-        let mut values = Vec::with_capacity(suffix_parts.len() + 1);
-        values.push(group.reread_emitted(ctx, lhs_root));
-        for root in suffix_roots {
-            values.push(group.reread(ctx, root)?);
+        let mut operands = Vec::with_capacity(suffix.len() + 1);
+        operands.push(ConcatPartArg::Value(group.reread_emitted(ctx, lhs_root)));
+        for (part, root) in suffix.iter().zip(roots) {
+            operands.push(match chain_literal_part(ctx, part) {
+                Some(literal) => ConcatPartArg::Literal(literal),
+                None => ConcatPartArg::Value(group.reread_emitted(ctx, root)),
+            });
         }
-        let result = emit_string_append_chain(ctx, &values);
+        let result = emit_operand_slots_call(ctx, "js_string_append_chain", &operands);
         target.store(ctx, &result)?;
         Ok(result)
     })
@@ -413,236 +533,6 @@ pub(crate) fn str_operand_handle_tag_dispatched(
     ctx.current_block = merge_idx;
     ctx.block()
         .phi(I64, &[(&h_heap, &heap_pred), (&h_cold, &cold_pred)])
-}
-
-/// `s += rhs` for a local selected from a declared string type. Runtime tags,
-/// not the annotation, choose the actual `+` operator (#7841). Canonical-Str locals and
-/// ordinary boxed locals both use this inline dispatch, so disabling representation
-/// selection cannot introduce a wrong answer.
-///
-/// - **both heap** (`STRING_TAG` on both sides): `and POINTER_MASK` →
-///   `js_string_append(h, h)` → `or STRING_TAG` — the hot accumulator-loop
-///   arm; keeps the refcount==1 in-place append (every alias demote site is
-///   untouched by this phase, so `let b = a` still demotes first).
-/// - **both strings, SSO involved**: `js_string_concat_box(box, box)` —
-///   SSO-aware pairwise concat, assembles ≤5-byte ASCII results inline and
-///   never mutates in place. No per-op heap materialization of SSO bits
-///   (RFC §4 "short-string values stay by-value").
-/// - **anything else** (a lying `string` annotation):
-///   `js_dynamic_string_or_number_add`, without any prior ToString coercion.
-fn lower_tag_dispatched_str_self_append(
-    ctx: &mut FnCtx<'_>,
-    local_id: u32,
-    rhs: &Expr,
-    target: &StringAppendTarget,
-) -> Result<String> {
-    use crate::nanbox::{
-        POINTER_MASK_I64, POINTER_TAG_TOP16_I64 as TAG_POINTER,
-        SHORT_STRING_TAG_TOP16_I64 as TAG_SSO_STR, STRING_TAG_TOP16_I64 as TAG_HEAP_STR,
-    };
-
-    if !is_string_expr(ctx, rhs) {
-        // Snapshot lhs before evaluating rhs, as compound assignment requires.
-        // Test the destination tag (and the rhs object-pointer tag) before any
-        // ToString call. A pointer rhs needs Add's default-hint ToPrimitive, so
-        // it joins the dynamic arm; primitive rhs values keep the old direct
-        // coercion + in-place append sequence.
-        let lhs_box = target.load(ctx)?;
-        let protect_lhs = operand_may_collect(ctx, rhs);
-        let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs], operand_may_collect);
-        return with_rooted_group(ctx, 0, |ctx, group| {
-            let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
-            let mut rhs_box = lower_expr(ctx, rhs)?;
-            if let Some(length) = &length {
-                let rhs_root = group.adopt_emitted(ctx, Repr::Boxed, &rhs_box, true);
-                lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
-                rhs_box = group.reread_emitted(ctx, rhs_root);
-            }
-            let lhs_box = group.reread_emitted(ctx, lhs_root);
-            let bits_d = ctx.block().bitcast_double_to_i64(&lhs_box);
-            let tag_d = ctx.block().lshr(I64, &bits_d, "48");
-            let d_heap = ctx.block().icmp_eq(I64, &tag_d, TAG_HEAP_STR);
-
-            let dheap_idx = ctx.new_block("strapp.dheap");
-            let append_idx = ctx.new_block("strapp.append");
-            let dynamic_idx = ctx.new_cold_block("strapp.dynamic");
-            let merge_idx = ctx.new_block("strapp.merge");
-            let dheap_label = ctx.block_label(dheap_idx);
-            let append_label = ctx.block_label(append_idx);
-            let dynamic_label = ctx.block_label(dynamic_idx);
-            let merge_label = ctx.block_label(merge_idx);
-            ctx.block().cond_br(&d_heap, &dheap_label, &dynamic_label);
-
-            ctx.current_block = dheap_idx;
-            let bits_r = ctx.block().bitcast_double_to_i64(&rhs_box);
-            let tag_r = ctx.block().lshr(I64, &bits_r, "48");
-            let r_pointer = ctx.block().icmp_eq(I64, &tag_r, TAG_POINTER);
-            ctx.block()
-                .cond_br(&r_pointer, &dynamic_label, &append_label);
-
-            ctx.current_block = append_idx;
-            let r_handle = ctx
-                .block()
-                .call(I64, "js_jsvalue_to_string", &[(DOUBLE, &rhs_box)]);
-            // The coercion can collect. If rhs evaluation needed an old-value
-            // root, re-read it; otherwise rhs was inert and the local slot is
-            // still the same value, so reload its GC-updated bits directly.
-            let lhs_after_coercion = if protect_lhs {
-                group.reread_emitted(ctx, lhs_root)
-            } else {
-                target.load(ctx)?
-            };
-            let bits_d_after = ctx.block().bitcast_double_to_i64(&lhs_after_coercion);
-            let h_d = ctx.block().and(I64, &bits_d_after, POINTER_MASK_I64);
-            let h_new = ctx.block().call(
-                I64,
-                "js_string_append_known_heap",
-                &[(I64, &h_d), (I64, &r_handle)],
-            );
-            let box_append = nanbox_string_inline(ctx.block(), &h_new);
-            let append_pred = ctx.block().label.clone();
-            ctx.block().br(&merge_label);
-
-            ctx.current_block = dynamic_idx;
-            // The conversion of an object can run code that appends to `s`.
-            crate::expr::emit_string_addref_if_heap_string(ctx, &lhs_box);
-            let box_dynamic = ctx.block().call(
-                DOUBLE,
-                "js_dynamic_string_or_number_add",
-                &[(DOUBLE, &lhs_box), (DOUBLE, &rhs_box)],
-            );
-            let dynamic_pred = ctx.block().label.clone();
-            ctx.block().br(&merge_label);
-
-            ctx.current_block = merge_idx;
-            let new_box = ctx.block().phi(
-                DOUBLE,
-                &[(&box_append, &append_pred), (&box_dynamic, &dynamic_pred)],
-            );
-            target.store(ctx, &new_box)?;
-            Ok(new_box)
-        });
-    }
-
-    // Proven-string rhs. Compound assignment still snapshots lhs before rhs;
-    // a collecting rhs therefore gets a temporary root for that old value.
-    //
-    // Arm layout — the load-bearing property is that a HEAP destination
-    // ALWAYS reaches `js_string_append` (whose refcount==1 in-place path is
-    // what makes accumulator loops amortized O(n)). Routing a heap-dest /
-    // SSO-rhs iteration through `js_string_concat_box` instead would copy
-    // the whole accumulator every time a ≤5-byte part arrives — O(n²).
-    //
-    //   dest heap, rhs heap  → append(h, h)                 (hot, no calls)
-    //   dest heap, rhs SSO   → unified(rhs), append(h, h)   (still in-place)
-    //   dest heap, rhs lie   → dynamic `+`                  (cold)
-    //   dest other           → js_string_concat_box          (SSO-aware and
-    //                          total: lies delegate to dynamic `+`)
-    let lhs_box = target.load(ctx)?;
-    let protect_lhs = operand_may_collect(ctx, rhs);
-    let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs], operand_may_collect);
-    with_rooted_group(ctx, 0, |ctx, group| {
-        let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
-        let mut rhs_box = lower_expr(ctx, rhs)?;
-        if let Some(length) = &length {
-            let rhs_root = group.adopt_emitted(ctx, Repr::Boxed, &rhs_box, true);
-            lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
-            rhs_box = group.reread_emitted(ctx, rhs_root);
-        }
-        let lhs_box = group.reread_emitted(ctx, lhs_root);
-        let bits_d = ctx.block().bitcast_double_to_i64(&lhs_box);
-        let bits_r = ctx.block().bitcast_double_to_i64(&rhs_box);
-        let tag_d = ctx.block().lshr(I64, &bits_d, "48");
-        let tag_r = ctx.block().lshr(I64, &bits_r, "48");
-        let d_heap = ctx.block().icmp_eq(I64, &tag_d, TAG_HEAP_STR);
-
-        let dheap_idx = ctx.new_block("strapp.dheap");
-        let heap_idx = ctx.new_block("strapp.heap");
-        let rnotheap_idx = ctx.new_block("strapp.rnotheap");
-        let rsso_idx = ctx.new_block("strapp.rsso");
-        let dynamic_idx = ctx.new_cold_block("strapp.dynamic");
-        let dother_idx = ctx.new_block("strapp.dother");
-        let merge_idx = ctx.new_block("strapp.merge");
-        let dheap_label = ctx.block_label(dheap_idx);
-        let heap_label = ctx.block_label(heap_idx);
-        let rnotheap_label = ctx.block_label(rnotheap_idx);
-        let rsso_label = ctx.block_label(rsso_idx);
-        let dynamic_label = ctx.block_label(dynamic_idx);
-        let dother_label = ctx.block_label(dother_idx);
-        let merge_label = ctx.block_label(merge_idx);
-        ctx.block().cond_br(&d_heap, &dheap_label, &dother_label);
-
-        // The load-bearing hot arm remains exactly one tag check followed by
-        // raw handle masks and the in-place append call.
-        ctx.current_block = dheap_idx;
-        let r_heap = ctx.block().icmp_eq(I64, &tag_r, TAG_HEAP_STR);
-        ctx.block().cond_br(&r_heap, &heap_label, &rnotheap_label);
-
-        ctx.current_block = heap_idx;
-        let h_d = ctx.block().and(I64, &bits_d, POINTER_MASK_I64);
-        let h_r = ctx.block().and(I64, &bits_r, POINTER_MASK_I64);
-        let h_new = ctx.block().call(
-            I64,
-            "js_string_append_known_heap",
-            &[(I64, &h_d), (I64, &h_r)],
-        );
-        let box_heap = nanbox_string_inline(ctx.block(), &h_new);
-        let heap_pred = ctx.block().label.clone();
-        ctx.block().br(&merge_label);
-
-        ctx.current_block = rnotheap_idx;
-        let r_sso = ctx.block().icmp_eq(I64, &tag_r, TAG_SSO_STR);
-        ctx.block().cond_br(&r_sso, &rsso_label, &dynamic_label);
-
-        ctx.current_block = rsso_idx;
-        let r_handle = unbox_str_handle(ctx.block(), &rhs_box);
-        let lhs_after_materialize = if protect_lhs {
-            group.reread_emitted(ctx, lhs_root)
-        } else {
-            target.load(ctx)?
-        };
-        let bits_d_after = ctx.block().bitcast_double_to_i64(&lhs_after_materialize);
-        let h_d_after = ctx.block().and(I64, &bits_d_after, POINTER_MASK_I64);
-        let h_sso = ctx.block().call(
-            I64,
-            "js_string_append_known_heap",
-            &[(I64, &h_d_after), (I64, &r_handle)],
-        );
-        let box_sso = nanbox_string_inline(ctx.block(), &h_sso);
-        let rsso_pred = ctx.block().label.clone();
-        ctx.block().br(&merge_label);
-
-        ctx.current_block = dynamic_idx;
-        let box_dynamic = ctx.block().call(
-            DOUBLE,
-            "js_dynamic_string_or_number_add",
-            &[(DOUBLE, &lhs_box), (DOUBLE, &rhs_box)],
-        );
-        let dynamic_pred = ctx.block().label.clone();
-        ctx.block().br(&merge_label);
-
-        ctx.current_block = dother_idx;
-        let box_other = ctx.block().call(
-            DOUBLE,
-            "js_string_concat_box",
-            &[(DOUBLE, &lhs_box), (DOUBLE, &rhs_box)],
-        );
-        let dother_pred = ctx.block().label.clone();
-        ctx.block().br(&merge_label);
-
-        ctx.current_block = merge_idx;
-        let new_box = ctx.block().phi(
-            DOUBLE,
-            &[
-                (&box_heap, &heap_pred),
-                (&box_sso, &rsso_pred),
-                (&box_dynamic, &dynamic_pred),
-                (&box_other, &dother_pred),
-            ],
-        );
-        target.store(ctx, &new_box)?;
-        Ok(new_box)
-    })
 }
 
 /// Lower a static `s1 + s2` string concatenation. Both operands must
@@ -754,21 +644,27 @@ pub(crate) fn flatten_string_add_chain<'a>(
     Some(parts)
 }
 
-/// Lower a flat parts list to a single `js_string_concat_parts` call.
-/// Each part is lowered to its NaN-boxed value, then stored into a
-/// stack-allocated `[CONCAT_CHAIN_MAX_PARTS x double]` buffer; we pass
-/// the base pointer + N to the runtime helper, which produces a single
-/// allocation containing the entire concatenated result.
+/// May the flattened `p1 + p2 + … + pN` chain be handed to
+/// `js_string_concat_parts`, which formats EVERY part as a string? (#7837)
 ///
-/// The buffer is fixed-size (always sized to MAX_PARTS) and hoisted to
-/// the function entry block via `alloca_entry_array`. A non-entry-block
-/// alloca lowers to a runtime `sub %rsp, N` with no matching restore;
-/// inside a loop body that's a stack leak (issue #167 — same shape that
-/// blew up `buf.readInt32BE` in tight loops). Function-entry allocas
-/// run once at prologue and the slot dominates every reachable use.
-/// One per-function buffer is shared across all chain call sites — fine
-/// because each chain call writes its parts and immediately calls into
-/// the runtime helper before any other call site can clobber the slots.
+/// The fold reproduces the source tree `(((p1 + p2) + p3) …)` only when that
+/// tree really is all-concat. Exactly one node can fail that: `p1 + p2`. If
+/// either of those is genuinely a string the node concatenates, its result is
+/// a string, and every later `+` concatenates too, whatever the later parts
+/// hold. If neither is, the node may be a numeric ADD — and then
+/// `const a: string = (42 as any), b: string = (99 as any); a + b + "x"` is
+/// `"141x"` in Node while the fold prints `"4299x"`.
+///
+/// So the head pair needs a proof, not an annotation. A chain that fails this
+/// simply falls through to the pairwise lowering, where `js_string_concat_box`
+/// resolves each node from the runtime tags.
+pub(crate) fn chain_fold_is_sound(ctx: &FnCtx<'_>, parts: &[&Expr]) -> bool {
+    parts
+        .iter()
+        .take(2)
+        .any(|p| crate::type_analysis::string_value_is_runtime_guaranteed(ctx, p))
+}
+
 /// Drop a `ToString` wrapper the parts entry's own formatting makes redundant.
 ///
 /// The template desugaring wraps every substitution in `TemplateStringCoerce` so it is
@@ -1089,6 +985,11 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
 /// for a literal. The buffer is hoisted to the entry block like the chain's
 /// (issue #167).
 pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartArg]) -> String {
+    emit_operand_slots_call(ctx, "js_string_concat_parts", parts)
+}
+
+/// Call `entry` with `parts` in a buffer of operand slots.
+fn emit_operand_slots_call(ctx: &mut FnCtx<'_>, entry: &str, parts: &[ConcatPartArg]) -> String {
     debug_assert!(parts.len() >= 2);
     debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
     let n = parts.len();
@@ -1111,33 +1012,5 @@ pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartA
     }
     let base_i64 = blk.next_reg();
     blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
-    blk.call(
-        DOUBLE,
-        "js_string_concat_parts",
-        &[(I64, &base_i64), (I32, &n.to_string())],
-    )
-}
-
-/// Emit the shared parts buffer for an accumulator chain. `parts[0]` is the
-/// binding's owner read rather than an ordinary `LocalGet`, which is what lets
-/// the runtime preserve unique ownership across loop iterations.
-fn emit_string_append_chain(ctx: &mut FnCtx<'_>, parts: &[String]) -> String {
-    debug_assert!(parts.len() >= 3);
-    debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
-
-    let n = parts.len();
-    let buf_reg = ctx.func.alloca_entry_array(DOUBLE, CONCAT_CHAIN_MAX_PARTS);
-    let blk = ctx.block();
-    for (i, val) in parts.iter().enumerate() {
-        let slot = blk.gep(DOUBLE, &buf_reg, &[(I64, &i.to_string())]);
-        blk.store(DOUBLE, val, &slot);
-    }
-    let base_i64 = blk.next_reg();
-    blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));
-    let result_handle = blk.call(
-        I64,
-        "js_string_append_chain",
-        &[(I64, &base_i64), (I32, &n.to_string())],
-    );
-    nanbox_string_inline(blk, &result_handle)
+    blk.call(DOUBLE, entry, &[(I64, &base_i64), (I32, &n.to_string())])
 }
