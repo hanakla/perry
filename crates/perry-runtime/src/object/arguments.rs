@@ -1457,7 +1457,7 @@ pub unsafe extern "C-unwind" fn js_arguments_bundle_call_spread(
         .is_some_and(|info| {
             info.code == super::global_this::js_function_prototype_call_body as *const u8
         });
-    if intrinsic && crate::array::intrinsic_array_like_iteration(true) {
+    if intrinsic && crate::array::intrinsic_array_like_iteration() {
         let pair = [receiver, bundle];
         if let Some(result) =
             super::native_call_method::run_function_intrinsic(target, "apply", pair.as_ptr(), 2)
