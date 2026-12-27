@@ -1854,6 +1854,29 @@ pub(crate) fn receiver_pristine(recv: f64) -> bool {
     }
 }
 
+/// Is every property `recv` can read by name a builtin that the program left
+/// as it was? Then no read of it runs code, `__proto__` apart, and it owns no
+/// method. An element of an array is no name here. `false` when that is not
+/// known, as for every ordinary object and function.
+///
+/// # Safety
+/// `recv` is a NaN-boxed value.
+pub(crate) unsafe fn reads_unchanged_builtins_only(recv: f64) -> bool {
+    #[cfg(feature = "native-host-objects")]
+    if crate::gc::host_active() {
+        return false;
+    }
+    match receiver_fact(recv) {
+        // `undefined` is no property key: an array with a named layout is refused.
+        Some(ReceiverFact::Builtin(BuiltinProto::Array, _)) => {
+            super::builtin_method::array_recv(recv, crate::value::TAG_UNDEFINED).is_some()
+        }
+        Some(ReceiverFact::Builtin(BuiltinProto::Function, _)) => false,
+        Some(ReceiverFact::Builtin(family, own)) => !own && pristine(family),
+        Some(ReceiverFact::Proxy) | None => false,
+    }
+}
+
 /// Is `value` one of the runtime's own builtin method closures?
 pub(crate) fn is_builtin_method(value: f64) -> bool {
     let bits = value.to_bits();

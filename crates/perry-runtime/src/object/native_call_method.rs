@@ -27,6 +27,7 @@ mod own_slot;
 mod patched_proto;
 mod primitive_methods;
 mod proto_dispatch;
+mod receiver_kind;
 mod string_methods;
 pub(crate) use collection_methods::install as install_collection_dispatch;
 pub(crate) use string_methods::install as install_string_dispatch;
@@ -45,6 +46,8 @@ mod missing_member_tests;
 mod namespace_dispatch_names_tests;
 #[cfg(test)]
 mod probe_dispatch_tests;
+#[cfg(test)]
+mod receiver_kind_tests;
 #[cfg(test)]
 /// #8139: `toLocaleString` on an array / typed-array / buffer receiver.
 mod to_locale_string_tests;
@@ -74,6 +77,7 @@ pub(crate) use object_proto::{
 };
 pub(crate) use proto_dispatch::try_dispatch_instance_method_value;
 pub(crate) use proto_dispatch::{fn_proto_receiver_not_callable, throw_fn_proto_not_callable_on};
+use receiver_kind::ReceiverKind;
 pub(crate) use typed_array::typed_array_method_tower;
 
 /// The receiver predicate of a class instance's fast method call
@@ -1185,44 +1189,40 @@ unsafe fn native_call_method_tower_keyed(
     let Some(mut method_name) = key.text else {
         return call_invalid_utf8_method(object, key.bytes, args_ptr, args_len, key.callee_text);
     };
-    // The three arms below answer for a heap cell only.
-    let is_cell = JSValue::from_bits(object.to_bits()).is_pointer();
+    // An arm that answers some kinds of receiver only is asked for those.
+    let kind = ReceiverKind::of(object);
     // An own member of a native namespace (`process.cwd()` on a value): one
-    // read of the member, then its call. No probe below claims such a receiver.
-    if let (true, Some(name)) = (is_cell, key.text) {
-        if let Some(result) =
-            super::native_module::try_namespace_member_call(object, name, args_ptr, args_len)
-        {
-            return result;
-        }
+    // read of the member, then its call.
+    if kind == ReceiverKind::Object
+        && let Some(result) =
+            super::native_module::try_namespace_member_call(object, method_name, args_ptr, args_len)
+    {
+        return result;
     }
-    // A builtin method of a plain Node Buffer (`buffer_dispatch`): no probe
-    // below claims such a receiver, and each costs more than the method.
-    if let (true, Some(name)) = (is_cell, key.text) {
-        if let Some(result) =
-            super::buffer_dispatch::try_plain_buffer_method(object, name, args_ptr, args_len)
-        {
-            return result;
-        }
-    }
-    // R-DECL-CALL: a builtin method of a typed array on its declared chain
-    // (`typed_array_chain::try_declared_chain_call`): as for the plain Buffer
-    // above, no probe below claims such a receiver.
-    if let (true, Some(name)) = (is_cell, key.text) {
-        if let Some(result) =
-            super::typed_array_chain::try_declared_chain_call(object, name, args_ptr, args_len)
-        {
-            return result;
-        }
+    // A builtin method of a plain Node Buffer (`buffer_dispatch`), then of a
+    // typed array on its declared chain (R-DECL-CALL,
+    // `typed_array_chain::try_declared_chain_call`).
+    if kind == ReceiverKind::Bytes
+        && let Some(result) =
+            super::buffer_dispatch::try_plain_buffer_method(object, method_name, args_ptr, args_len)
+                .or_else(|| {
+                    super::typed_array_chain::try_declared_chain_call(
+                        object,
+                        method_name,
+                        args_ptr,
+                        args_len,
+                    )
+                })
+    {
+        return result;
     }
     // A name of `%Object.prototype%` on a Promise, an Error, a typed array or a
     // byte view: one lookup on the receiver's real chain, then the call. Every
     // probe below would repeat a part of that lookup.
-    if is_cell {
-        if let Some(result) = object_proto::call_object_proto_name(object, &key, args_ptr, args_len)
-        {
-            return result;
-        }
+    if matches!(kind, ReceiverKind::Bytes | ReceiverKind::Cell)
+        && let Some(result) = object_proto::call_object_proto_name(object, &key, args_ptr, args_len)
+    {
+        return result;
     }
     if !method_name_ptr.is_null() && method_name_len > 0 {
         let method_name_bytes =
@@ -1242,13 +1242,16 @@ unsafe fn native_call_method_tower_keyed(
     }
     // A function object on its base Function shape: the key's slot on the
     // prototype the shape names decides the call (`function_shape`).
-    if !method_name_ptr.is_null() && method_name_len > 0 {
-        let name = std::slice::from_raw_parts(method_name_ptr as *const u8, method_name_len);
-        if let Some(result) =
-            function_shape::try_function_shape_method_call(object, name, args_ptr, args_len)
-        {
-            return result;
-        }
+    if kind == ReceiverKind::Function
+        && !method_name.is_empty()
+        && let Some(result) = function_shape::try_function_shape_method_call(
+            object,
+            method_name.as_bytes(),
+            args_ptr,
+            args_len,
+        )
+    {
+        return result;
     }
     // PerformanceObserverEntryList is a native namespace receiver, and typed
     // feedback can dispatch its methods before the generic prototype/native-
@@ -1279,20 +1282,19 @@ unsafe fn native_call_method_tower_keyed(
     // [[Prototype]] its shape or its own link names): ONE walk of the shapes
     // from the receiver names the holder and the slot (`class_holder`), for a
     // receiver whose per-object state the tower's probes would not act on.
-    if !method_name_ptr.is_null() && method_name_len > 0 {
-        if let Some(result) =
+    if kind == ReceiverKind::Object
+        && let Some(result) =
             class_holder::try_class_holder_fast_dispatch(object, &key, args_ptr, args_len)
-        {
-            return result;
-        }
+    {
+        return result;
     }
     // #10522: `t.unref()` & co. on a pristine timer handle; the guard proves the
     // tower would resolve the family's own native method (`timer::handle_object`).
-    if !method_name_ptr.is_null() {
-        let name = std::slice::from_raw_parts(method_name_ptr as *const u8, method_name_len);
-        if let Some(result) = crate::timer::try_timer_method_fast_dispatch(object, name) {
-            return result;
-        }
+    if kind == ReceiverKind::Object
+        && let Some(result) =
+            crate::timer::try_timer_method_fast_dispatch(object, method_name.as_bytes())
+    {
+        return result;
     }
 
     let root_scope = crate::gc::RuntimeHandleScope::new();
@@ -1330,7 +1332,7 @@ unsafe fn native_call_method_tower_keyed(
     // Calls with no observable arguments can skip the split lookup. They
     // still perform the deferred namespace's [[Get]], never slot-only native
     // dispatch. Reuse this tower's receiver/argv roots across module evaluation.
-    if super::deferred_namespace::is_deferred(object()) {
+    if kind == ReceiverKind::Object && super::deferred_namespace::is_deferred(object()) {
         let name = method_name.as_bytes().to_vec();
         let function = super::method_call::spec_get_value(object(), &name);
         let function = root_scope.root_nanbox_f64(function);
@@ -1422,7 +1424,13 @@ unsafe fn native_call_method_tower_keyed(
     // again. The arms answer by name only where no read can be observed. A
     // Proxy receiver has its own arm; a private or symbol member's internal
     // alias is not a property key.
-    let read_code = if crate::proxy_hooks::proxy_is_proxy(object()) == 0 {
+    //
+    // No read of a receiver that reads unchanged builtins only runs code, and
+    // it has no own method either.
+    let builtins_only = !matches!(kind, ReceiverKind::Object | ReceiverKind::Function)
+        && method_name != "__proto__"
+        && crate::object::builtin_proto::reads_unchanged_builtins_only(object());
+    let read_code = if !builtins_only && crate::proxy_hooks::proxy_is_proxy(object()) == 0 {
         member_get_code(object(), method_name.as_bytes())
     } else {
         None
@@ -1455,7 +1463,7 @@ unsafe fn native_call_method_tower_keyed(
     // authoritative rather than falling back to the original class vtable.
     // #9502: an evaluated class's chain has the same precedence because two
     // instances with the same template id can inherit different parent methods.
-    if jsval().is_pointer() {
+    if kind == ReceiverKind::Object {
         let candidate = jsval().as_pointer::<ObjectHeader>() as usize;
         if crate::value::addr_class::is_above_handle_band(candidate)
             && crate::object::is_valid_obj_ptr(candidate as *const u8)
@@ -1521,7 +1529,7 @@ unsafe fn native_call_method_tower_keyed(
     // serializer) is answered by its module's dispatcher. A module's own object
     // was answered above. The result is returned as it is, `undefined`
     // included: asking again would run a void method twice.
-    if jsval().is_pointer()
+    if kind == ReceiverKind::Object
         && !method_name.starts_with("__perry_")
         && !is_namespace_inherited_method(method_name)
     {
@@ -1583,12 +1591,14 @@ unsafe fn native_call_method_tower_keyed(
     // call on a type-erased receiver lands here — dispatch the covered surface
     // to the natives (shape-probed for the native form, hidden backing for the
     // subclass) before the generic field-scan misses.
-    if let Some(result) = crate::url_hooks::try_url_search_params_dynamic_dispatch(
-        object(),
-        method_name,
-        args_ptr,
-        args_len,
-    ) {
+    if kind == ReceiverKind::Object
+        && let Some(result) = crate::url_hooks::try_url_search_params_dynamic_dispatch(
+            object(),
+            method_name,
+            args_ptr,
+            args_len,
+        )
+    {
         return result;
     }
     // Generic `Array.prototype` mutators borrowed onto a plain array-like
@@ -1603,7 +1613,8 @@ unsafe fn native_call_method_tower_keyed(
     if matches!(
         method_name,
         "pop" | "shift" | "push" | "unshift" | "reverse" | "splice" | "sort" | "concat"
-    ) {
+    ) && matches!(kind, ReceiverKind::Object | ReceiverKind::Function)
+    {
         if let Some(result) =
             crate::array::try_object_arraylike_mutator(object(), method_name, args_ptr, args_len)
         {
@@ -1682,7 +1693,8 @@ unsafe fn native_call_method_tower_keyed(
             | "slice"
             | "sort"
             | "concat"
-    ) {
+    ) && matches!(kind, ReceiverKind::Object | ReceiverKind::Function)
+    {
         if let Some(result) =
             crate::array::try_array_proto_chain_method(object(), method_name, args_ptr, args_len)
         {
@@ -1714,17 +1726,9 @@ unsafe fn native_call_method_tower_keyed(
         }
     }
 
-    {
-        let raw_addr = if jsval().is_pointer() {
-            crate::value::js_nanbox_get_pointer(object()) as usize
-        } else {
-            0
-        };
-        // Fetch, stream, and other runtime objects use small tagged handles that
-        // are pointer-shaped but not heap allocations. Avoid asking the closure
-        // probe to dereference those handles as addresses.
-        if crate::value::addr_class::is_above_handle_band(raw_addr)
-            && crate::closure::is_closure_ptr(raw_addr)
+    if kind == ReceiverKind::Function {
+        let raw_addr = crate::value::js_nanbox_get_pointer(object()) as usize;
+        if crate::closure::is_closure_ptr(raw_addr)
             && !crate::closure::closure_is_key_deleted(raw_addr, method_name)
         {
             // #10045: own overrides (including AsyncResource.bind) beat the
@@ -1951,7 +1955,7 @@ unsafe fn native_call_method_tower_keyed(
     // user method and falls through to the native arms — dispatching it by
     // name again is how an earlier attempt recursed until the stack ran out.
     // A primitive has no own property to ask for.
-    if jsval().is_pointer() {
+    if !builtins_only && jsval().is_pointer() {
         if let Some(result) = crate::object::own_override::call_own_user_method(
             object,
             method_name,
@@ -1968,7 +1972,9 @@ unsafe fn native_call_method_tower_keyed(
     // `F.prototype` (OrdinaryCreateFromConstructor), a relinked view) does
     // not read its kind's builtins, and the kind dispatchers below answer by
     // NAME: the call is `Call(Get(recv, name), recv, args)`.
-    if let Some(result) = relinked_byte_view_call(object(), method_name, refreshed_args) {
+    if kind == ReceiverKind::Bytes
+        && let Some(result) = relinked_byte_view_call(object(), method_name, refreshed_args)
+    {
         return result;
     }
 
@@ -1988,7 +1994,10 @@ unsafe fn native_call_method_tower_keyed(
         return call_builtin_object_proto_method(object(), method_name, &refreshed_args());
     }
 
-    if let Some(r) = primitive_methods::dispatch_primitive(
+    if !matches!(
+        kind,
+        ReceiverKind::Array | ReceiverKind::Collection | ReceiverKind::Bytes
+    ) && let Some(r) = primitive_methods::dispatch_primitive(
         &root_scope,
         &object_handle,
         &arg_handles,
@@ -2003,21 +2012,26 @@ unsafe fn native_call_method_tower_keyed(
         return r;
     }
 
-    if let Some(r) = string_methods::dispatch_string(
-        &root_scope,
-        &object_handle,
-        &arg_handles,
-        object(),
-        method_name,
-        method_name_ptr,
-        method_name_len,
-        args_ptr,
-        args_len,
-    ) {
+    if matches!(kind, ReceiverKind::Primitive | ReceiverKind::Object)
+        && let Some(r) = string_methods::dispatch_string(
+            &root_scope,
+            &object_handle,
+            &arg_handles,
+            object(),
+            method_name,
+            method_name_ptr,
+            method_name_len,
+            args_ptr,
+            args_len,
+        )
+    {
         return r;
     }
 
-    if let Some(r) = handle_methods::dispatch_handle(
+    if matches!(
+        kind,
+        ReceiverKind::Handle | ReceiverKind::Object | ReceiverKind::Array | ReceiverKind::Bytes
+    ) && let Some(r) = handle_methods::dispatch_handle(
         &root_scope,
         &object_handle,
         &arg_handles,
@@ -2030,26 +2044,29 @@ unsafe fn native_call_method_tower_keyed(
         return r;
     }
 
-    if let Some(r) = collection_methods::dispatch_map_set(
-        &root_scope,
-        &object_handle,
-        &arg_handles,
-        object(),
-        method_name,
-        method_name_ptr,
-        method_name_len,
-        args_ptr,
-        args_len,
-    ) {
+    if matches!(kind, ReceiverKind::Object | ReceiverKind::Collection)
+        && let Some(r) = collection_methods::dispatch_map_set(
+            &root_scope,
+            &object_handle,
+            &arg_handles,
+            object(),
+            method_name,
+            method_name_ptr,
+            method_name_len,
+            args_ptr,
+            args_len,
+        )
+    {
         return r;
     }
 
-    if jsval().is_pointer() {
-        if let Some(r) =
-            collection_methods::call_undeclared_member(object(), &key, method_name, refreshed_args)
-        {
-            return r;
-        }
+    if kind == ReceiverKind::Collection {
+        return collection_methods::call_undeclared_member(
+            object(),
+            &key,
+            method_name,
+            refreshed_args,
+        );
     }
 
     if let Some(r) = common_methods::dispatch_common(

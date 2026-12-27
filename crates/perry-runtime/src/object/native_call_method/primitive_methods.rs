@@ -494,6 +494,14 @@ pub(super) unsafe fn dispatch_primitive(
         }
     }
 
+    // The arms below answer cells of their own kinds and primitives.
+    if matches!(
+        ReceiverKind::of(object),
+        ReceiverKind::Object | ReceiverKind::Function
+    ) {
+        return None;
+    }
+
     // #5142: a promise can carry user-attached own expando methods.
     // @tanstack/query-core's `pendingThenable()` stores `resolve`/`reject`
     // closures on the thenable and invokes them as `thenable.resolve(value)`;

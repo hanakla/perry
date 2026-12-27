@@ -48,17 +48,21 @@ pub(super) unsafe fn call_inherited_user_method(
     method_name: &str,
     args: impl FnOnce() -> Vec<f64>,
 ) -> Option<f64> {
-    let addr = (object.to_bits() & 0x0000_FFFF_FFFF_FFFF) as usize;
+    let addr = |value: f64| (value.to_bits() & crate::value::POINTER_MASK) as usize;
+    super::super::prototype_chain::object_static_prototype(addr(object))?;
+    let receiver = root_scope.root_nanbox_f64(object);
     let key = crate::string::js_string_from_bytes(method_name.as_ptr(), method_name.len() as u32);
     if key.is_null() {
         return None;
     }
-    let method = super::super::prototype_chain::resolve_inherited_field(addr, key)?;
-    if !crate::array::value_is_own_user_method(f64::from_bits(method.bits()), method_name) {
+    let method = super::super::prototype_chain::resolve_inherited_field(
+        addr(receiver.get_nanbox_f64()),
+        key,
+    )?;
+    let method = root_scope.root_nanbox_f64(f64::from_bits(method.bits()));
+    if !crate::array::value_is_own_user_method(method.get_nanbox_f64(), method_name) {
         return None;
     }
-    let method = root_scope.root_nanbox_f64(f64::from_bits(method.bits()));
-    let receiver = root_scope.root_nanbox_f64(object);
     let bound = crate::closure::clone_closure_rebind_this(
         method.get_nanbox_u64(),
         receiver.get_nanbox_f64(),
@@ -76,28 +80,20 @@ pub(super) unsafe fn call_inherited_user_method(
 /// an ordinary method call: the receiver's real `Get` (its chain reaches
 /// `Object.prototype`), never a silent `undefined`. `size` is one: an accessor
 /// of the prototype, whose Number is not callable.
+///
+/// # Safety
+/// `object` is a Map or a Set.
 pub(super) unsafe fn call_undeclared_member(
     object: f64,
     key: &super::class_holder::MethodKey<'_>,
     method_name: &str,
     args: impl FnOnce() -> Vec<f64>,
-) -> Option<f64> {
-    if !JSValue::from_bits(object.to_bits()).is_pointer() {
-        return None;
-    }
-    let addr = (object.to_bits() & crate::value::POINTER_MASK) as usize;
-    if !crate::value::addr_class::is_above_handle_band(addr)
-        || !(crate::map::is_registered_map(addr) || crate::set::is_registered_set(addr))
-    {
-        return None;
-    }
-    Some(
-        crate::object::builtin_proto::call_unknown_collection_method(
-            object,
-            method_name.as_bytes(),
-            &args(),
-            key.callee_text,
-        ),
+) -> f64 {
+    crate::object::builtin_proto::call_unknown_collection_method(
+        object,
+        method_name.as_bytes(),
+        &args(),
+        key.callee_text,
     )
 }
 
@@ -237,17 +233,10 @@ unsafe fn dispatch_map_set_installed(
         }
         return result;
     }
-    // Check Map/Set registries for NaN-boxed pointers.
-    // Maps/Sets are allocated with plain alloc (no GcHeader), so they can't be
-    // dispatched through the ObjectHeader path below.
     {
-        let check_ptr = if jsval.is_pointer() {
-            (raw_bits & 0x0000_FFFF_FFFF_FFFF) as usize
-        } else {
-            0
-        };
-        if check_ptr >= 0x10000 {
-            if crate::map::is_registered_map(check_ptr) {
+        let check_ptr = (raw_bits & crate::value::POINTER_MASK) as usize;
+        if let Some(header) = crate::value::addr_class::pointer_value_header(raw_bits) {
+            if header.obj_type == crate::gc::GC_TYPE_MAP {
                 if let Some(result) =
                     call_inherited_user_method(root_scope, object, method_name, refreshed_args)
                 {
@@ -313,7 +302,7 @@ unsafe fn dispatch_map_set_installed(
                     _ => return None,
                 });
             }
-            if crate::set::is_registered_set(check_ptr) {
+            if header.obj_type == crate::gc::GC_TYPE_SET {
                 if let Some(result) =
                     call_inherited_user_method(root_scope, object, method_name, refreshed_args)
                 {
