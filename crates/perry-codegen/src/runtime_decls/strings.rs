@@ -42,18 +42,9 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     module.declare_function("js_string_concat_parts", DOUBLE, &[I64, I32]);
     module.declare_function("js_to_primitive_default_for_add", DOUBLE, &[DOUBLE]);
     module.declare_function("js_add_throw_if_symbol", VOID, &[DOUBLE]);
-    // Self-append variant of the N-way chain. The first part is the binding's
-    // current owner value; the runtime may extend it in place when unique and
-    // otherwise writes the complete result in one allocation.
-    module.declare_function("js_string_append_chain", I64, &[I64, I32]);
-
-    // In-place append for the `x = x + y` pattern. When `x` has
-    // refcount=1 (unique owner), the runtime mutates in-place and
-    // returns the same pointer; otherwise it allocates a new string.
-    // Either way the caller must use the returned pointer.
-    // (`crates/perry-runtime/src/string.rs:88`)
-    module.declare_function("js_string_append", I64, &[I64, I64]);
-    module.declare_function("js_string_append_known_heap", I64, &[I64, I64]);
+    // The same slots for `s = s + a + b` and `s += a`: the first is the
+    // binding's owner read, which grows in place when it has one owner.
+    module.declare_function("js_string_append_chain", DOUBLE, &[I64, I32]);
 
     // String methods (Phase B.12).
     // All take/return raw i64 string handles. Length args are i32.

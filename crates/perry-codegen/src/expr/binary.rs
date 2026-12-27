@@ -8,7 +8,8 @@ use anyhow::Result;
 use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp};
 
 use crate::lower_string_concat::{
-    flatten_string_add_chain, lower_string_concat, lower_string_concat_chain, lower_string_pair,
+    chain_fold_is_sound, flatten_string_add_chain, lower_string_concat, lower_string_concat_chain,
+    lower_string_pair,
 };
 use crate::native_value::{
     BufferAccessMode, LoweredValue, MaterializationReason,
@@ -966,27 +967,6 @@ fn dynamic_add_leaf_windows(
     let index = protect.len();
     protect.push(false);
     Some(index)
-}
-
-/// May the flattened `p1 + p2 + … + pN` chain be handed to
-/// `js_string_concat_parts`, which formats EVERY part as a string? (#7837)
-///
-/// The fold reproduces the source tree `(((p1 + p2) + p3) …)` only when that
-/// tree really is all-concat. Exactly one node can fail that: `p1 + p2`. If
-/// either of those is genuinely a string the node concatenates, its result is
-/// a string, and every later `+` concatenates too, whatever the later parts
-/// hold. If neither is, the node may be a numeric ADD — and then
-/// `const a: string = (42 as any), b: string = (99 as any); a + b + "x"` is
-/// `"141x"` in Node while the fold prints `"4299x"`.
-///
-/// So the head pair needs a proof, not an annotation. A chain that fails this
-/// simply falls through to the pairwise lowering, where `js_string_concat_box`
-/// resolves each node from the runtime tags.
-fn chain_fold_is_sound(ctx: &FnCtx<'_>, parts: &[&Expr]) -> bool {
-    parts
-        .iter()
-        .take(2)
-        .any(|p| crate::type_analysis::string_value_is_runtime_guaranteed(ctx, p))
 }
 
 /// Is this `+` the update of an accumulator whose whole chain is proven to

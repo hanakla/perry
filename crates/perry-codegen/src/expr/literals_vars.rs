@@ -9,8 +9,8 @@ use perry_hir::types::Type as HirType;
 use perry_hir::{BinaryOp, Expr, UpdateOp};
 
 use crate::lower_string_concat::{
-    can_lower_string_self_append, flatten_string_add_chain, lower_string_self_append,
-    lower_string_self_append_chain,
+    AppendOrder, can_lower_string_self_append, flatten_string_add_chain, lower_string_append_parts,
+    lower_string_self_append,
 };
 use crate::nanbox::double_literal;
 use crate::types::{DOUBLE, I32, I64};
@@ -269,7 +269,7 @@ fn store_generator_state_slot(
     Ok(())
 }
 
-/// The one funnel for the sole-owner state `js_string_append` grows in place
+/// The one funnel for the sole-owner state `js_string_append_chain` grows in place
 /// (#16029): a sole-owned string is named by exactly one binding, the one the
 /// append writes, so every read of that binding that can hand the value on
 /// (a call argument or receiver, a return, a binding, a store, a capture, an
@@ -838,7 +838,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
         //
         // SPECIAL FAST PATH: `x = x + y` where `x` is a string-typed local.
         // Uses
-        // `js_string_append` (in-place for refcount=1 unique owners)
+        // `js_string_append_chain` (in-place for refcount=1 unique owners)
         // instead of `js_string_concat` (always allocates). For a 10K-
         // iteration `str = str + "a"` build loop, this turns O(n²) total
         // work into O(n) and is the difference between 700 ms and 200 ms
@@ -945,7 +945,12 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                         None
                     };
                     if let Some(parts) = accumulator_parts {
-                        let v = lower_string_self_append_chain(ctx, *id, &parts[1..])?;
+                        let v = lower_string_append_parts(
+                            ctx,
+                            *id,
+                            &parts[1..],
+                            AppendOrder::LeftFirst,
+                        )?;
                         emit_shadow_slot_update_for_expr(ctx, *id, &v, value);
                         super::record_native_arena_owner_assignment(ctx, *id, value.as_ref());
                         mark_used_append_value(ctx, &v, value_discarded);
