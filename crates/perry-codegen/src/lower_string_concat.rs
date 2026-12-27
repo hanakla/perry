@@ -188,20 +188,13 @@ fn heap_string_length(ctx: &mut FnCtx<'_>, value: &str) -> String {
     blk.safe_load_i32_from_ptr(&handle)
 }
 
-/// The length of `lhs`, the left side of `s += rhs`, when a part of `rhs` that
-/// `may_run_code` can append to `s` too: `s += (s += "b")`, `s += f()`. That
-/// append grows the string in place, so `lhs` would no longer be the value `s`
-/// had before `rhs`.
-fn length_before_rhs(
-    ctx: &mut FnCtx<'_>,
-    id: u32,
-    lhs: &str,
-    rhs: &[&Expr],
-    may_run_code: fn(&FnCtx<'_>, &Expr) -> bool,
-) -> Option<String> {
+/// The length of `lhs`, the left side of `s += rhs`, when evaluating `rhs` can
+/// append to `s` too: `s += (s += "b")`, `s += f()`. That append grows the
+/// string in place, so `lhs` would no longer be the value `s` had before `rhs`.
+fn length_before_rhs(ctx: &mut FnCtx<'_>, id: u32, lhs: &str, rhs: &[&Expr]) -> Option<String> {
     let may_grow = rhs
         .iter()
-        .any(|part| may_run_code(ctx, part) && !operand_keeps_string(ctx, part, id));
+        .any(|part| operand_may_collect(ctx, part) && !operand_keeps_string(ctx, part, id));
     may_grow.then(|| heap_string_length(ctx, lhs))
 }
 
@@ -242,11 +235,6 @@ fn cut_to_length_before_rhs(
     group.adopt_emitted(ctx, Repr::Boxed, &value, true)
 }
 
-/// Evaluating `part` of an append chain, or converting its value, can collect.
-fn append_part_may_collect(ctx: &FnCtx<'_>, part: &Expr) -> bool {
-    operand_may_collect(ctx, part) || chain_part_needs_default_primitive(ctx, part)
-}
-
 /// Lower `str = str + a + b + ...` without allocating the `a + b + ...`
 /// suffix first. The first array element is an owner read of `str`, so it
 /// retains the unique-string bit; the runtime either grows that value in
@@ -264,8 +252,8 @@ pub(crate) fn lower_string_self_append_chain(
     let lhs = target.load(ctx)?;
     let lhs_collects = suffix_parts
         .iter()
-        .any(|part| append_part_may_collect(ctx, part));
-    let length = length_before_rhs(ctx, local_id, &lhs, suffix_parts, append_part_may_collect);
+        .any(|part| operand_may_collect(ctx, part));
+    let length = length_before_rhs(ctx, local_id, &lhs, suffix_parts);
 
     with_rooted_group(ctx, suffix_parts.len() + 1, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, lhs_collects);
@@ -273,15 +261,8 @@ pub(crate) fn lower_string_self_append_chain(
         for (index, part) in suffix_parts.iter().enumerate() {
             let later_collects = suffix_parts[index + 1..]
                 .iter()
-                .any(|later| append_part_may_collect(ctx, later));
-            let converts = chain_part_needs_default_primitive(ctx, part);
-            let mut value = lower_expr(ctx, part)?;
-            // Each `+` converts its operand before the next one is evaluated.
-            if converts {
-                value = emit_to_primitive_for_add_tested(ctx, &value, true);
-            }
-            let protect = later_collects || length.is_some();
-            suffix_roots.push(group.adopt_emitted(ctx, Repr::Boxed, &value, protect));
+                .any(|later| operand_may_collect(ctx, later));
+            suffix_roots.push(group.lower(ctx, part, later_collects || length.is_some())?);
         }
         if let Some(length) = &length {
             lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
@@ -290,7 +271,7 @@ pub(crate) fn lower_string_self_append_chain(
         let mut values = Vec::with_capacity(suffix_parts.len() + 1);
         values.push(group.reread_emitted(ctx, lhs_root));
         for root in suffix_roots {
-            values.push(group.reread_emitted(ctx, root));
+            values.push(group.reread(ctx, root)?);
         }
         let result = emit_string_append_chain(ctx, &values);
         target.store(ctx, &result)?;
@@ -433,7 +414,7 @@ fn lower_tag_dispatched_str_self_append(
         // coercion + in-place append sequence.
         let lhs_box = target.load(ctx)?;
         let protect_lhs = operand_may_collect(ctx, rhs);
-        let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs], operand_may_collect);
+        let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs]);
         return with_rooted_group(ctx, 0, |ctx, group| {
             let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
             let mut rhs_box = lower_expr(ctx, rhs)?;
@@ -524,7 +505,7 @@ fn lower_tag_dispatched_str_self_append(
     //                          total: lies delegate to dynamic `+`)
     let lhs_box = target.load(ctx)?;
     let protect_lhs = operand_may_collect(ctx, rhs);
-    let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs], operand_may_collect);
+    let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs]);
     with_rooted_group(ctx, 0, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
         let mut rhs_box = lower_expr(ctx, rhs)?;
@@ -1105,14 +1086,8 @@ fn emit_value_needs_conversion(ctx: &mut FnCtx<'_>, bits: &str) -> String {
 }
 
 /// `js_to_primitive_default_for_add(raw)` behind one inline test of the live
-/// bits: a plain number, heap string or inline string is its own primitive, and
-/// never a Symbol. `throw_if_symbol`: the `+` ends with this conversion, so a
-/// Symbol throws here.
-fn emit_to_primitive_for_add_tested(
-    ctx: &mut FnCtx<'_>,
-    raw: &str,
-    throw_if_symbol: bool,
-) -> String {
+/// bits: a plain number, heap string or inline string is its own primitive.
+fn emit_to_primitive_for_add_tested(ctx: &mut FnCtx<'_>, raw: &str) -> String {
     let bits = ctx.block().bitcast_double_to_i64(raw);
     let needs = emit_value_needs_conversion(ctx, &bits);
     let call_idx = ctx.new_block("cat.prim.call");
@@ -1126,10 +1101,6 @@ fn emit_to_primitive_for_add_tested(
     let converted = ctx
         .block()
         .call(DOUBLE, "js_to_primitive_default_for_add", &[(DOUBLE, raw)]);
-    if throw_if_symbol {
-        ctx.block()
-            .call_void("js_add_throw_if_symbol", &[(DOUBLE, &converted)]);
-    }
     let call_pred = ctx.block().label.clone();
     ctx.block().br(&merge_label);
 
@@ -1211,7 +1182,7 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
                         lower_expr(ctx, parts[i])?
                     };
                     let value = if needs_primitive[i] {
-                        emit_to_primitive_for_add_tested(ctx, &raw, false)
+                        emit_to_primitive_for_add_tested(ctx, &raw)
                     } else {
                         raw
                     };
