@@ -486,23 +486,13 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             }
         }
 
-        // -------- arr.pop() / arr.shift() (special HIR variants) --------
-        // Like ArrayPush, the HIR pre-resolves these so we get the
-        // local id directly. Pop returns the removed element (NaN if
-        // empty); shift removes from the front. We currently support
-        // pop only.
+        // -------- arr.pop() --------
+        // The receiver is resolved via LocalGet, so closure captures and
+        // module globals work transparently. A pop never replaces the head:
+        // no write-back.
         Expr::ArrayPop(array_id) => {
-            // pop is a read-only access for the storage; we don't need
-            // to write back. Resolve via LocalGet so closure captures
-            // and module globals work transparently.
             let arr_box = lower_expr(ctx, &Expr::LocalGet(*array_id))?;
-            let blk = ctx.block();
-            let arr_handle = unbox_to_i64(blk, &arr_box);
-            Ok(super::array_proto_guard::emit_array_pop_call(
-                blk,
-                &arr_box,
-                &arr_handle,
-            ))
+            Ok(super::array_pop::lower_array_pop_inline(ctx, &arr_box))
         }
 
         // -------- arr.map(callback) (special variant) --------

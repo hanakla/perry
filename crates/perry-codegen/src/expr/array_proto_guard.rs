@@ -231,6 +231,26 @@ pub(crate) fn emit_plain_array_method_branch(
     blk.cond_br(&ok, plain_label, other_label);
 }
 
+/// The element store of the Array subclass whose meta record is at `meta_ptr`,
+/// and the `i1` "it has one". A plain object keeps its index keys in the same
+/// word. It is no Array: its methods are the ordinary property lookup of the
+/// runtime arm.
+pub(crate) fn emit_array_elements_store(blk: &mut LlBlock, meta_ptr: &str) -> (String, String) {
+    use crate::types::I64;
+    // `ObjectMeta.elements`, word 12.
+    let store_slot = blk.gep(I64, meta_ptr, &[(I64, "12")]);
+    let store = blk.load(I64, &store_slot);
+    let has_store = blk.icmp_ne(I64, &store, "0");
+    let flags_offset = crate::runtime_abi::OBJECT_META_FLAGS_OFFSET.to_string();
+    let flags_ptr = blk.gep(I8, meta_ptr, &[(I64, &flags_offset)]);
+    let flags = blk.load(I64, &flags_ptr);
+    let plain_flag = perry_abi::object_meta_flags::OBJECT_META_FLAG_PLAIN_ELEMENTS.to_string();
+    let plain_bits = blk.and(I64, &flags, &plain_flag);
+    let array_store = blk.icmp_eq(I64, &plain_bits, "0");
+    let ok = blk.and(I1, &has_store, &array_store);
+    (store, ok)
+}
+
 /// Does any code of the program define an element descriptor on an array
 /// (`patched_builtins::ARRAY_ELEMENT_DESCRIPTORS`)? Without one no array has
 /// element descriptors and the per-read query is not emitted at all.
