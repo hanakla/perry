@@ -1033,7 +1033,7 @@ pub(crate) fn collect_written_suspended_loop_captures(
     if !dead_zones.is_empty() {
         let per_iteration = collect_per_iteration_ids(body, outer);
         dead_zones.retain(|id| loop_scoped.contains(id) && !per_iteration.contains(id));
-        out.extend(dead_zones);
+        let _ = dead_zones;
     }
 
     // The fallback of a `with` assignment names its local, not an element of it:
