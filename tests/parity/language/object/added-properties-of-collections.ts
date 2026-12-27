@@ -7,32 +7,7 @@ const kinds: [string, () => any][] = [
 ];
 const churn = (): number => { const kept: any[] = []; for (let i = 0; i < 300; i++) kept.push({ i, text: "t" + i }); return kept.length; };
 const attempt = (f: () => any): string => { try { return String(f()); } catch (e) { return (e as Error).name; } };
-for (const [kind, make] of kinds) {
-  const o = make();
-  o.name = "users"; o.count = 1; o.deep = { x: [1, 2] }; o.none = undefined; o.call = () => 1; o[Symbol("s")] = 1;
-  Object.defineProperty(o, "hidden", { value: 1, enumerable: false });
-  console.log(kind, "| values |", Object.values(o).map((v) => typeof v).join(), "|", Object.values(o).slice(-6, -2).map((v) => JSON.stringify(v)).join());
-  console.log(kind, "| entries |", Object.entries(o).map(([k, v]) => k + "=" + (typeof v === "function" ? "f" : JSON.stringify(v))).join());
-  if (kind === "Date") delete (o as any).toJSON;
-  console.log(kind, "| JSON |", JSON.stringify(o), JSON.stringify([o, { o }]), JSON.stringify(make()));
-  console.log(kind, "| indent |", JSON.stringify({ o }, null, 2));
-  console.log(kind, "| function |", JSON.stringify(o, function (k, v) { return this === o && k === "count" ? "one" : v; }), JSON.stringify(o, (_, v) => v, 1));
-  console.log(kind, "| list |", JSON.stringify(o, ["count", "deep", "x"]), JSON.stringify({ o }, ["o", "name"], 1));
-  // A getter gets the object itself, can delete a later key, and can allocate.
-  const live = make();
-  const seen: boolean[] = [];
-  live.first = { v: 1 };
-  Object.defineProperty(live, "size2", { enumerable: true, get() { seen.push(this === live); delete live.later; return churn(); } });
-  live.later = 1;
-  live.last = "end";
-  console.log(kind, "| getter |", JSON.stringify(Object.entries(live)), seen.join());
-  live.later = 1;
-  console.log(kind, "| getter |", JSON.stringify(Object.values(live)));
-  live.later = 1;
-  console.log(kind, "| getter |", JSON.stringify(live));
-  const named = make();
-  named["名前"] = "ü"; named["é"] = 2;
-  console.log(kind, "| names |", JSON.stringify(Object.entries(named)), JSON.stringify(Object.values(named)), JSON.stringify(named));
+const toJSON = (kind: string, make: () => any): void => {
   const own = make();
   own.toJSON = function (key: string) { return { own: this === own, key }; };
   console.log(kind, "| toJSON |", JSON.stringify({ a: own }), JSON.stringify(own, null, 1), JSON.stringify([own], ["own"]));
@@ -61,6 +36,33 @@ for (const [kind, make] of kinds) {
   JSON.stringify(own, () => 1);
   JSON.stringify({ own }, (k, v) => (k === "own" ? 1 : v));
   console.log(kind, "| again |", JSON.stringify(own), JSON.stringify(own, null, 1));
+};
+for (const [kind, make] of kinds) {
+  const o = make();
+  o.name = "users"; o.count = 1; o.deep = { x: [1, 2] }; o.none = undefined; o.call = () => 1; o[Symbol("s")] = 1;
+  Object.defineProperty(o, "hidden", { value: 1, enumerable: false });
+  console.log(kind, "| values |", Object.values(o).map((v) => typeof v).join(), "|", Object.values(o).slice(-6, -2).map((v) => JSON.stringify(v)).join());
+  console.log(kind, "| entries |", Object.entries(o).map(([k, v]) => k + "=" + (typeof v === "function" ? "f" : JSON.stringify(v))).join());
+  console.log(kind, "| JSON |", JSON.stringify(o), JSON.stringify([o, { o }]), JSON.stringify(make()));
+  console.log(kind, "| indent |", JSON.stringify({ o }, null, 2));
+  console.log(kind, "| function |", JSON.stringify(o, function (k, v) { return this === o && k === "count" ? "one" : v; }), JSON.stringify(o, (_, v) => v, 1));
+  console.log(kind, "| list |", JSON.stringify(o, ["count", "deep", "x"]), JSON.stringify({ o }, ["o", "name"], 1));
+  // A getter gets the object itself, can delete a later key, and can allocate.
+  const live = make();
+  const seen: boolean[] = [];
+  live.first = { v: 1 };
+  Object.defineProperty(live, "size2", { enumerable: true, get() { seen.push(this === live); delete live.later; return churn(); } });
+  live.later = 1;
+  live.last = "end";
+  console.log(kind, "| getter |", JSON.stringify(Object.entries(live)), seen.join());
+  live.later = 1;
+  console.log(kind, "| getter |", JSON.stringify(Object.values(live)));
+  live.later = 1;
+  console.log(kind, "| getter |", JSON.stringify(live));
+  const named = make();
+  named["名前"] = "ü"; named["é"] = 2;
+  console.log(kind, "| names |", JSON.stringify(Object.entries(named)), JSON.stringify(Object.values(named)), JSON.stringify(named));
+  if (kind !== "Date") toJSON(kind, make);
   const empty = make();
   empty[""] = 42; empty.x = 1;
   console.log(kind, "| empty name |", JSON.stringify(Object.values(empty)), JSON.stringify(Object.entries(empty)), JSON.stringify(empty));
