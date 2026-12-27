@@ -457,7 +457,18 @@ pub(crate) fn declare_phase_b_strings_part2(module: &mut LlModule) {
         DOUBLE,
         &[DOUBLE, DOUBLE, I32],
     );
-    // A leading spread's site: its layout memo and the `learn` out word.
+    // Spread and literal sites: the layout memo and the `learn` out word.
+    module.declare_function("js_object_literal_site", DOUBLE, &[I32, PTR, PTR]);
+    module.declare_function(
+        "js_object_spread_merge_site",
+        DOUBLE,
+        &[DOUBLE, DOUBLE, I32, PTR, PTR],
+    );
+    module.declare_function(
+        "js_object_spread_merge_site_learn",
+        VOID,
+        &[DOUBLE, I64, PTR],
+    );
     module.declare_function(
         "js_object_spread_site",
         DOUBLE,

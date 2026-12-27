@@ -1,7 +1,8 @@
-// A site warmed with plain objects of the same keys, then given a source that stopped being plain: it
-// has to take the full copy, which reads getters, skips hidden keys and gives default attributes.
+// Sites warmed with plain objects of the same keys, then given a source that stopped being plain: they
+// have to take the full copy, which reads getters, skips hidden keys and gives default attributes.
 function make(): any { return { a: 1, b: 2, c: 3 }; }
 const site = (o: any): any => ({ ...o, z: 9 });
+const merge = (o: any): any => ({ h: 0, ...o, ...o, z: 9 });
 function show(label: string, r: any) {
   console.log(label, JSON.stringify(Object.getOwnPropertyDescriptors(r)), Object.isExtensible(r),
     Object.getOwnPropertySymbols(r).length, calls, Object.getPrototypeOf(r) === Object.prototype);
@@ -23,9 +24,11 @@ const kinds: [string, (o: any) => any][] = [
   ["enumerable again", (o) => { Object.defineProperty(o, "b", { enumerable: false }); return Object.defineProperty(o, "b", { enumerable: true }); }],
 ];
 for (const [name, change] of kinds) {
-  for (let i = 0; i < 3; i++) site(make());
+  for (let i = 0; i < 3; i++) { site(make()); merge(make()); }
   const source = change(make());
   show(name, site(source));
+  show(name + " merged", merge(source));
   // The first evaluation must not have taught the site this source.
   show(name + " again", site(source));
+  show(name + " merged again", merge(source));
 }

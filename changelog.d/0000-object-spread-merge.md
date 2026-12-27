@@ -1,0 +1,1 @@
+An object literal with a spread after its first part, such as `{ key: value, ...source }` or `{ ...a, ...b }`, remembers the layout of its result per pair of layouts, as a literal that starts with a spread does. A spread of `undefined`, `null` or a boolean, as in `...(condition && { key: value })`, leaves the literal as it is without a call.
