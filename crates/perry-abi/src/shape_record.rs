@@ -50,6 +50,22 @@ impl<T> core::ops::Deref for ShapeSlice<T> {
     }
 }
 
+impl<T> core::ops::DerefMut for ShapeSlice<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        if self.len == 0 {
+            return &mut [];
+        }
+        // SAFETY: as `deref`, and the borrow is exclusive.
+        unsafe { core::slice::from_raw_parts_mut(self.data, self.len) }
+    }
+}
+
+impl<T> Default for ShapeSlice<T> {
+    fn default() -> Self {
+        Box::<[T]>::default().into()
+    }
+}
+
 impl<T> Drop for ShapeSlice<T> {
     fn drop(&mut self) {
         // SAFETY: only the Rust owner drops, with the original slice layout.

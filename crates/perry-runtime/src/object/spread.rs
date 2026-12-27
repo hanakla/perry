@@ -1,14 +1,13 @@
 //! Object spread in a literal, copied by the source's layout. The layout the
 //! copy is born on is a step of the source's own shape (`ShapeSteps::spreads`):
 //! it depends on the layout of the object so far and on the static keys around
-//! the spread. A spread remembers the steps it took last ([`SpreadSite`]), and
-//! the emitted code makes a copy it knows without a call to this module. A
-//! source the layout does not answer for takes the generic
-//! CopyDataProperties.
+//! the spread. The emitted code reads the step from the shape and makes the
+//! copy without a call to this module. A source the layout does not answer for
+//! takes the generic CopyDataProperties.
 use super::header::meta_form_alloc_bytes;
 use super::*;
 use crate::codegen_abi::LayoutWord;
-use shapes::SpreadKeys;
+use shapes::{SpreadCopy, SpreadKeys};
 
 /// A POINTER value carrying an ordinary-band shape is an ObjectHeader (rule
 /// 3). The slab record supplies both layout and the CopyDataProperties proof.
@@ -226,7 +225,7 @@ fn birth_width(count: u32, tail: u32) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_object_spread_fresh(prefix: f64, source: f64, tail: u32) -> f64 {
     let keys = SpreadKeys::room_for(tail);
-    spread_with_keys(prefix, source, keys, ptr::null(), ptr::null_mut()).0
+    spread_with_keys(prefix, source, keys, ptr::null()).0
 }
 
 /// One spread of an object literal with the static keys around it
@@ -238,7 +237,7 @@ pub unsafe extern "C" fn js_object_spread_fresh(prefix: f64, source: f64, tail: 
 ///
 /// # Safety
 /// `packed` and `counts` are the literal's constant, `before` holds the values
-/// it counts, `site` is the spread's own, and `after` is writable.
+/// it counts, and `after` is writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_object_spread_keys(
     prefix: f64,
@@ -246,12 +245,11 @@ pub unsafe extern "C" fn js_object_spread_keys(
     packed: *const u8,
     counts: u64,
     before: *const f64,
-    site: *mut SpreadSite,
     after: *mut u64,
 ) -> f64 {
     let packed = packed as usize;
     let keys = SpreadKeys { packed, counts };
-    let (object, slots) = spread_with_keys(prefix, source, keys, before, site);
+    let (object, slots) = spread_with_keys(prefix, source, keys, before);
     after.write(slots);
     object
 }
@@ -270,24 +268,20 @@ pub unsafe extern "C" fn js_object_literal_store(object: f64, key: f64, value: f
     js_object_set_field(object, slot, JSValue::from_bits(value.to_bits()));
 }
 
-/// The slot byte of a key that is defined by name.
-const NO_SLOT: u64 = 255;
-
 unsafe fn spread_with_keys(
     prefix: f64,
     source: f64,
     keys: SpreadKeys,
     before: *const f64,
-    site: *mut SpreadSite,
 ) -> (f64, u64) {
-    if let Some(copied) = copy_by_layout(prefix, source, keys, before, site) {
+    if let Some(copied) = copy_by_layout(prefix, source, keys, before) {
         return copied;
     }
     if prefix.to_bits() != crate::value::TAG_UNDEFINED {
         return (js_object_literal_spread(prefix, source), u64::MAX);
     }
     if keys.before() != 0 {
-        let target = born_with_keys_before(keys, before, site);
+        let target = born_with_keys_before(keys, before);
         return (js_object_literal_spread(target, source), u64::MAX);
     }
     let room = keys.after() + keys.room();
@@ -307,120 +301,31 @@ unsafe fn spread_with_keys(
 /// The object of the `values` of a literal's keys before its spread, with room
 /// for the keys after it: what the literal is before a source that cannot be
 /// copied by layout. Nothing collects here, so the callers need no roots.
-unsafe fn born_with_keys_before(
-    keys: SpreadKeys,
-    values: *const f64,
-    site: *mut SpreadSite,
-) -> f64 {
-    let known = site.as_ref().and_then(|site| {
-        let way = site.ways.iter().find(|way| way.key == KEYS_BEFORE)?;
-        // No step keeps this layout: it is asked for, and an id is never reused.
-        shapes::shape_record_for_word(LayoutWord(way.target)).map(|record| (way.target, record))
-    });
-    if let Some((word, record)) = known {
-        let result = born_on(LayoutWord(word), record);
-        for at in 0..keys.before() as usize {
-            copy_value(result, at, (*values.add(at)).to_bits());
-        }
-        initialize_slack(result, keys.before() as usize);
-        return crate::value::js_nanbox_pointer(result as i64);
-    }
+unsafe fn born_with_keys_before(keys: SpreadKeys, values: *const f64) -> f64 {
     let _suppress = crate::gc::GcSuppressScope::new();
     let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
     let none = crate::value::js_nanbox_pointer(js_object_alloc_plain(0) as i64);
-    let (result, _) = copy_by_layout(undefined, none, keys.only_before(), values, ptr::null_mut())
-        .expect("an object without keys is copied by its layout");
-    if !site.is_null() {
-        let object = crate::value::js_nanbox_get_pointer(result) as *const ObjectHeader;
-        SpreadSite::learn(
-            site,
-            SpreadWay {
-                key: KEYS_BEFORE,
-                target: (*object).shape_word(),
-                count: 0,
-                base: 0,
-                width: 0,
-                prefix: 0,
-                after: u64::MAX,
-                map: 0,
-            },
-        );
+    copy_by_layout(undefined, none, keys.only_before(), values)
+        .expect("an object without keys is copied by its layout")
+        .0
+}
+
+/// The slot byte of a key that is found by name.
+const NO_SLOT: u64 = 255;
+
+/// [`SpreadCopy::count`]: a source of the step may lack a key.
+const MAY_LACK_KEY: u8 = 0x80;
+
+/// The most slots of a result that the emitted copy makes.
+const COPY_SLOTS: u32 = 62;
+
+/// Is `word` one of the layouts copied lately? A layout of one object
+/// (`{ ...acc, [k]: v }` in a loop) is not worth a step.
+fn copied_lately(word: u32) -> bool {
+    thread_local! {
+        static LATELY: [std::cell::Cell<u32>; 64] = const { [const { std::cell::Cell::new(0) }; 64] };
     }
-    result
-}
-
-/// The [`SpreadWay::key`] of [`born_with_keys_before`]'s entry. Every layout
-/// word has `LAYOUT_TAG`, so it answers for no source.
-const KEYS_BEFORE: u64 = 1;
-
-/// What one spread of the program copied last: the steps of the shapes it met,
-/// for the emitted copy (`perry-codegen`'s `expr::object_spread`, which reads
-/// this layout). An entry answers for a source on its layout only, and that
-/// layout's shape keeps the step's target (`ShapeSteps::spreads`), so an
-/// entry never names a layout that is gone. A program with workers has the
-/// sites of each thread apart.
-///
-/// The emitted code asks the first entry without a call when its facts have
-/// none of the [`WAY_CHECKS`].
-#[repr(C)]
-pub struct SpreadSite {
-    ways: [SpreadWay; 8],
-    /// How often a copy that no entry answered for could be remembered.
-    offered: u64,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SpreadWay {
-    /// The source's layout word, and above it the prefix object's or 0.
-    key: u64,
-    target: u32,
-    /// How many of the source's slots are copied. The top bit: a source lacks
-    /// a key where its slot holds the hole, and then it is another copy.
-    count: u8,
-    /// The slot of the first, [`NO_SLOT`] when `map` has the slot of each.
-    base: u8,
-    /// The slots of the result. The top bit: the source's word has the shadow
-    /// bit, so it has an overflow unless it has no meta record.
-    width: u8,
-    /// How many of the slots come from the prefix.
-    prefix: u8,
-    after: u64,
-    map: u64,
-}
-
-const _: () = assert!(std::mem::size_of::<SpreadSite>() == 264);
-
-/// The top bit of [`SpreadWay::count`] and [`SpreadWay::width`].
-const WAY_CHECKS: u8 = 0x80;
-
-/// The most slots of a result that a site remembers.
-const SITE_SLOTS: u32 = 62;
-
-/// [`WAY_CHECKS`] for a source whose word alone does not rule out an overflow
-/// table; the caller found none, but another object may share the word.
-unsafe fn shadow_check(source: *const ObjectHeader) -> u8 {
-    if overflow::shadowed(source) {
-        WAY_CHECKS
-    } else {
-        0
-    }
-}
-
-impl SpreadSite {
-    /// Remember `way` in the place of the oldest. A site that keeps meeting
-    /// more layouts than it holds takes one in sixteen of them.
-    unsafe fn learn(site: *mut SpreadSite, way: SpreadWay) {
-        let site = &mut *site;
-        if site.ways.iter().any(|known| known.key == way.key) {
-            return;
-        }
-        site.offered = site.offered.wrapping_add(1);
-        if site.offered < 64 || site.offered.is_multiple_of(16) {
-            site.ways.rotate_right(1);
-            site.ways[0] = way;
-        }
-    }
+    LATELY.with(|lately| lately[word as usize % 64].replace(word) == word)
 }
 
 crate::cteval!(pure);
@@ -640,7 +545,6 @@ unsafe fn copy_by_layout(
     source: f64,
     keys: SpreadKeys,
     before: *const f64,
-    site: *mut SpreadSite,
 ) -> Option<(f64, u64)> {
     let (object, word) = spread_source(source)?;
     let record = shapes::shape_record_for_word(LayoutWord(word))?;
@@ -657,27 +561,34 @@ unsafe fn copy_by_layout(
         || record.logical_key_count().saturating_add(keys.room()) > inline
         || !overflow::table(object).is_null()
     {
-        return copy_to_target(prefix, object, word, record, keys, before, site);
+        return copy_to_target(prefix, object, word, record, keys, before);
     }
     let result = born_on(LayoutWord(word), record);
     for slot in 0..inline as usize {
         copy_value(result, slot, *fields(object).add(slot));
     }
     initialize_slack(result, inline as usize);
-    if !site.is_null() && inline <= SITE_SLOTS {
-        SpreadSite::learn(
-            site,
-            SpreadWay {
-                key: u64::from((*object).parent_class_id),
-                target: word,
-                count: inline as u8,
-                base: 0,
-                width: object_inline_capacity(result) as u8 | shadow_check(object),
-                prefix: 0,
-                after: u64::MAX,
-                map: 0,
-            },
-        );
+    let width = object_inline_capacity(result);
+    if width <= COPY_SLOTS && copied_lately(word) {
+        let step = shapes::SpreadStep {
+            prefix: 0,
+            keys,
+            absent: 0,
+        };
+        let copy = SpreadCopy {
+            count: inline as u8,
+            base: 0,
+            width: width as u8,
+            prefix: 0,
+        };
+        let target = shapes::SpreadTarget {
+            layout: LayoutWord(word),
+            base: 0,
+            after: u64::MAX,
+            map: 0,
+            copy,
+        };
+        record.note_spread_target(step, target);
     }
     Some((crate::value::js_nanbox_pointer(result as i64), u64::MAX))
 }
@@ -692,7 +603,6 @@ unsafe fn copy_to_target(
     record: shapes::ShapeRecordRef,
     keys: SpreadKeys,
     values: *const f64,
-    site: *mut SpreadSite,
 ) -> Option<(f64, u64)> {
     if !record.spread_by_layout() {
         return None;
@@ -734,9 +644,9 @@ unsafe fn copy_to_target(
         keys,
         absent: source.absent,
     };
-    let known = record.spread_target(step);
-    let (record, target, kept) = match known {
-        Some((record, target)) => (record, target, true),
+    let from = record;
+    let (record, mut target, kept) = match from.spread_target(step) {
+        Some((record, target)) => (record, target, false),
         None => mint_result(before, &source, step),
     };
     let result = born_on(target.layout, record);
@@ -749,7 +659,6 @@ unsafe fn copy_to_target(
             }
         }
     }
-    let mut map = 0;
     if target.base != u32::MAX {
         source.copy_into(result, target.base);
         initialize_slack(result, first.max(target.base + source.count) as usize);
@@ -761,35 +670,27 @@ unsafe fn copy_to_target(
             let slot = key_position(positions, record.logical_key_count(), key)?;
             copy_value(result, slot as usize, source.value(position));
             if position < 8 {
-                map |= u64::from(slot) << (8 * position);
+                target.map |= u64::from(slot) << (8 * position);
             }
         }
     }
-    let width = object_inline_capacity(result);
-    let in_place = |copied: &Copied| copied.count <= copied.inline && !copied.slots_keyed;
-    if !site.is_null()
-        && kept
-        && source.absent == 0
-        && width <= SITE_SLOTS
-        && in_place(&source)
-        && before
-            .as_ref()
-            .is_none_or(|before| in_place(before) && !overflow::shadowed(before.object))
-        && (target.base != u32::MAX || source.count <= 8)
-    {
-        SpreadSite::learn(
-            site,
-            SpreadWay {
-                key: u64::from((*object).parent_class_id) | u64::from(step.prefix) << 32,
-                target: target.layout.0,
-                count: source.count as u8 | if optional { WAY_CHECKS } else { 0 },
+    if kept {
+        let width = object_inline_capacity(result);
+        let in_place = |copied: &Copied| copied.count <= copied.inline && !copied.slots_keyed;
+        if width <= COPY_SLOTS
+            && source.absent == 0
+            && in_place(&source)
+            && before.as_ref().is_none_or(in_place)
+            && (target.base != u32::MAX || source.count <= 8)
+        {
+            target.copy = SpreadCopy {
+                count: source.count as u8 | if optional { MAY_LACK_KEY } else { 0 },
                 base: target.base.min(NO_SLOT as u32) as u8,
-                width: width as u8 | shadow_check(object),
+                width: width as u8,
                 prefix: first as u8,
-                after: target.after,
-                map,
-            },
-        );
+            };
+        }
+        from.note_spread_target(step, target);
     }
     Some((crate::value::js_nanbox_pointer(result as i64), target.after))
 }
@@ -799,7 +700,7 @@ unsafe fn copy_to_target(
 /// keys to come: the step [`copy_to_target`] did not find on the source's
 /// shape. Room the source has past its own keys counts toward that, so
 /// `s = { ...s, [k]: v }` in a loop keeps one layout. The flag tells whether the
-/// source's shape has the step from now on.
+/// step is worth keeping.
 #[cold]
 #[inline(never)]
 #[optimize(size)]
@@ -890,13 +791,12 @@ unsafe fn mint_result(
         layout,
         base,
         after,
+        map: 0,
+        copy: SpreadCopy::default(),
     };
     // A layout made just now may be this copy's alone (`{ ...acc, [k]: v }`
     // in a loop): only one that was there already is worth a step.
     let kept = shapes::shapes_minted() == minted;
-    if kept {
-        record.note_spread_target(step, target);
-    }
     (shapes::shape_record_for_word(layout).unwrap(), target, kept)
 }
 

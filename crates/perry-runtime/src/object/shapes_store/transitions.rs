@@ -188,14 +188,14 @@ impl ShapeRecord {
 
     #[inline]
     pub(in super::super) fn spread_target(&self, step: SpreadStep) -> Option<SpreadTarget> {
-        self.spread_edges()?.targets.get(&step).copied()
+        self.spread_edges()?.get(step)
     }
 
     /// The layouts the spread edges without a prefix keep, as
     /// [`Self::owned_handles`].
     pub(in super::super) fn spread_targets(&self) -> impl Iterator<Item = LayoutWord> + '_ {
         self.spread_steps()
-            .filter(|(prefix, _)| prefix.0 == 0)
+            .filter(|&(prefix, target)| prefix.0 == 0 && target != self.layout_word)
             .map(|(_, target)| target)
     }
 
@@ -207,29 +207,22 @@ impl ShapeRecord {
     ) -> impl Iterator<Item = (LayoutWord, LayoutWord)> + '_ {
         self.spread_edges()
             .into_iter()
-            .flat_map(|edges| &edges.targets)
-            .map(|(step, target)| (LayoutWord(step.prefix), target.layout))
+            .flat_map(SpreadEdges::iter)
+            .map(|(step, target)| (LayoutWord(step.prefix), target))
     }
 
     /// Forget the spread edges that a prune left without an end.
     pub(in super::super) fn drop_dead_spread_edges(&mut self) {
-        if self
-            .spread_edges()
-            .is_none_or(|edges| edges.targets.is_empty())
-        {
+        if self.spread_edges().is_none() {
             return;
         }
         // SAFETY: the edges found above are in this record's extension.
         let extras = unsafe { &mut *self.extras_ptr() };
         if let Some(steps) = extras.steps.as_mut() {
-            let targets = &mut steps.spreads.targets;
             let present = |word| ShapeSlab::agent_record_for_word_present(word).is_some();
-            targets.retain(|step, target| {
-                present(target.layout) && (step.prefix == 0 || present(LayoutWord(step.prefix)))
+            steps.spreads.retain(|step, target| {
+                present(target) && (step.prefix == 0 || present(LayoutWord(step.prefix)))
             });
-            if targets.len() * 4 < targets.capacity() {
-                targets.shrink_to_fit();
-            }
         }
     }
 
@@ -237,7 +230,9 @@ impl ShapeRecord {
     #[cold]
     #[inline(never)]
     pub(in super::super) fn note_spread_target(&mut self, step: SpreadStep, target: SpreadTarget) {
-        self.note_handle_carrier(target.layout);
+        if target.layout != self.layout_word {
+            self.note_handle_carrier(target.layout);
+        }
         if !self.has_boxed_extras() {
             let parent = self.rollback_parent();
             self.extras = new_extras(&[], &[]);
@@ -247,10 +242,10 @@ impl ShapeRecord {
         let extras = unsafe { &mut *self.extras_ptr() };
         let edges = &mut extras.steps.get_or_insert_with(Box::default).spreads;
         if edges.owner != self.layout_word.0 {
+            edges.clear();
             edges.owner = self.layout_word.0;
-            edges.targets.clear();
         }
-        edges.targets.insert(step, target);
+        edges.insert(step, target);
     }
 
     pub(in super::super) fn integrity_target(&self, level: usize) -> LayoutWord {

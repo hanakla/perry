@@ -6,7 +6,12 @@ pub(in crate::object) type ShapeExtras =
 
 /// The outgoing steps of one shape (`ShapeExtras::steps`).
 #[derive(Debug, Default)]
+#[repr(C)]
 pub(in crate::object) struct ShapeSteps {
+    /// The spread edges: the layouts that copies of this shape's keys in an
+    /// object literal are born on. The emitted copy reads them
+    /// (`perry-codegen`'s `expr::object_spread`), so they come first.
+    pub(in crate::object) spreads: SpreadEdges,
     /// Weak delete edges (DYNP2 step 6): entry `p` is the ShapeId of this
     /// shape without key position `p` (`shapes_delete_step`), written by the
     /// first named delete of that key from this shape. Empty until then;
@@ -22,22 +27,18 @@ pub(in crate::object) struct ShapeSteps {
     /// The key-add edges S --key--> T (`key_add_edge`): structure, no heap
     /// pointer, released with the record.
     pub(in crate::object) key_adds: super::key_add_edge::KeyAddEdges,
-    /// The spread edges: the layouts that copies of
-    /// this shape's keys in an object literal are born on. Each keeps its
-    /// target for as long as this shape lives (`spread_targets`), so a site
-    /// that remembers one (`spread::SpreadSite`) needs no check of its own:
-    /// it answers only for a source on this shape.
-    pub(in crate::object) spreads: SpreadEdges,
 }
 
 /// The static keys of a literal that belong to one spread of it, named by
 /// their constant in the program: `packed` is the address of their bytes, each
 /// name ended by a zero byte, the keys before the spread first.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SpreadKeys {
     pub(crate) packed: usize,
     /// How many further keys the literal defines (bits 0-15), the keys before
-    /// (16-23) and after the spread (24-31), the bytes at `packed` (32-63).
+    /// (16-23) and after the spread (24-31), the bytes at `packed` (32-47) and
+    /// bits of a hash of them (48-63).
     pub(crate) counts: u64,
 }
 
@@ -82,14 +83,14 @@ impl SpreadKeys {
         if self.packed == 0 {
             return Vec::new();
         }
-        let len = (self.counts >> 32) as usize;
+        let len = (self.counts >> 32) as usize & 0xffff;
         crate::object::packed_key_names(std::slice::from_raw_parts(self.packed as *const u8, len))
     }
 }
 
 /// What the layout of `{ prefix, ...source, keys }` depends on besides the
 /// source's shape.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SpreadStep {
     /// The layout of the object the literal is so far, 0 when it is not born.
     pub(crate) prefix: u32,
@@ -107,18 +108,191 @@ pub(crate) struct SpreadTarget {
     pub(crate) base: u32,
     /// Byte `i`: the slot of the `i`th key after the spread, 255 for none.
     pub(crate) after: u64,
+    /// Byte `i`: the slot of the source's `i`th key, when `base` is none.
+    pub(crate) map: u64,
+    pub(crate) copy: SpreadCopy,
 }
 
-/// A step names a place in the program, the layout of a live prefix, and the
+/// What the emitted copy needs besides the slots. All zero: it leaves this step
+/// to the runtime.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SpreadCopy {
+    /// How many of the source's slots are copied. The top bit: a source lacks
+    /// a key where its slot holds the hole, and then it takes another step.
+    pub(crate) count: u8,
+    /// The slot of the first, 255 when `map` has the slot of each.
+    pub(crate) base: u8,
+    /// The slots of the result.
+    pub(crate) width: u8,
+    /// How many of the slots come from the prefix.
+    pub(crate) prefix: u8,
+}
+
+/// One spread edge, or an empty row (no target). The emitted copy reads the
+/// offsets asserted below.
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Debug)]
+pub(in crate::object) struct SpreadRow {
+    keys: SpreadKeys,
+    prefix: u32,
+    target: LayoutWord,
+    absent: u64,
+    after: u64,
+    map: u64,
+    copy: SpreadCopy,
+    base: u32,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use std::mem::{offset_of, size_of};
+    assert!(offset_of!(ShapeSteps, spreads) == 0);
+    assert!(offset_of!(SpreadEdges, rows) == 0 && offset_of!(SpreadEdges, owner) == 16);
+    assert!(size_of::<SpreadRow>() == 64);
+    assert!(offset_of!(SpreadKeys, packed) == 0 && offset_of!(SpreadKeys, counts) == 8);
+    assert!(offset_of!(SpreadRow, prefix) == 16 && offset_of!(SpreadRow, target) == 20);
+    assert!(offset_of!(SpreadRow, absent) == 24 && offset_of!(SpreadRow, after) == 32);
+    assert!(offset_of!(SpreadRow, map) == 40 && offset_of!(SpreadRow, copy) == 48);
+};
+
+impl SpreadRow {
+    const EMPTY: SpreadRow = SpreadRow {
+        keys: SpreadKeys {
+            packed: 0,
+            counts: 0,
+        },
+        prefix: 0,
+        target: LayoutWord(0),
+        absent: 0,
+        after: 0,
+        map: 0,
+        copy: SpreadCopy {
+            count: 0,
+            base: 0,
+            width: 0,
+            prefix: 0,
+        },
+        base: 0,
+    };
+
+    fn step(&self) -> SpreadStep {
+        SpreadStep {
+            prefix: self.prefix,
+            keys: self.keys,
+            absent: self.absent,
+        }
+    }
+}
+
+/// The spread edges of one shape, an open-addressed table: a step's row is the
+/// first from [`SpreadStep::hash`] on that names it, before any empty row. A
+/// step names a place in the program, the layout of a live prefix, and the
 /// optional keys a source lacks. The prune after a full trace drops the steps
 /// that no live object can take.
 #[derive(Debug, Default)]
+#[repr(C)]
 pub(in crate::object) struct SpreadEdges {
+    /// None, or a power of two that is at least a third more than are used.
+    rows: perry_abi::shape_record::ShapeSlice<SpreadRow>,
     /// The layout word of the shape the steps leave from. An extension that
     /// moves to another record (a rekey keeps the box) does not carry them.
     pub(in crate::object) owner: u32,
-    pub(in crate::object) targets:
-        std::collections::HashMap<SpreadStep, SpreadTarget, crate::fast_hash::FastKeyHasher>,
+    used: u32,
+}
+
+impl SpreadStep {
+    /// The emitted copy computes the same.
+    #[inline]
+    fn hash(&self) -> usize {
+        let word = self.keys.counts ^ u64::from(self.prefix) ^ self.absent;
+        (word.wrapping_mul(perry_abi::SPREAD_STEP_HASH) >> 48) as usize
+    }
+}
+
+impl SpreadEdges {
+    #[inline]
+    pub(in crate::object) fn get(&self, step: SpreadStep) -> Option<SpreadTarget> {
+        let rows = &*self.rows;
+        let mut at = step.hash();
+        loop {
+            let row = rows.get(at & rows.len().wrapping_sub(1))?;
+            if row.target.0 == 0 {
+                return None;
+            }
+            if row.step() == step {
+                return Some(SpreadTarget {
+                    layout: row.target,
+                    base: row.base,
+                    after: row.after,
+                    map: row.map,
+                    copy: row.copy,
+                });
+            }
+            at += 1;
+        }
+    }
+
+    /// Every step and its target.
+    pub(in crate::object) fn iter(&self) -> impl Iterator<Item = (SpreadStep, LayoutWord)> + '_ {
+        let used = self.rows.iter().filter(|row| row.target.0 != 0);
+        used.map(|row| (row.step(), row.target))
+    }
+
+    pub(in crate::object) fn insert(&mut self, step: SpreadStep, target: SpreadTarget) {
+        let known = self.get(step).is_some();
+        if !known && (self.used as usize + 1) * 4 > self.rows.len() * 3 {
+            self.rebuild((self.rows.len() * 2).max(2), |_, _| true);
+        }
+        self.used += u32::from(!known);
+        self.put(SpreadRow {
+            keys: step.keys,
+            prefix: step.prefix,
+            target: target.layout,
+            absent: step.absent,
+            after: target.after,
+            map: target.map,
+            copy: target.copy,
+            base: target.base,
+        });
+    }
+
+    fn put(&mut self, new: SpreadRow) {
+        let mask = self.rows.len() - 1;
+        let mut at = new.step().hash() & mask;
+        while self.rows[at].target.0 != 0 && self.rows[at].step() != new.step() {
+            at = (at + 1) & mask;
+        }
+        self.rows[at] = new;
+    }
+
+    fn rebuild(&mut self, len: usize, keep: impl Fn(SpreadStep, LayoutWord) -> bool) {
+        let rows = vec![SpreadRow::EMPTY; len].into_boxed_slice().into();
+        let old = std::mem::replace(&mut self.rows, rows);
+        self.used = 0;
+        for row in old.iter().filter(|row| row.target.0 != 0) {
+            if keep(row.step(), row.target) {
+                self.put(*row);
+                self.used += 1;
+            }
+        }
+    }
+
+    /// Drop the steps `keep` refuses.
+    pub(in crate::object) fn retain(&mut self, keep: impl Fn(SpreadStep, LayoutWord) -> bool) {
+        let kept = self.iter().filter(|&(step, to)| keep(step, to)).count();
+        if kept < self.used as usize {
+            self.rebuild((kept * 2).next_power_of_two().max(2), keep);
+        }
+    }
+
+    pub(in crate::object) fn clear(&mut self) {
+        *self = SpreadEdges::default();
+    }
+
+    fn bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.rows)
+    }
 }
 
 impl ShapeRecord {
@@ -144,7 +318,7 @@ impl ShapeRecord {
                 + std::mem::size_of_val(t.delete.as_ref())
                 + std::mem::size_of_val(t.fill_last.as_ref())
                 + t.key_adds.bytes()
-                + t.spreads.targets.capacity() * std::mem::size_of::<(SpreadStep, SpreadTarget)>()
+                + t.spreads.bytes()
         });
         (usize::from(!image), bytes, 0, 0)
     }

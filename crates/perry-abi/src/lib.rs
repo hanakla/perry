@@ -326,6 +326,9 @@ pub const SHAPE_RECORD_REP: usize = 48;
 pub const SHAPE_REP_SLOTS: u32 = 32;
 /// Offset of the flat record base in the agent's shape directory.
 pub const SHAPE_DIR_FLAT_BASE: usize = 24;
+/// The odd factor of a spread step's hash (`shapes_store::extras::SpreadStep`),
+/// which the emitted copy computes too.
+pub const SPREAD_STEP_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
 /// The layout word's shadow bit (`perry-runtime` `layout_desc.rs`).
 pub const LAYOUT_SHADOW_BIT: u32 = 1 << 30;
 /// Slot 2: this agent's stack limit (#10812) — not a pointer to anything, the
