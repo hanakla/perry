@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::codegen::{
     ElisionFacts, FactsBody, FactsNumericExpr, FactsNumericFunction, ProgramFactsView,
 };
-use crate::{compile_module, CompileOptions};
+use crate::{CompileOptions, compile_module};
 use perry_hir::{BinaryOp, Expr, Module, Stmt};
 
 const TYPES: &str = "type Item = { x: number };\n\
@@ -80,30 +80,40 @@ fn ir(statements: &str) -> String {
     String::from_utf8(compile_module(&module, opts).expect("fixture compiles")).expect("UTF-8 IR")
 }
 
+/// `used` is a loop that has the copy `copy` after `declaration`, and does not
+/// have it where the declaration may not have run.
+fn assert_copy_needs_the_declaration(declaration: &str, used: &str, copy: &str) {
+    let declared = ir(&format!("{declaration} {used}"));
+    assert!(declared.contains(copy), "{used}\n{declared}");
+    let skipped = ir(&format!(
+        "switch (op) {{ case 0: {declaration} break; default: {used} }}"
+    ));
+    assert!(!skipped.contains(copy), "{used}\n{skipped}");
+}
+
 #[test]
-fn a_loop_copy_without_the_read_needs_a_constant_whose_declaration_has_run() {
-    for (declaration, used, copy) in [
-        (
-            "const ROUNDS = 50;",
-            "for (let r = 0; r < ROUNDS; r++) for (let i = 0; i < 256; i++) { const o = items[i]; o.x = r + i; }",
-            "object_array_write.loop.fast",
-        ),
-        (
-            "const WIDTH = 8;",
-            "for (let i = 0; i < 8; i++) { for (let j = 0; j < WIDTH; j++) { sum += a[i * 8 + j]; } }",
-            "indexed.owner.fast",
-        ),
-        (
-            "const f = double;",
-            "for (let i = 0; i < 64; i++) { b[i] = f(a[i]); }",
-            "indexed.owner.fast",
-        ),
-    ] {
-        let declared = ir(&format!("{declaration} {used}"));
-        assert!(declared.contains(copy), "{used}\n{declared}");
-        let skipped = ir(&format!(
-            "switch (op) {{ case 0: {declaration} break; default: {used} }}"
-        ));
-        assert!(!skipped.contains(copy), "{used}\n{skipped}");
-    }
+fn an_outer_bound_that_can_throw_keeps_the_ordinary_store_loop() {
+    assert_copy_needs_the_declaration(
+        "const ROUNDS = 50;",
+        "for (let r = 0; r < ROUNDS; r++) for (let i = 0; i < 256; i++) { const o = items[i]; o.x = r + i; }",
+        "object_array_write.loop.fast",
+    );
+}
+
+#[test]
+fn a_nested_bound_that_can_throw_keeps_the_ordinary_element_loop() {
+    assert_copy_needs_the_declaration(
+        "const WIDTH = 8;",
+        "for (let i = 0; i < 8; i++) { for (let j = 0; j < WIDTH; j++) { sum += a[i * 8 + j]; } }",
+        "indexed.owner.fast",
+    );
+}
+
+#[test]
+fn a_callee_that_can_throw_keeps_the_ordinary_element_loop() {
+    assert_copy_needs_the_declaration(
+        "const f = double;",
+        "for (let i = 0; i < 64; i++) { b[i] = f(a[i]); }",
+        "indexed.owner.fast",
+    );
 }
