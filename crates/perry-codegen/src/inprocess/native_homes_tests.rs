@@ -462,11 +462,7 @@ fn compiler_stack_record_publishes_all_fields_even_in_a_small_function() {
     );
 }
 
-/// SROA rewrites an alloca of one word to the type of its accesses and drops
-/// the metadata that marks it as a home, so it must not see one alone.
-#[test]
-fn a_function_with_a_single_one_word_home_publishes_it() {
-    let ir = r#"declare void @record_collect()
+const ONE_HOME: &str = r#"declare void @record_collect()
 define double @one_home(double %value) gc "statepoint-example" {
 entry:
   %home = alloca [1 x ptr addrspace(1)], align 8, !perry.native.home !{}
@@ -476,8 +472,13 @@ entry:
   ret double %kept
 }
 "#;
+
+/// SROA rewrites an alloca of one word to the type of its accesses and drops
+/// the metadata that marks it as a home, so it must not see one alone.
+#[test]
+fn a_function_with_a_single_one_word_home_publishes_it() {
     let pieces = compile_ll_to_object_inprocess(
-        ir,
+        ONE_HOME,
         "x86_64-unknown-linux-gnu",
         &["-S".into(), "-Os".into()],
         "one_home",
@@ -695,4 +696,46 @@ fn unconditional_collecting_calls_below_the_span_stay_ssa() {
     let text = split_text(&split_fixture(n, 4, false), true);
     assert!(!text.contains("gc.homes"));
     assert!(text.contains("@llvm.experimental.gc.relocate"));
+}
+
+/// Without its mark a home is in no stack map, and the program would read a stale
+/// pointer after a moving collection. The check also works where the function of
+/// the home was inlined.
+#[test]
+fn a_home_that_lost_its_mark_is_an_error() {
+    let context = Context::create();
+    let inner = ONE_HOME.replace(
+        "define double @one_home(double %value)",
+        "define internal double @one_home(double %value) alwaysinline",
+    );
+    let outer = r#"
+define double @outer(double %value) gc "statepoint-example" {
+  %result = call double @one_home(double %value)
+  ret double %result
+}
+"#;
+    let module = parse_ir_text(&context, &(inner + outer), "lost_home").unwrap();
+    retain(&module);
+    global_init(&[]);
+    let triple = TargetTriple::create("x86_64-unknown-linux-gnu");
+    let target = Target::from_triple(&triple).unwrap();
+    let (level, reloc, model) = (
+        OptimizationLevel::Default,
+        RelocMode::PIC,
+        CodeModel::Default,
+    );
+    let tm = target.create_target_machine(&triple, "", "", level, reloc, model);
+    let options = PassBuilderOptions::create();
+    module
+        .run_passes("always-inline,globaldce", &tm.unwrap(), options)
+        .unwrap();
+    let text = module.print_to_string().to_string();
+    assert!(!text.contains("@one_home"), "the home moved: {text}");
+    publish(&module).expect("the inlined home has the mark");
+
+    let unmarked = text.replace(", !perry.native.home", ", !lost");
+    assert_ne!(text, unmarked);
+    let module = parse_ir_text(&context, &unmarked, "lost_home").unwrap();
+    let error = publish(&module).unwrap_err().to_string();
+    assert!(error.contains("outer"), "{error}");
 }
