@@ -3413,9 +3413,9 @@ fn js_map_foreach_impl(
                 }
                 continue;
             }
-            if let Some(direct) = &direct_callback {
+            if direct_callback.is_some() {
                 let closure = crate::value::JSValue::from_bits(cb.to_bits()).as_pointer();
-                direct.call(closure, this_v, value, key, map_value);
+                crate::closure::js_closure_call3(closure, this_v, value, key, map_value);
                 continue;
             }
             let args = [value, key, map_value];
