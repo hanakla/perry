@@ -1,0 +1,1 @@
+Fixed: an element of a `string[]` that holds an object no longer crashes when it is read or deleted as a property key. Comparisons and string method arguments look at the value of the element, not at its declared type.
