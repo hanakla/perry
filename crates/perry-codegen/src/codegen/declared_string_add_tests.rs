@@ -851,14 +851,11 @@ fn literal_parts_get_no_symbol_check_and_the_value_part_is_tested_inline() {
         prim[0]
     );
     assert!(sym[0].contains("@js_add_throw_if_symbol("), "{}", sym[0]);
-    // The test is on the value's own bits: plain number, STRING_TAG, SSO tag.
+    // The test is on the value's own bits: the tags between the string tags,
+    // and the tag of a native handle.
     assert!(
-        ir.contains("9223372036854775807"),
-        "plain-number mask missing:\n{ir}"
-    );
-    assert!(
-        ir.contains(", 32767") && ir.contains(", 32761"),
-        "string/SSO tag tests missing:\n{ir}"
+        ir.contains(", 32762") && ir.contains(", 65529"),
+        "tag tests missing:\n{ir}"
     );
     // Literals travel as the address of their image-resident text + lengths.
     assert_eq!(
@@ -938,16 +935,25 @@ fn the_symbol_and_conversion_calls_are_never_on_the_straight_line() {
 }
 
 #[test]
-fn string_of_a_declared_number_converts_before_the_chain_is_built() {
-    // An erased `number` annotation may hold an object, whose `toString` runs
-    // at the operand's place, or a Symbol, which `String()` accepts.
-    let ir = literal_chain(
-        Expr::StringCoerce(Box::new(Expr::LocalGet(1))),
-        vec![param(1, "n", Type::Number)],
-    );
-    assert_eq!(
-        ir.matches("call double @js_string_coerce_box(").count(),
-        1,
-        "{ir}"
-    );
+fn a_chain_operand_converts_on_a_cold_arm_and_keeps_a_number_as_it_is() {
+    // An erased `number` annotation may hold an object or a Symbol, so the
+    // conversion stays at the operand's place, behind the test of its bits.
+    for (coerced, helper) in [
+        (
+            Expr::StringCoerce(Box::new(Expr::LocalGet(1))),
+            "@js_string_coerce_box(",
+        ),
+        (
+            Expr::TemplateStringCoerce(Box::new(Expr::LocalGet(1))),
+            "@js_template_string_coerce_box(",
+        ),
+    ] {
+        let ir = literal_chain(coerced, vec![param(1, "n", Type::Number)]);
+        assert!(ir.contains("@js_string_concat_parts"), "{ir}");
+        assert_eq!(ir.matches(helper).count(), 1, "{ir}");
+        let arms = blocks_named(&ir, "cat.prim.call");
+        assert_eq!(arms.len(), 1, "{ir}");
+        assert!(arms[0].contains(helper), "{}", arms[0]);
+        assert!(!ir.contains("num2str."), "no text is built first:\n{ir}");
+    }
 }
