@@ -1,0 +1,1 @@
+A `const` that is used before its declaration has run throws a ReferenceError also where the compiler knows its value: a call of a variable that holds a function declaration, a store whose key is a string constant, and a read of an array of constant numbers.

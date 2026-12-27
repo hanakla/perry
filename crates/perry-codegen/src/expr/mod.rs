@@ -363,6 +363,8 @@ mod call_spread_rooting_tests;
 #[cfg(test)]
 mod issue7628_rooting_tests;
 #[cfg(test)]
+mod known_local_read_tests;
+#[cfg(test)]
 mod readonly_collection_tests;
 #[cfg(test)]
 mod regex_literal_tests;

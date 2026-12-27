@@ -20,6 +20,22 @@ use perry_hir::Expr;
 use super::FnCtx;
 use crate::types::{DOUBLE, I64};
 
+/// Can a read of local `id` throw because its declaration has not run? A
+/// module global answers with an explicit check instead ([`try_lower`]).
+pub(crate) fn read_can_throw(ctx: &FnCtx<'_>, id: u32) -> bool {
+    ctx.strings.tdz_seeded.contains(&id)
+}
+
+/// Evaluate the read of local `id` where codegen uses the value the
+/// declaration gives it and not the value read: a read that can throw is
+/// emitted, any other read has no effect and emits nothing.
+pub(crate) fn lower_read_of_known_local(ctx: &mut FnCtx<'_>, id: u32) -> Result<()> {
+    if read_can_throw(ctx, id) {
+        super::lower_expr(ctx, &Expr::LocalGet(id))?;
+    }
+    Ok(())
+}
+
 /// Lower `callee(args)` when it is a TDZ check; `None` for any other call.
 pub(crate) fn try_lower(
     ctx: &mut FnCtx<'_>,
