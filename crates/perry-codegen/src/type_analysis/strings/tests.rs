@@ -150,6 +150,13 @@ fn concat_probe_ir(property: &str) -> String {
     String::from_utf8(compile_module(&module, opts).unwrap()).expect("LLVM IR should be UTF-8")
 }
 
+/// The operand keeps `ToPrimitive` and the Symbol check of an unproven value.
+fn converts_the_operand_at_run_time(ir: &str) -> bool {
+    ir.contains("call double @js_to_primitive_default_for_add(")
+        && ir.contains("call void @js_add_throw_if_symbol(")
+        && ir.contains("call double @js_string_concat_parts")
+}
+
 #[test]
 fn alias_declared_string_field_takes_the_static_concat() {
     let ir = concat_probe_ir("kind");
@@ -177,7 +184,7 @@ fn alias_declared_number_field_is_deliberately_not_routed() {
     // not this one's runtime delegation, so it stays dynamic here.
     let ir = concat_probe_ir("amount");
     assert!(
-        ir.contains("call double @js_dynamic_string_or_number_add"),
+        converts_the_operand_at_run_time(&ir),
         "the numeric side must NOT be widened by this change:\n{ir}"
     );
 }
@@ -189,7 +196,7 @@ fn field_absent_from_the_alias_keeps_the_dynamic_add() {
     // spec-complete helper.
     let ir = concat_probe_ir("undeclared");
     assert!(
-        ir.contains("call double @js_dynamic_string_or_number_add"),
+        converts_the_operand_at_run_time(&ir),
         "an undeclared property proves nothing and must stay dynamic:\n{ir}"
     );
 }

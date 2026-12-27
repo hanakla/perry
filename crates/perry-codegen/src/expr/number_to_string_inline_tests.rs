@@ -238,3 +238,103 @@ fn a_string_coerced_local_reads_char_codes_inline() {
         );
     }
 }
+
+fn joined(left: Expr, right: Expr) -> Expr {
+    Expr::Binary {
+        byte_offset: 0,
+        op: BinaryOp::Add,
+        left: Box::new(left),
+        right: Box::new(right),
+    }
+}
+
+/// `` `a${n}` `` builds a small integer's result at the site. The bounds are
+/// what keeps it within the five bytes of an inline string.
+#[test]
+fn a_short_literal_and_a_number_are_joined_inline() {
+    for (text, bounds, has_digits) in [
+        ("a", ["-999.0", "9999.0"], true),
+        ("abc", ["-9.0", "99.0"], true),
+        ("abcd", ["0.0", "9.0"], false),
+    ] {
+        let literal = || Expr::String(text.to_string());
+        let number = || Expr::TemplateStringCoerce(Box::new(number_n()));
+        for sum in [joined(literal(), number()), joined(number(), literal())] {
+            let ir = ir(vec![param(Type::Number)], returns(sum));
+            assert!(ir.contains("cat.int.digit."), "{text}\n{ir}");
+            assert_eq!(ir.contains("cat.int.digits"), has_digits, "{text}\n{ir}");
+            let test = |op: &str, bound: &str| {
+                ir.lines().any(|l| {
+                    l.contains(&format!("fcmp {op} ")) && l.ends_with(&format!(", {bound}"))
+                })
+            };
+            assert!(test("oge", bounds[0]), "{text}\n{ir}");
+            assert!(test("ole", bounds[1]), "{text}\n{ir}");
+            assert!(
+                ir.contains("call double @js_string_concat_parts_short_2("),
+                "any other number takes the entry:\n{ir}"
+            );
+            assert!(!ir.contains(INLINE_FAST), "no text is built first:\n{ir}");
+        }
+    }
+}
+
+/// The tests a site makes before the call follow what the operand may be: an
+/// unproven conversion may be either, a declared string is no integer, no text
+/// fits beside five bytes, and a plain `+` with an unproven operand stays small.
+#[test]
+fn a_site_tests_an_operand_only_for_what_it_may_be() {
+    let coerced = || Expr::TemplateStringCoerce(Box::new(Expr::LocalGet(NUM_ID)));
+    for (text, value, ty, integer, inline_text) in [
+        ("a", coerced(), Type::Any, true, true),
+        ("a", coerced(), Type::String, false, true),
+        ("user-", coerced(), Type::Any, false, false),
+        ("user-", number_n(), Type::Number, false, false),
+        ("a", number_n(), Type::Number, true, false),
+        ("a", Expr::LocalGet(NUM_ID), Type::Any, false, false),
+    ] {
+        let sum = joined(Expr::String(text.to_string()), value);
+        let ir = ir(vec![param(ty.clone())], returns(sum));
+        assert!(
+            ir.contains("call double @js_string_concat_parts_short_2("),
+            "{text} {ty:?}\n{ir}"
+        );
+        assert_eq!(ir.contains("cat.int."), integer, "{text} {ty:?}\n{ir}");
+        assert_eq!(
+            ir.contains("strcat.inline"),
+            inline_text,
+            "{text} {ty:?}\n{ir}"
+        );
+        let declared = ty == Type::String;
+        assert_eq!(ir.contains("tmpl_coerce."), declared, "{text} {ty:?}\n{ir}");
+    }
+}
+
+/// `` `${n}${s}` ``: two operands whose texts fit an inline string together are
+/// joined at the site, and the entry builds every other pair.
+#[test]
+fn two_operands_without_a_literal_are_joined_inline_when_they_fit() {
+    let number = || Expr::TemplateStringCoerce(Box::new(number_n()));
+    let unproven = Expr::TemplateStringCoerce(Box::new(Expr::LocalGet(STR_ID)));
+    for right in [number(), unproven] {
+        let mut text = param(Type::Any);
+        text.id = STR_ID;
+        text.name = "s".to_string();
+        let ir = ir(
+            vec![param(Type::Number), text],
+            returns(joined(number(), right)),
+        );
+        assert!(ir.contains(INLINE_FAST), "{ir}");
+        assert!(ir.contains("strcat.inline"), "{ir}");
+        assert!(
+            ir.contains("call double @js_string_concat_parts_short_2("),
+            "{ir}"
+        );
+        assert!(!ir.contains("call double @js_string_concat_box("), "{ir}");
+        let is_text = |line: &&str| line.contains("phi i64") && line.contains("%num2str.fast");
+        assert!(
+            ir.lines().any(|line| is_text(&line)),
+            "the text stays in a general register:\n{ir}"
+        );
+    }
+}

@@ -219,11 +219,9 @@ fn a_string_literal_operand_keeps_the_fused_concat() {
         add(Expr::String("item_".to_string()), Expr::LocalGet(1)),
     );
     assert!(
-        ir.contains("call double @js_string_concat_value_box(")
-            || ir.contains("call double @js_string_concat_lit_value_box("),
-        "a proven string must keep the fused concat (the `_box` twin, which \
-         returns SSO for short results) — the guard is for claims, not for \
-         proofs:\n{ir}"
+        ir.contains("call double @js_string_concat_parts_short_2("),
+        "a proven string must keep the fused concat, which returns SSO for \
+         short results — the guard is for claims, not for proofs:\n{ir}"
     );
     assert!(
         !ir.contains("call double @js_string_add_value("),
@@ -995,4 +993,27 @@ fn a_chain_operand_converts_on_a_cold_arm_and_keeps_a_number_as_it_is() {
         assert!(arms[0].contains(helper), "{}", arms[0]);
         assert!(!ir.contains("num2str."), "no text is built first:\n{ir}");
     }
+}
+
+#[test]
+fn a_literal_and_an_unproven_operand_take_the_parts_entry() {
+    let text = || Expr::String("px".to_string());
+    for sum in [
+        add(Expr::LocalGet(1), text()),
+        add(text(), Expr::LocalGet(1)),
+    ] {
+        let ir = ir(vec![param(1, "v", Type::Any)], sum);
+        assert!(
+            ir.contains("call double @js_string_concat_parts_short_2("),
+            "{ir}"
+        );
+        assert_eq!(blocks_named(&ir, "cat.prim.call").len(), 1, "{ir}");
+        assert_eq!(blocks_named(&ir, "cat.sym.call").len(), 1, "{ir}");
+    }
+    // `"" + v` may be `v` itself: nothing to build.
+    let ir = ir(
+        vec![param(1, "v", Type::Any)],
+        add(Expr::String(String::new()), Expr::LocalGet(1)),
+    );
+    assert!(!ir.contains("@js_string_concat_parts"), "{ir}");
 }

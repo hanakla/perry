@@ -818,6 +818,19 @@ fn init_ir_slices_only_the_function_under_test() {
     );
 }
 
+/// The first operand of a register concat entry for a literal: its text as a
+/// little-endian word, and its length.
+fn short_literal_operand(text: &str) -> String {
+    let word = text
+        .bytes()
+        .rev()
+        .fold(0u64, |word, byte| (word << 8) | u64::from(byte));
+    format!(
+        "@js_string_concat_parts_short_2(i64 {word}, i64 {}, ",
+        text.len()
+    )
+}
+
 /// `"acc:" + <allocating numeric>` — the reported shape.
 ///
 /// The invariant: **no operand register may outlive a collection point.** The
@@ -841,25 +854,22 @@ fn string_literal_concat_operand_is_re_derived_below_the_allocating_sibling() {
     // are unambiguous rather than "whichever matched first".
     let f = init_ir(&ir);
     let handle = "load double, ptr @concat_reload_ts_.str.";
-    // JST slice 3: an ASCII source-literal prefix reaches the runtime as its
-    // rodata address and lengths (`js_string_concat_lit_value_box`), a
-    // link-time constant. There is no register holding the literal to go
+    // A short ASCII source-literal prefix reaches the runtime as its text in an
+    // immediate and its length (`js_string_concat_parts_short_2`). There is no register holding the literal to go
     // stale across the sibling's collection point, so the invariant below
     // holds by construction; assert that form directly.
-    if f.contains("call double @js_string_concat_lit_value_box(") {
+    if f.contains("call double @js_string_concat_parts_short_2(") {
         assert_eq!(
-            f.matches("call double @js_string_concat_lit_value_box(")
+            f.matches("call double @js_string_concat_parts_short_2(")
                 .count(),
             1,
             "exactly one fused string+value concat in @main:\n{f}"
         );
         assert_eq!(object_allocation_count(f), 1, "{f}");
         assert!(
-            f.contains(
-                "@js_string_concat_lit_value_box(i64 ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_"
-            ),
-            "the literal must travel as a constant image address, never a \
-             register that a collection could leave stale:\n{f}"
+            f.contains(&short_literal_operand("acc:")),
+            "the literal must travel as a constant, never a register that a \
+             collection could leave stale:\n{f}"
         );
         assert_no_temp_rooting(f, "a constant operand needs no slot");
         return;
@@ -935,15 +945,13 @@ fn string_literal_concat_operand_is_not_re_derived_when_nothing_collects() {
     );
 
     let f = init_ir(&ir);
-    // As in the re-derive test above: an ASCII literal prefix reaches the
-    // fused concat as a constant image address. The operand's own lowering
+    // As in the re-derive test above: a short ASCII literal prefix reaches the
+    // fused concat as a constant. The operand's own lowering
     // leaves one load of the handle, which nothing uses.
-    if f.contains("call double @js_string_concat_lit_value_box(") {
+    if f.contains("call double @js_string_concat_parts_short_2(") {
         assert!(
-            f.contains(
-                "@js_string_concat_lit_value_box(i64 ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_"
-            ),
-            "the literal travels as a constant image address:\n{f}"
+            f.contains(&short_literal_operand("accum:")),
+            "the literal travels as a constant:\n{f}"
         );
         assert_eq!(
             f.matches("load double, ptr @concat_noreload_ts_.str.")

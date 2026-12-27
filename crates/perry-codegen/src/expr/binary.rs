@@ -1635,7 +1635,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // shapes go through the existing pairwise paths.
                 if l_is_str && r_is_str {
                     if let Some(parts) = flatten_string_add_chain(ctx, left, right) {
-                        if parts.len() >= 3 && chain_fold_is_sound(ctx, &parts) {
+                        let folds = parts.len() >= 3
+                            || crate::lower_string_concat::pair_has_coercion(&parts);
+                        if folds && chain_fold_is_sound(ctx, &parts) {
                             return lower_string_concat_chain(ctx, &parts);
                         }
                     }
@@ -1691,6 +1693,13 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                                     )
                             )
                     };
+                    // A literal prefix of a known primitive may have a per-site table.
+                    if crate::lower_string_concat::is_text_literal(right)
+                        || (!other_known_primitive
+                            && crate::lower_string_concat::is_text_literal(left))
+                    {
+                        return lower_string_concat_chain(ctx, &[left, right]);
+                    }
                     if other_known_primitive {
                         return lower_string_coerce_concat(ctx, left, right, l_is_str, r_is_str);
                     }
