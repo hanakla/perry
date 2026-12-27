@@ -264,7 +264,7 @@ pub(crate) fn lower_string_self_append_chain(
     let lhs = target.load(ctx)?;
     let lhs_collects = suffix_parts
         .iter()
-        .any(|part| append_part_may_collect(ctx, part));
+        .any(|part| operand_may_collect(ctx, part));
     let length = length_before_rhs(ctx, local_id, &lhs, suffix_parts, append_part_may_collect);
 
     with_rooted_group(ctx, suffix_parts.len() + 1, |ctx, group| {
@@ -273,7 +273,7 @@ pub(crate) fn lower_string_self_append_chain(
         for (index, part) in suffix_parts.iter().enumerate() {
             let later_collects = suffix_parts[index + 1..]
                 .iter()
-                .any(|later| append_part_may_collect(ctx, later));
+                .any(|later| operand_may_collect(ctx, later));
             let converts = chain_part_needs_default_primitive(ctx, part);
             let mut value = lower_expr(ctx, part)?;
             // Each `+` converts its operand before the next one is evaluated.
