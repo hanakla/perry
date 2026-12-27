@@ -375,7 +375,7 @@ pub(super) fn try_lower(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) -> Result<Option<us
     });
     // The entry of a `Map` that a for-of step left for this pattern.
     let entry = crate::collection_record::take_entry(ctx, p.source).map(|entry| {
-        let entry_idx = ctx.new_block("apattern.entry");
+        let entry_idx = ctx.new_cold_block("apattern.entry");
         let array_idx = ctx.new_block("apattern.array");
         let read_idx = ctx.new_block("apattern.read");
         let (entry_label, array_label) = (ctx.block_label(entry_idx), ctx.block_label(array_idx));
