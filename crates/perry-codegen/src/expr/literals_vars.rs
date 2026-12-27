@@ -558,7 +558,7 @@ pub(crate) fn string_read_marks_held(ctx: &FnCtx<'_>, id: u32) -> bool {
 }
 
 /// A binding other code can write: a capture, a box or a module binding.
-fn persistent_binding(ctx: &FnCtx<'_>, id: u32) -> bool {
+pub(crate) fn persistent_binding(ctx: &FnCtx<'_>, id: u32) -> bool {
     ctx.closure_captures.contains_key(&id)
         || ctx.boxed_vars.contains(&id)
         || ctx.module_globals.contains_key(&id)

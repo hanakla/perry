@@ -19,13 +19,14 @@ use perry_hir::Expr;
 
 use crate::expr::{
     current_closure_ptr_value, emit_root_nanbox_store_on_block, lower_expr, nanbox_string_inline,
-    operand_keeps_string, unbox_str_handle, FnCtx,
+    operand_keeps_string, persistent_binding, unbox_str_handle, FnCtx,
 };
 use crate::type_analysis::is_string_expr;
 use crate::types::{DOUBLE, I1, I32, I64};
 
 use crate::rooting::{
-    operand_may_collect, with_operands_rooted, with_rooted_group, EmittedValue, Repr, RootedGroup,
+    expr_is_inert_primitive, operand_may_collect, with_operands_rooted, with_rooted_group,
+    EmittedValue, Repr, RootedGroup,
 };
 
 /// Storage used by a source-level binding that can own an appendable string.
@@ -237,10 +238,87 @@ fn cut_to_length_before_rhs(
     group.adopt_emitted(ctx, Repr::Boxed, &value, true)
 }
 
+/// Whether running user code before this read leaves its value as it is: a
+/// literal, or a slot that only its own function writes.
+fn read_ignores_user_code(ctx: &FnCtx<'_>, part: &Expr) -> bool {
+    match part {
+        Expr::LocalGet(id) => {
+            !persistent_binding(ctx, *id)
+                && !ctx.strings.tdz_seeded.contains(id)
+                && !operand_may_collect(ctx, part)
+        }
+        _ => is_chain_literal(part),
+    }
+}
+
+/// Convert `raw`, an operand of `s = s + a + b`, where it is evaluated:
+/// ToPrimitive(default), and a throw for a Symbol. `held` are the values that
+/// are in registers only. The conversion can move them, so they are rooted
+/// around the call, and nothing is rooted for an operand that is no reference.
+/// `owner_first`: `held[0]` is `s`, and the conversion can append to it.
+///
+/// Returns `held` and the primitive as they are afterwards.
+fn emit_append_operand_conversion(
+    ctx: &mut FnCtx<'_>,
+    raw: &str,
+    mut held: Vec<String>,
+    owner_first: bool,
+) -> Result<(Vec<String>, String)> {
+    let bits = ctx.block().bitcast_double_to_i64(raw);
+    let needs = emit_value_needs_conversion(ctx, &bits);
+    let call_idx = ctx.new_cold_block("strapp.prim.call");
+    let merge_idx = ctx.new_block("strapp.prim.merge");
+    let call_label = ctx.block_label(call_idx);
+    let merge_label = ctx.block_label(merge_idx);
+    let pred = ctx.block().label.clone();
+    ctx.block().cond_br(&needs, &call_label, &merge_label);
+
+    ctx.current_block = call_idx;
+    let moved = with_rooted_group(ctx, 0, |ctx, group| {
+        let length = owner_first.then(|| heap_string_length(ctx, &held[0]));
+        let mut roots: Vec<EmittedValue> = held
+            .iter()
+            .map(|value| group.adopt_emitted(ctx, Repr::Boxed, value, true))
+            .collect();
+        let primitive =
+            ctx.block()
+                .call(DOUBLE, "js_to_primitive_default_for_add", &[(DOUBLE, raw)]);
+        ctx.block()
+            .call_void("js_add_throw_if_symbol", &[(DOUBLE, &primitive)]);
+        roots.push(group.adopt_emitted(ctx, Repr::Boxed, &primitive, length.is_some()));
+        if let Some(length) = &length {
+            roots[0] = cut_to_length_before_rhs(ctx, group, roots[0], length);
+        }
+        Ok(roots
+            .into_iter()
+            .map(|root| group.reread_emitted(ctx, root))
+            .collect::<Vec<_>>())
+    })?;
+    let call_pred = ctx.block().label.clone();
+    ctx.block().br(&merge_label);
+
+    ctx.current_block = merge_idx;
+    held.push(raw.to_string());
+    let mut merged: Vec<String> = held
+        .iter()
+        .zip(&moved)
+        .map(|(before, after)| {
+            ctx.block()
+                .phi(DOUBLE, &[(before, &pred), (after, &call_pred)])
+        })
+        .collect();
+    let primitive = merged.pop().expect("the converted operand");
+    Ok((merged, primitive))
+}
+
 /// Lower `str = str + a + b + ...` without allocating the `a + b + ...`
 /// suffix first. The first array element is an owner read of `str`, so it
 /// retains the unique-string bit; the runtime either grows that value in
 /// place or allocates the complete result once.
+///
+/// Each `+` converts its operand before the next one is evaluated. The runtime
+/// converts the operands in order too, so an operand is converted here only when
+/// evaluating a later one could see the conversion or be changed by it.
 pub(crate) fn lower_string_self_append_chain(
     ctx: &mut FnCtx<'_>,
     local_id: u32,
@@ -252,19 +330,62 @@ pub(crate) fn lower_string_self_append_chain(
     let target = StringAppendTarget::for_local(ctx, local_id)
         .ok_or_else(|| anyhow!("string self-append chain: local {} not in scope", local_id))?;
     let lhs = target.load(ctx)?;
-    let lhs_collects = suffix_parts
+    let converts: Vec<bool> = suffix_parts
         .iter()
-        .any(|part| operand_may_collect(ctx, part));
-    let length = length_before_rhs(ctx, local_id, &lhs, suffix_parts);
+        .enumerate()
+        .map(|(index, part)| {
+            chain_part_needs_default_primitive(ctx, part)
+                && suffix_parts[index + 1..]
+                    .iter()
+                    .any(|later| !read_ignores_user_code(ctx, later))
+        })
+        .collect();
+    let collects: Vec<bool> = suffix_parts
+        .iter()
+        .map(|part| operand_may_collect(ctx, part))
+        .collect();
+    let lhs_collects = collects.contains(&true);
+    let conversion_may_grow = persistent_binding(ctx, local_id) && converts.contains(&true);
+    let mut length = length_before_rhs(ctx, local_id, &lhs, suffix_parts);
+    if length.is_none() && lhs_collects && conversion_may_grow {
+        length = Some(heap_string_length(ctx, &lhs));
+    }
 
     with_rooted_group(ctx, suffix_parts.len() + 1, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, lhs_collects);
-        let mut suffix_roots = Vec::with_capacity(suffix_parts.len());
+        let mut suffix_roots: Vec<usize> = Vec::with_capacity(suffix_parts.len());
+        let is_rooted = |index: usize| length.is_some() || collects[index + 1..].contains(&true);
         for (index, part) in suffix_parts.iter().enumerate() {
-            let later_collects = suffix_parts[index + 1..]
-                .iter()
-                .any(|later| operand_may_collect(ctx, later));
-            suffix_roots.push(group.lower(ctx, part, later_collects || length.is_some())?);
+            let mut value = lower_expr(ctx, part)?;
+            if converts[index] {
+                let in_registers: Vec<usize> = (0..index)
+                    .filter(|&i| {
+                        !is_rooted(i)
+                            && !is_chain_literal(suffix_parts[i])
+                            && !expr_is_inert_primitive(ctx, suffix_parts[i])
+                    })
+                    .collect();
+                let mut held = Vec::with_capacity(in_registers.len() + 1);
+                if !lhs_collects {
+                    held.push(group.reread_emitted(ctx, lhs_root));
+                }
+                for &i in &in_registers {
+                    held.push(group.reread(ctx, suffix_roots[i])?);
+                }
+                let owner_first = !lhs_collects && conversion_may_grow;
+                let (held, primitive) =
+                    emit_append_operand_conversion(ctx, &value, held, owner_first)?;
+                let mut held = held.iter();
+                if !lhs_collects {
+                    let lhs = held.next().expect("the left side is held");
+                    lhs_root = group.adopt_emitted(ctx, Repr::Boxed, lhs, false);
+                }
+                for (&i, held) in in_registers.iter().zip(held) {
+                    suffix_roots[i] = group.adopt(ctx, suffix_parts[i], held, false);
+                }
+                value = primitive;
+            }
+            suffix_roots.push(group.adopt(ctx, part, &value, is_rooted(index)));
         }
         if let Some(length) = &length {
             lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
@@ -1038,26 +1159,20 @@ pub(crate) fn literal_value_meta_operand(literal: &LiteralPart) -> String {
     (meta as i64).to_string()
 }
 
-/// True when `bits` may need ToPrimitive / may be a Symbol: everything except
-/// a plain number, a heap string and an inline string. Those three are
-/// primitive and never a Symbol. INT32-tagged values stay on the call because
-/// a class reference is an INT32 class id (#9087), and so do pointers, BigInts,
-/// undefined/null/booleans and handles.
+/// Whether `bits` is an object or a Symbol, which are the values that need
+/// ToPrimitive or throw: a heap reference or a native handle. A class is a
+/// function object. Every other value is its own primitive.
 fn emit_value_needs_conversion(ctx: &mut FnCtx<'_>, bits: &str) -> String {
-    use crate::nanbox::{SHORT_STRING_TAG_TOP16_I64, STRING_TAG_TOP16_I64};
+    use crate::nanbox::{HANDLE_TAG, POINTER_TAG_TOP16_I64};
     let blk = ctx.block();
-    let plain = crate::codegen::emit_plain_number_bits_test(blk, bits);
     let top16 = blk.lshr(I64, bits, "48");
-    let is_string = blk.icmp_eq(I64, &top16, STRING_TAG_TOP16_I64);
-    let is_inline = blk.icmp_eq(I64, &top16, SHORT_STRING_TAG_TOP16_I64);
-    let skip = blk.or(crate::types::I1, &plain, &is_string);
-    let skip = blk.or(crate::types::I1, &skip, &is_inline);
-    blk.xor(crate::types::I1, &skip, "true")
+    let is_heap = blk.icmp_eq(I64, &top16, POINTER_TAG_TOP16_I64);
+    let is_handle = blk.icmp_eq(I64, &top16, &(HANDLE_TAG >> 48).to_string());
+    blk.or(I1, &is_heap, &is_handle)
 }
 
-/// `convert(raw)` behind one inline test of the live bits: a plain number, heap
-/// string or inline string is its own primitive, and the parts entry takes it
-/// as it is.
+/// `convert(raw)` behind one inline test of the live bits: a primitive goes to
+/// the parts entry as it is.
 pub(crate) fn emit_convert_tested(ctx: &mut FnCtx<'_>, raw: &str, convert: &str) -> String {
     let bits = ctx.block().bitcast_double_to_i64(raw);
     let needs = emit_value_needs_conversion(ctx, &bits);

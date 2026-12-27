@@ -11,7 +11,9 @@ use super::concat_parts::{
     ConcatPartSlot, RootedTexts, Written, FITS, MAX_PARTS,
 };
 use super::*;
-use crate::value::JSValue;
+use crate::value::{
+    is_reference_bits, js_add_throw_if_symbol, js_to_primitive_default_for_add, JSValue,
+};
 
 /// The first of `n` operands with the others appended. The first is an owner
 /// read of the binding that the result is assigned to.
@@ -27,6 +29,9 @@ pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -
         || !is_valid_string_ptr(first.as_string_ptr())
         || unsafe { (*first.as_string_ptr()).byte_len } == 0
     {
+        if needs_conversion(slots) {
+            return append_converted(slots);
+        }
         return js_string_concat_parts(parts, n);
     }
     append_in_place(slots)
@@ -179,10 +184,70 @@ unsafe fn write_owned(
     finish(header, &written, capacity, 1)
 }
 
-/// An operand needs the shared ToString, or the open block has no room.
+/// Whether an operand behind the first one is an object or a Symbol.
+#[inline]
+fn needs_conversion(slots: &[ConcatPartSlot]) -> bool {
+    slots[1..]
+        .iter()
+        .any(|slot| !slot.is_literal() && is_reference_bits(slot.word))
+}
+
+/// Append after converting each operand in order as `+` does: ToPrimitive with
+/// the default hint, and a throw for a Symbol.
+///
+/// A conversion runs user code. That can append to the first operand, which
+/// grows it in place, and can keep the grown string: the append starts from a
+/// copy of the text from before.
+#[cold]
+#[inline(never)]
+fn append_converted(slots: &[ConcatPartSlot]) -> f64 {
+    let units = |value: f64| {
+        let value = JSValue::from_bits(value.to_bits());
+        let string = value.is_string().then(|| value.as_string_ptr())?;
+        is_valid_string_ptr(string).then(|| (string, unsafe { (*string).utf16_len }))
+    };
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let mut handles = [None; MAX_PARTS];
+    for (handle, slot) in handles.iter_mut().zip(slots) {
+        if !slot.is_literal() {
+            *handle = Some(scope.root_nanbox_u64(slot.word));
+        }
+    }
+    let before = units(f64::from_bits(slots[0].word));
+    for handle in handles[1..].iter().flatten() {
+        let value = handle.get_nanbox_f64();
+        if is_reference_bits(value.to_bits()) {
+            // SAFETY: both take any value.
+            unsafe {
+                let primitive = js_to_primitive_default_for_add(value);
+                js_add_throw_if_symbol(primitive);
+                handle.set_nanbox_f64(primitive);
+            }
+        }
+    }
+    if let (Some(first), Some((_, before))) = (handles[0], before) {
+        if let Some((string, now)) = units(first.get_nanbox_f64()) {
+            if now != before {
+                let text = js_string_slice(string, 0, before as i32);
+                first.set_nanbox_u64(JSValue::string_ptr(text).bits());
+            }
+        }
+    }
+    let mut converted = [ConcatPartSlot::value(0.0); MAX_PARTS];
+    for ((value, slot), handle) in converted.iter_mut().zip(slots).zip(&handles) {
+        *value = handle.map_or(*slot, |h| ConcatPartSlot::value(h.get_nanbox_f64()));
+    }
+    js_string_append_chain(converted.as_ptr(), slots.len() as i32)
+}
+
+/// An operand needs a conversion or the shared ToString, or the open block has
+/// no room.
 #[cold]
 #[inline(never)]
 fn append_collecting(slots: &[ConcatPartSlot]) -> f64 {
+    if needs_conversion(slots) {
+        return append_converted(slots);
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let rooted = RootedTexts::new(&scope, slots);
     let texts = &rooted.current()[..slots.len()];
