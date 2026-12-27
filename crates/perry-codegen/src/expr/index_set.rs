@@ -651,6 +651,28 @@ pub(crate) fn lower(
     })
 }
 
+/// Whether the store is `a[i] = v` of a local `a` and a counter `i` that a loop bounds by `a.length`.
+fn bounded_store_site(ctx: &FnCtx<'_>, expr: &Expr) -> bool {
+    let Expr::IndexSet { object, index, .. } = expr else {
+        return false;
+    };
+    matches!(
+        (object.as_ref(), index.as_ref()),
+        (Expr::LocalGet(arr_id), Expr::LocalGet(idx_id))
+            if ctx.receiver_descriptors.has_bounded_index(*arr_id, *idx_id)
+    )
+}
+
+/// Leaves `count` unreachable blocks named `name` in the IR, for counting.
+fn emit_probe_blocks(ctx: &mut FnCtx<'_>, name: &str, count: usize) {
+    let current = ctx.current_block;
+    for _ in 0..count {
+        ctx.current_block = ctx.new_block(name);
+        ctx.block().unreachable();
+    }
+    ctx.current_block = current;
+}
+
 fn lower_unguarded(
     ctx: &mut FnCtx<'_>,
     expr: &Expr,
@@ -663,6 +685,10 @@ fn lower_unguarded(
     let _fallback = crate::fallback_diag::enter_expr(ctx, expr);
     let _consumed = crate::facts_consumed::enter(expr, &ctx.func.name);
     crate::verify_facts::dead_site(ctx, expr);
+    let bounded_store_site = bounded_store_site(ctx, expr);
+    if bounded_store_site {
+        emit_probe_blocks(ctx, "probe.bstore.entry", 1);
+    }
     match expr {
         Expr::IndexSet {
             object,
@@ -1222,8 +1248,18 @@ fn lower_unguarded(
             }
             if is_array_expr(ctx, object) {
                 if let Some(value) = try_lower_loop_proven_array_store(ctx, object, index, value)? {
+                    if bounded_store_site {
+                        emit_probe_blocks(ctx, "probe.bstore.loop_proven", 20);
+                    }
                     return Ok(value);
                 }
+            }
+            if bounded_store_site
+                && (rep_store.is_some() && !is_string_expr(ctx, index)
+                    || is_array_expr(ctx, object)
+                        && numeric_index_needs_runtime_key(ctx, object.as_ref(), index.as_ref()))
+            {
+                emit_probe_blocks(ctx, "probe.bstore.runtime_key", 400);
             }
             if rep_store.is_some() && !is_string_expr(ctx, index)
                 || is_array_expr(ctx, object)
