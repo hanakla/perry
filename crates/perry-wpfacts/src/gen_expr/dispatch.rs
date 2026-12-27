@@ -118,6 +118,10 @@ impl<'a> Gen<'a> {
                 // stepped by `Gen::iterate`.
                 let next_method = matches!(e, Expr::NativeMethodCall { module, method, .. }
                     if module == "__perry_runtime" && method == "iteratorNextMethod");
+                if conv_read {
+                    self.value_sites
+                        .push((fx.module, offset, format!("{key}conv"), Some(n)));
+                }
                 let value = (!conv_read && !next_method).then_some(n);
                 self.value_sites.push((fx.module, offset, key, value));
             }

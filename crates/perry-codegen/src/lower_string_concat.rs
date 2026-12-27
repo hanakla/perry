@@ -312,6 +312,44 @@ fn emit_append_operand_conversion(
     Ok((merged, primitive))
 }
 
+fn append_operand_answer(ctx: &FnCtx<'_>, part: &Expr) -> String {
+    match part {
+        Expr::LocalGet(id) => ctx
+            .wpfacts
+            .value_kinds
+            .get(&(*id, "local".to_string()))
+            .map_or("none".to_string(), |k| format!("local:{k:#x}")),
+        Expr::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => format!(
+            "({}|{})",
+            append_operand_answer(ctx, then_expr),
+            append_operand_answer(ctx, else_expr)
+        ),
+        Expr::Logical { left, right, .. } => format!(
+            "({}|{})",
+            append_operand_answer(ctx, left),
+            append_operand_answer(ctx, right)
+        ),
+        _ if is_chain_literal(part) => "literal".to_string(),
+        _ => {
+            let Some((at, key)) = part.value_site() else {
+                return format!("no-site:{:.12}", format!("{part:?}"));
+            };
+            let facts = &ctx.wpfacts.value_kinds;
+            let conv = facts.get(&(at, format!("{key}conv")));
+            let plain = facts.get(&(at, key.clone()));
+            match (conv, plain) {
+                (Some(k), _) => format!("conv:{k:#x}"),
+                (None, Some(k)) => format!("site:{k:#x}"),
+                _ => format!("all:{key}@{at}"),
+            }
+        }
+    }
+}
+
 /// Lower `str = str + a + b + ...` without allocating the `a + b + ...`
 /// suffix first. The first array element is an owner read of `str`, so it
 /// retains the unique-string bit; the runtime either grows that value in
@@ -359,20 +397,10 @@ pub(crate) fn lower_string_self_append_chain(
         for (index, part) in suffix_parts.iter().enumerate() {
             let mut value = lower_expr(ctx, part)?;
             if !is_chain_literal(part) {
-                let answer = match part {
-                    Expr::LocalGet(id) => {
-                        (ctx.wpfacts.value_kinds.get(&(*id, "local".to_string())))
-                            .map(|k| format!("local={k:#x}"))
-                    }
-                    _ => part
-                        .value_site()
-                        .and_then(|at| ctx.wpfacts.value_kinds.get(&at))
-                        .map(|k| format!("site={k:#x}")),
-                };
+                let answer = append_operand_answer(ctx, part);
                 let line = format!(
                     "; append-operand index={index} tested={} answer={}",
-                    converts[index],
-                    answer.as_deref().unwrap_or("none")
+                    converts[index], answer
                 );
                 ctx.block().emit_raw(line);
             }
