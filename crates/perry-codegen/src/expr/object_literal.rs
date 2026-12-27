@@ -49,7 +49,7 @@
 //! the value's `bitcast` / the key's `and` instead of before.
 
 use anyhow::Result;
-use perry_hir::Expr;
+use perry_hir::{Expr, ObjectPart};
 
 use super::{lower_expr, nanbox_pointer_inline, FnCtx};
 use crate::nanbox::POINTER_MASK_I64;
@@ -179,6 +179,111 @@ fn is_generator_iterator_object_literal(props: &[(String, Expr)]) -> bool {
         })
 }
 
+/// Allocate the object of a literal that is born with `keys`, their slots
+/// still unset, and with inline slots for `room` keys it is given later.
+fn alloc_with_shape<'k>(
+    ctx: &mut FnCtx<'_>,
+    keys: impl ExactSizeIterator<Item = &'k str>,
+    room: usize,
+) -> String {
+    let count = keys.len();
+    // Packed keys "k1\0k2\0…" interned in the StringPool (shared across all
+    // literals with the same key set + order).
+    let mut packed_keys = String::new();
+    for key in keys {
+        packed_keys.push_str(key);
+        packed_keys.push('\0');
+    }
+    let keys_idx = ctx.strings.intern(&packed_keys);
+    let keys_entry = ctx.strings.entry(keys_idx);
+    let keys_global = format!("@{}", keys_entry.bytes_global);
+    let keys_len = keys_entry.byte_len.to_string();
+
+    // Stable shape_id derived from the packed-keys bytes. SHAPE_INLINE_CACHE
+    // is a 256-slot direct-mapped array; collisions fall through to the
+    // overflow HashMap, so any deterministic non-zero u32 works. FNV-1a
+    // is fast, dependency-free, and well-distributed across small inputs.
+    let mut shape_id: u32 = 0x811c9dc5;
+    for b in packed_keys.as_bytes() {
+        shape_id ^= *b as u32;
+        shape_id = shape_id.wrapping_mul(0x01000193);
+    }
+    // shape_cache_get treats shape_id == 0 as "empty slot"; bump to 1.
+    let shape_id = shape_id.max(1).to_string();
+
+    let (count, width) = (count.to_string(), (count + room).to_string());
+    let mut args = vec![
+        (I32, shape_id.as_str()),
+        (I32, count.as_str()),
+        (PTR, keys_global.as_str()),
+        (I32, keys_len.as_str()),
+    ];
+    if room == 0 {
+        return ctx.block().call(I64, "js_object_alloc_with_shape", &args);
+    }
+    args.push((I32, width.as_str()));
+    ctx.block()
+        .call(I64, "js_object_alloc_with_shape_and_room", &args)
+}
+
+/// The object a spread literal builds before its first spread, and the number
+/// of `parts` it holds: the leading static keys are its birth layout and their
+/// values are stored by index. A repeated key replaces a value and an index key
+/// belongs to the object's elements, so either ends the run.
+pub(crate) fn lower_spread_prefix(
+    ctx: &mut FnCtx<'_>,
+    parts: &[ObjectPart],
+) -> Result<(String, usize)> {
+    let mut props: Vec<(&str, &Expr)> = Vec::new();
+    for part in parts {
+        match part {
+            ObjectPart::Define(key, value)
+                if key != "__proto__"
+                    && !key.contains('\0')
+                    && !key.starts_with(|c: char| c.is_ascii_digit())
+                    && props.iter().all(|(seen, _)| seen != key) =>
+            {
+                props.push((key, value));
+            }
+            _ => break,
+        }
+    }
+    let defined = parts.iter().filter(|part| part.defines_key()).count();
+    if props.is_empty() {
+        let count = defined.to_string();
+        let handle = ctx
+            .block()
+            .call(I64, "js_object_alloc_plain", &[(I32, &count)]);
+        return Ok((nanbox_pointer_inline(ctx.block(), &handle), 0));
+    }
+    let protect = rooting::any_operand_may_collect(ctx, props.iter().map(|(_, value)| *value));
+    let handle = alloc_with_shape(
+        ctx,
+        props.iter().map(|(key, _)| *key),
+        defined - props.len(),
+    );
+    let object = rooting::with_rooted_accumulator(
+        ctx,
+        Repr::Ptr,
+        &handle,
+        protect,
+        |ctx, object| {
+            for (slot, (_, value)) in props.iter().enumerate() {
+                let value = lower_expr(ctx, value)?;
+                let bits = ctx.block().bitcast_double_to_i64(&value);
+                object.call_void(
+                    ctx,
+                    "js_object_set_field",
+                    &[Arg::Plain(I32, &slot.to_string()), Arg::Plain(I64, &bits)],
+                );
+            }
+            Ok(())
+        },
+        |ctx, handle| Ok(nanbox_pointer_inline(ctx.block(), handle)),
+    )?;
+    Ok((object, props.len()))
+}
+
 /// Lower an object literal `{ k1: v1, k2: v2, … }`.
 ///
 /// Pattern:
@@ -269,43 +374,7 @@ pub(crate) fn lower_object_literal(
     );
 
     if !any_method_closure || shape_path_methods_enabled {
-        // Build packed keys "k1\0k2\0…" interned in the StringPool (shared
-        // across all literals with the same key set + order).
-        let mut packed_keys = String::new();
-        for (k, _) in props {
-            packed_keys.push_str(k);
-            packed_keys.push('\0');
-        }
-        let keys_idx = ctx.strings.intern(&packed_keys);
-        let keys_entry = ctx.strings.entry(keys_idx);
-        let keys_global = format!("@{}", keys_entry.bytes_global);
-        let keys_len_str = keys_entry.byte_len.to_string();
-
-        // Stable shape_id derived from the packed-keys bytes. SHAPE_INLINE_CACHE
-        // is a 256-slot direct-mapped array; collisions fall through to the
-        // overflow HashMap, so any deterministic non-zero u32 works. FNV-1a
-        // is fast, dependency-free, and well-distributed across small inputs.
-        let mut shape_id: u32 = 0x811c9dc5;
-        for b in packed_keys.as_bytes() {
-            shape_id ^= *b as u32;
-            shape_id = shape_id.wrapping_mul(0x01000193);
-        }
-        if shape_id == 0 {
-            // shape_cache_get treats shape_id == 0 as "empty slot"; bump to 1.
-            shape_id = 1;
-        }
-        let shape_id_str = shape_id.to_string();
-
-        let obj_handle = ctx.block().call(
-            I64,
-            "js_object_alloc_with_shape",
-            &[
-                (I32, &shape_id_str),
-                (I32, &n_str),
-                (PTR, &keys_global),
-                (I32, &keys_len_str),
-            ],
-        );
+        let obj_handle = alloc_with_shape(ctx, props.iter().map(|(key, _)| key.as_str()), 0);
 
         // `(field_idx, reserved_this_slot_idx)` for each `captures_this`
         // method: consumed in `finish`, where each closure is re-read from

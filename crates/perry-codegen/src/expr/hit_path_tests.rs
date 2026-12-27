@@ -592,3 +592,34 @@ fn empty_literal_builders_start_with_an_ordinary_shape() {
     assert!(ir.contains("call i64 @js_object_alloc_plain("), "{ir}");
     assert!(!ir.contains("call i64 @js_object_alloc("), "{ir}");
 }
+
+/// The static keys before a literal's first spread are the birth layout of its
+/// object, with room for the keys after it. A repeated key and an index key
+/// are definitions.
+#[test]
+fn a_spread_literal_is_born_with_the_keys_before_its_first_spread() {
+    use perry_hir::ObjectPart;
+    let define = |key: &str| ObjectPart::Define(key.to_string(), Expr::Integer(1));
+    let spread = || ObjectPart::Spread(Expr::LocalGet(X));
+    let ir = |name: &str, parts| {
+        let ir = init_ir(name, vec![let_any(R, "r", Expr::ObjectSpread { parts })]);
+        let call = |line: &&str| line.contains("call ");
+        ir.lines().filter(call).collect::<Vec<_>>().join("\n")
+    };
+    let calls = |ir: &str, name: &str| ir.matches(&format!("@{name}(")).count();
+
+    let born = ir(
+        "spread_prefix",
+        vec![define("a"), define("b"), spread(), define("c")],
+    );
+    assert_eq!(calls(&born, "js_object_alloc_with_shape_and_room"), 1);
+    assert_eq!(calls(&born, "js_object_set_field"), 2, "{born}");
+    assert_eq!(calls(&born, "js_object_literal_define"), 1, "{born}");
+
+    let ended = ir(
+        "spread_prefix_ends",
+        vec![define("a"), define("a"), define("0"), spread()],
+    );
+    assert_eq!(calls(&ended, "js_object_set_field"), 1, "{ended}");
+    assert_eq!(calls(&ended, "js_object_literal_define"), 2, "{ended}");
+}
