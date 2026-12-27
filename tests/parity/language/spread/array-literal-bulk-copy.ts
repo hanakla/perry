@@ -71,6 +71,23 @@ console.log(longCopy.length, longCopy[99999], longCopy[100000]);
 const live = [1, 2];
 show("order", [...live, live.push(3), ...live]);
 
+let last = 1;
+show("value order", [last, last + 1, ...((last = 5), [last]), last]);
+
 // An operand that is no array takes the iterator.
 show("set", [...new Set([1, o1]), 3]);
+show("values, set", [o1, 2, ...new Set([1, o1]), 3]);
+let calls = 0;
+try {
+  show("values, no iterable", [++calls, ...(5 as any), ++calls]);
+} catch (error) {
+  console.log((error as Error).name, calls);
+}
+
+// Values before the first spread share its copy.
+show("values, numbers", [1.5, -0, ...[2, 3], 4]);
+show("values, objects", [o1, ...[o2, o1], o2]);
+show("values, mixed", [o1, 1, ...[2, 3], "s", ...[o2]]);
+show("values, holes", [o1, , 1, ...[2, , 3]]);
+show("values, empty", [1, o1, ...[]]);
 export {};

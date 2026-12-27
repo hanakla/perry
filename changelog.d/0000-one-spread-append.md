@@ -1,0 +1,1 @@
+`list.push(x, ...a)` builds no argument list, and `[x, ...a]` is born with `x` and the elements of `a` in one step. An append that keeps what the array's header says about its elements is one check and one copy, for `push`, for array literals and for a list held in a property.
