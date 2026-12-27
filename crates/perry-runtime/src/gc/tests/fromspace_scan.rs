@@ -216,7 +216,7 @@ unsafe fn plant_bare_at(holder: *mut u8, offset: usize, young: *mut u8) {
     std::ptr::write_unaligned(holder.add(offset) as *mut u64, young as u64);
 }
 
-/// A string's bytes past `byte_len` are unused capacity: `js_string_append`
+/// A string's bytes past `byte_len` are unused capacity: an append
 /// allocates twice the length and fills the rest by in-place appends, each of
 /// which writes its bytes before `byte_len` covers them. Until then they hold
 /// the previous occupant's words. tsc's 107 KB `src +=` string carried 628 of
