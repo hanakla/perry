@@ -1382,6 +1382,10 @@ pub(super) unsafe fn copy_symbol_keys(
     for i in 0..count {
         let sym = symbols_h
             .with_const_ptr::<crate::array::ArrayHeader, _>(|a| crate::array::js_array_get(a, i));
+        // An entry without an address names no symbol.
+        if sym.bits() & crate::value::POINTER_MASK == 0 {
+            continue;
+        }
         let iter_scope = crate::gc::RuntimeHandleScope::new();
         let sym_h = iter_scope.root_nanbox_u64(sym.bits());
         if getter_ran
