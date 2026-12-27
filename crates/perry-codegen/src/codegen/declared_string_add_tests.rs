@@ -17,7 +17,7 @@
 //! through the dynamic helper would pass the first half and fail the second,
 //! and would have cost `"item_" + i` its fused single-allocation concat.
 
-use crate::{compile_module, CompileOptions};
+use crate::{CompileOptions, compile_module};
 use perry_hir::types::Type;
 use perry_hir::{BinaryOp, Expr, Function, Module, ModuleInitKind, Param, Stmt};
 
@@ -411,6 +411,57 @@ fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
             + ir.matches("call i64 @js_string_concat_parts").count(),
         0,
         "the suffix must not be allocated before it is appended:\n{ir}"
+    );
+}
+
+#[test]
+fn a_self_append_chain_converts_each_operand_before_the_next() {
+    // `s = s + "[" + a + b`: `s` and then `a` get ToPrimitive and their Symbol
+    // check before `b` is lowered, and a literal gets neither.
+    let value = add(
+        add(
+            add(Expr::LocalGet(1), Expr::String("[".to_string())),
+            Expr::LocalGet(2),
+        ),
+        Expr::StringCoerce(Box::new(Expr::LocalGet(3))),
+    );
+    let module = module_with(probe_fn_with_body(
+        vec![
+            str_param(),
+            param(2, "a", Type::Any),
+            param(3, "b", Type::Any),
+        ],
+        vec![
+            Stmt::While {
+                condition: Expr::Bool(false),
+                body: vec![Stmt::Expr(Expr::LocalSet(1, Box::new(value)))],
+            },
+            Stmt::Return(Some(Expr::LocalGet(1)), 0),
+        ],
+    ));
+    let ir = function_ir(module);
+    let mut order: Vec<(usize, &str)> = [
+        "@js_to_primitive_default_for_add(",
+        "@js_add_throw_if_symbol(",
+        "@js_string_coerce_box(",
+        "@js_string_append_chain(",
+    ]
+    .into_iter()
+    .flat_map(|callee| ir.match_indices(callee))
+    .collect();
+    order.sort_unstable();
+    let order: Vec<&str> = order.into_iter().map(|(_, callee)| callee).collect();
+    assert_eq!(
+        order,
+        [
+            "@js_to_primitive_default_for_add(",
+            "@js_add_throw_if_symbol(",
+            "@js_to_primitive_default_for_add(",
+            "@js_add_throw_if_symbol(",
+            "@js_string_coerce_box(",
+            "@js_string_append_chain(",
+        ],
+        "{ir}"
     );
 }
 
@@ -935,4 +986,19 @@ fn the_symbol_and_conversion_calls_are_never_on_the_straight_line() {
             );
         }
     }
+}
+
+#[test]
+fn string_of_a_declared_number_converts_before_the_chain_is_built() {
+    // An erased `number` annotation may hold an object, whose `toString` runs
+    // at the operand's place, or a Symbol, which `String()` accepts.
+    let ir = literal_chain(
+        Expr::StringCoerce(Box::new(Expr::LocalGet(1))),
+        vec![param(1, "n", Type::Number)],
+    );
+    assert_eq!(
+        ir.matches("call double @js_string_coerce_box(").count(),
+        1,
+        "{ir}"
+    );
 }

@@ -6,13 +6,13 @@
 
 #[cfg(test)]
 pub(crate) use crate::type_analysis_facts::{
-    hir_inferred_refinable_type_from_facts, hir_inferred_refinable_type_from_locals,
-    hir_inferred_static_type_from_locals, CodegenTypeFacts,
+    CodegenTypeFacts, hir_inferred_refinable_type_from_facts,
+    hir_inferred_refinable_type_from_locals, hir_inferred_static_type_from_locals,
 };
 #[cfg(test)]
-use perry_hir::types::Type as HirType;
-#[cfg(test)]
 use perry_hir::Expr;
+#[cfg(test)]
+use perry_hir::types::Type as HirType;
 
 // Class-field layout / declared-type resolution lives in a sibling module
 // (file-size gate). Re-exported here so existing `type_analysis::*` call
@@ -32,8 +32,8 @@ mod refine;
 mod strings;
 
 pub(crate) use numeric::{
-    expr_produces_canonical_raw_f64, is_bigint_expr, is_bool_expr, is_declared_number_expr,
-    is_integer_valued_expr, is_literal_number_selection, is_numeric_expr, is_provably_not_bigint,
+    expr_produces_canonical_raw_f64, is_bigint_expr, is_bool_expr, is_integer_valued_expr,
+    is_literal_number_selection, is_numeric_expr, is_provably_not_bigint,
     iterator_record_primitive_type, local_is_number,
 };
 pub(crate) use pod::{
