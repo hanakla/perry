@@ -636,7 +636,7 @@ pub(crate) fn pre_register_forward_params(
         if !inert {
             exposed.extend(captured.drain());
         }
-        if exposed.contains(name.id.sym.as_ref()) {
+        if false && exposed.contains(name.id.sym.as_ref()) {
             if let Some(id) = ctx.lookup_local(name.id.sym.as_ref()) {
                 ctx.mark_forward_lexical(id, ast::VarDeclKind::Let, name.id.span.lo.0);
                 boxes.push(id);
