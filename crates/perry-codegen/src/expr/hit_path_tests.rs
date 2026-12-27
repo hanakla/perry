@@ -9,7 +9,8 @@ use crate::temp_root_coverage::main_ir_for;
 use crate::{compile_module, CompileOptions};
 use perry_hir::types::Type;
 use perry_hir::{
-    BinaryOp, CompareOp, Expr, Function, Module, Param, Stmt, SwitchCase, UnaryOp, UpdateOp,
+    BinaryOp, CompareOp, Expr, Function, Module, ObjectPart, Param, Stmt, SwitchCase, UnaryOp,
+    UpdateOp,
 };
 
 const X: u32 = 1;
@@ -591,4 +592,34 @@ fn empty_literal_builders_start_with_an_ordinary_shape() {
     );
     assert!(ir.contains("call i64 @js_object_alloc_plain("), "{ir}");
     assert!(!ir.contains("call i64 @js_object_alloc("), "{ir}");
+}
+
+/// `{ ...x, a: 1 }`: the value may run a collection that tenures the
+/// unfinished literal, and then a store owes the barrier, a number's too: it
+/// can drop a pointer the marking snapshot holds.
+#[test]
+fn a_spread_literal_definition_stores_inline_into_an_untenured_literal_only() {
+    let ir = init_ir(
+        "spread_definition.ts",
+        vec![Stmt::Expr(Expr::ObjectSpread {
+            parts: vec![
+                ObjectPart::Spread(Expr::LocalGet(X)),
+                ObjectPart::Define("a".to_string(), Expr::Number(1.0)),
+            ],
+        })],
+    );
+    let found = block_body(&ir, "spread.found");
+    let flags = found
+        .lines()
+        .find_map(|line| {
+            line.split_once(" = and i8 ")
+                .filter(|(_, r)| r.ends_with(", 34"))
+        })
+        .unwrap_or_else(|| panic!("no header flag test in:\n{found}"))
+        .0
+        .trim();
+    assert!(found.contains(&format!("icmp ne i8 {flags}, 2")), "{found}");
+    let store = block_body(&ir, "spread.store");
+    assert!(store.contains("store double"), "{store}");
+    assert!(ir.contains("@js_object_spread_site_define("), "{ir}");
 }
