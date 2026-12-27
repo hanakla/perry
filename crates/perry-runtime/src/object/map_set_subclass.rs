@@ -328,6 +328,30 @@ pub(crate) fn default_iteration_collection(value: f64) -> Option<CollectionBacki
     }
 }
 
+/// Counts why the loop over `value` makes an iterator.
+pub(crate) unsafe fn count_refusal(value: f64) {
+    if genuine_collection(value).is_some() {
+        crate::loop_paths::count(12);
+    }
+    let Some(obj) = instance_object_ptr(value) else {
+        return;
+    };
+    if subclass_backing_of(value).is_none() {
+        return;
+    }
+    crate::loop_paths::count(13);
+    let iterator = crate::symbol::well_known_symbol("iterator");
+    let iterator = f64::from_bits(JSValue::pointer(iterator as *const u8).bits());
+    if crate::symbol::own_symbol_slot(value, iterator).is_some() {
+        crate::loop_paths::count(14);
+    }
+    let class_id = crate::object::js_object_get_class_id(obj);
+    if let Some(owner) = crate::object::class_method_slot_owner(class_id, "@@iterator") {
+        crate::loop_paths::PERRY_LOOP_PATHS[15]
+            .fetch_add(owner.wrapping_add(1), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn genuine_collection(value: f64) -> Option<CollectionBacking> {
     let header = crate::value::addr_class::pointer_value_header(value.to_bits())?;
     let raw = (value.to_bits() & POINTER_MASK) as usize;

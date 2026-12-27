@@ -108,6 +108,7 @@ static MOVED_OBJECTS: Counter = Counter::new();
 #[inline]
 pub(crate) fn note_copying_minor_moved(copied_objects: usize, promoted_objects: usize) {
     COPYING_MINORS.add(1);
+    crate::loop_paths::collected();
     MOVED_OBJECTS.add((copied_objects + promoted_objects) as u64);
 }
 

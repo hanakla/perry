@@ -53,6 +53,7 @@ unsafe fn step_collection(record: *mut ArrayStackRecord) -> bool {
         clear_record(record);
         return true;
     };
+    crate::loop_paths::count(crate::loop_paths::COLLECTION_STEP);
     // GC_STORE_AUDIT(STACK): numbers.
     std::ptr::write_volatile(
         std::ptr::addr_of_mut!((*record).next),
@@ -64,7 +65,14 @@ unsafe fn step_collection(record: *mut ArrayStackRecord) -> bool {
     );
     // The pair may collect. The record's own word keeps the collection.
     let value = if is_map {
-        make_pair_array(entry.key, entry.value)
+        let cycles = crate::gc::copying_minor_cycles();
+        crate::loop_paths::IN_STEP.store(true, std::sync::atomic::Ordering::Relaxed);
+        let pair = make_pair_array(entry.key, entry.value);
+        crate::loop_paths::IN_STEP.store(false, std::sync::atomic::Ordering::Relaxed);
+        if crate::gc::copying_minor_cycles() != cycles {
+            crate::loop_paths::count(crate::loop_paths::PAIR_COLLECTED);
+        }
+        pair
     } else {
         entry.value
     };

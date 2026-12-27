@@ -7,6 +7,7 @@ use crate::value::{js_nanbox_get_pointer, JSValue, TAG_UNDEFINED};
 /// allocating/reentrant work is finished, so no unrooted value crosses a GC.
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn js_iterator_step(iter: f64, next: f64, out: *mut f64) -> i32 {
+    crate::loop_paths::count(crate::loop_paths::ITERATOR_STEP);
     let mut step = IteratorStep {
         value: f64::from_bits(TAG_UNDEFINED),
         done: true,
@@ -294,6 +295,7 @@ pub unsafe extern "C-unwind" fn js_array_record_stack_enter(
     iterator_writable: u32,
     counted: u32,
 ) -> i32 {
+    crate::loop_paths::count(crate::loop_paths::RUNTIME_ENTRY);
     let value = std::ptr::read_volatile(std::ptr::addr_of!((*record).payload));
     array_record_enter(
         value,
@@ -317,10 +319,13 @@ unsafe fn array_record_refused(
         if let Some(collection) =
             crate::object::map_set_subclass::default_iteration_collection(value)
         {
+            crate::loop_paths::count(crate::loop_paths::ENTERED);
             super::iterator_stack_record::enter_collection(record, collection);
             return 1;
         }
     }
+    crate::loop_paths::count(crate::loop_paths::ITERATOR_MADE);
+    crate::object::map_set_subclass::count_refusal(value);
     // Transfer custody before any user call: its acquisition roots the receiver,
     // and unwinding skips Rust cleanup. No allocation precedes that transfer.
     super::iterator_stack_record::clear_record(record);
