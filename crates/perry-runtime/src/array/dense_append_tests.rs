@@ -75,6 +75,11 @@ fn the_kinds_cover_the_claims_a_run_can_break() {
     assert_eq!(claims & CLAIMS, CLAIMS);
 }
 
+/// `list.push(..values, ...source)`
+fn push_all(list: *mut ArrayHeader, values: &[f64], source: f64) -> *mut ArrayHeader {
+    js_array_push_spread(list, values.as_ptr(), values.len() as u32, source)
+}
+
 unsafe fn words(array: *const ArrayHeader) -> Vec<u64> {
     let elements = array_elements_ptr(array) as *const u64;
     (0..(*array).length as usize)
@@ -96,7 +101,7 @@ fn a_run_leaves_the_state_of_as_many_pushes() {
             unsafe {
                 let source = build(run, 0);
                 let bulk = build(start, run.len() as u32);
-                append_dense_run(bulk, source, (*source).length);
+                append_dense_run(bulk, &[], source, (*source).length);
                 let read: Vec<f64> = run
                     .iter()
                     .map(|v| match v.to_bits() {
@@ -109,6 +114,38 @@ fn a_run_leaves_the_state_of_as_many_pushes() {
                     pushed = js_array_push_f64(pushed, value);
                 }
                 assert_eq!(state(bulk), state(pushed), "{start:?} then {run:?}");
+                let list = build(start, run.len() as u32);
+                let list = append_if_plain(list, &[], source).expect("a plain list");
+                assert_eq!(state(list), state(pushed), "{start:?}, whole {run:?}");
+            }
+        }
+    }
+}
+
+/// With room for the run and without, so that the list also grows.
+#[test]
+fn values_before_a_spread_leave_the_state_of_as_many_pushes() {
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let kinds = kinds();
+    let values = [vec![7.0], vec![object()], vec![7.0, object()]];
+    for (start, run) in kinds.iter().flat_map(|s| kinds.iter().map(move |r| (s, r))) {
+        for (values, room) in values.iter().flat_map(|v| [(v, 0), (v, 5)]) {
+            unsafe {
+                let source = build(run, 0);
+                let list = push_all(
+                    build(start, room),
+                    values,
+                    crate::value::js_nanbox_pointer(source as i64),
+                );
+                let mut pushed = build(start, room);
+                for value in values.iter().chain(run) {
+                    let read = match value.to_bits() {
+                        TAG_HOLE => f64::from_bits(TAG_UNDEFINED),
+                        _ => *value,
+                    };
+                    pushed = js_array_push_f64(pushed, read);
+                }
+                assert_eq!(state(list), state(pushed), "{start:?} {values:?} {run:?}");
             }
         }
     }
@@ -119,7 +156,7 @@ fn a_run_that_outgrows_the_array_follows_its_elements() {
     let _no_move = crate::gc::GcSuppressScope::new();
     unsafe {
         let source = build(&[2.0; 40], 0);
-        let grown = append_if_plain(build(&[1.0], 0), source).expect("a plain array");
+        let grown = append_if_plain(build(&[1.0], 0), &[], source).expect("a plain array");
         assert_eq!(
             words(grown),
             [vec![1.0f64.to_bits()], words(source)].concat()
@@ -131,16 +168,21 @@ fn a_run_that_outgrows_the_array_follows_its_elements() {
 fn a_birth_from_a_spread_is_the_append_to_an_empty_array() {
     let _no_move = crate::gc::GcSuppressScope::new();
     for run in &kinds() {
-        unsafe {
-            let source = build(run, 0);
-            let born = dense_spread_birth(source, 3);
-            let twin = js_array_alloc((*source).length + 3);
-            append_dense_run(twin, source, (*source).length);
-            assert_eq!(state(born), state(twin), "{run:?}");
-            assert!((*born).capacity >= (*born).length + 3);
-            let slack = array_elements_ptr(born) as *const u64;
-            for i in (*born).length..(*born).capacity {
-                assert_eq!(*slack.add(i as usize), TAG_HOLE);
+        for values in [vec![], vec![1.5], vec![object()], vec![1.5, object()]] {
+            unsafe {
+                let source = build(run, 0);
+                let born = dense_spread_birth(&values, source, 3);
+                let mut twin = js_array_alloc((*source).length + 5);
+                for value in &values {
+                    twin = js_array_push_f64(twin, *value);
+                }
+                append_dense_run(twin, &[], source, (*source).length);
+                assert_eq!(state(born), state(twin), "{values:?} then {run:?}");
+                assert!((*born).capacity >= (*born).length + 3);
+                let slack = array_elements_ptr(born) as *const u64;
+                for i in (*born).length..(*born).capacity {
+                    assert_eq!(*slack.add(i as usize), TAG_HOLE);
+                }
             }
         }
     }
@@ -151,7 +193,7 @@ fn a_birth_copies_every_length() {
     let _no_move = crate::gc::GcSuppressScope::new();
     for n in 0..20 {
         let values: Vec<f64> = (0..n).map(|i| f64::from(i) + 0.5).collect();
-        let born = dense_spread_birth(build(&values, 0), 1);
+        let born = dense_spread_birth(&[], build(&values, 0), 1);
         let bits: Vec<u64> = values.iter().map(|v| v.to_bits()).collect();
         unsafe { assert_eq!(words(born), bits) };
     }
@@ -184,7 +226,7 @@ fn a_run_of_numbers_or_objects_notes_no_slot() {
     for run in [vec![1.0; 50], (0..50).map(|_| object()).collect()] {
         let source = build(&run, 0);
         let before = crate::object::TEST_LAYOUT_NOTE_SLOT_CALLS.with(std::cell::Cell::get);
-        let born = dense_spread_birth(source, 1);
+        let born = dense_spread_birth(&[], source, 1);
         let after = crate::object::TEST_LAYOUT_NOTE_SLOT_CALLS.with(std::cell::Cell::get);
         assert_eq!(after, before);
         let claims = unsafe { array_object_flags_resolved(born) } & CLAIMS;
@@ -202,7 +244,7 @@ fn a_pushed_spread_that_grows_the_list_leaves_the_state_of_as_many_pushes() {
         for run in &kinds {
             unsafe {
                 let source = crate::value::js_nanbox_pointer(build(run, 0) as i64);
-                let bulk = js_array_push_spread(build(start, 0), source);
+                let bulk = push_all(build(start, 0), &[], source);
                 let mut pushed = build(start, 0);
                 for &value in run {
                     let hole = value.to_bits() == TAG_HOLE;
@@ -242,7 +284,7 @@ fn a_list_is_appended_to_through_the_head_it_moved_from() {
             let (old, head) = moved(moves);
             let source = build(&[2.0, 3.0], 0);
             let expected = [words(head), words(source)].concat();
-            let after = append_if_plain(old, source).expect("a plain list takes the run");
+            let after = append_if_plain(old, &[], source).expect("a plain list takes the run");
             assert_eq!(words(after), expected);
             assert_eq!(words(clean_arr_ptr(old)), expected);
         }
@@ -255,8 +297,8 @@ fn a_moved_list_appends_itself() {
     unsafe {
         let (old, head) = moved(1);
         let expected = words(head).repeat(2);
-        assert!(append_if_plain(old, head).is_none());
-        let after = js_array_push_spread(old, crate::value::js_nanbox_pointer(old as i64));
+        assert!(append_if_plain(old, &[], head).is_none());
+        let after = push_all(old, &[], crate::value::js_nanbox_pointer(old as i64));
         assert_eq!(words(after), expected);
     }
 }
@@ -270,7 +312,7 @@ fn a_moved_list_that_is_frozen_throws() {
         let header = head.cast::<u8>().sub(crate::gc::GC_HEADER_SIZE);
         (*header.cast::<crate::gc::GcHeader>())._reserved |= crate::gc::OBJ_FLAG_FROZEN;
         let source = crate::value::js_nanbox_pointer(build(&[2.0], 0) as i64);
-        let thrown = crate::exception::catch_js_throw(|| js_array_push_spread(old, source));
+        let thrown = crate::exception::catch_js_throw(|| push_all(old, &[], source));
         assert!(thrown.is_err());
         assert_eq!(words(head), before);
     }
@@ -281,7 +323,7 @@ fn an_array_that_is_not_plain_declines_the_run() {
     let _no_move = crate::gc::GcSuppressScope::new();
     unsafe {
         let source = build(&[1.0, 2.0], 0);
-        assert!(append_if_plain(source, source).is_none());
+        assert!(append_if_plain(source, &[], source).is_none());
         for flag in [
             crate::gc::OBJ_FLAG_FROZEN,
             crate::gc::OBJ_FLAG_SEALED,
@@ -290,7 +332,7 @@ fn an_array_that_is_not_plain_declines_the_run() {
             let list = build(&[7.0], 4);
             let header = list.cast::<u8>().sub(crate::gc::GC_HEADER_SIZE);
             (*header.cast::<crate::gc::GcHeader>())._reserved |= flag;
-            assert!(append_if_plain(list, source).is_none());
+            assert!(append_if_plain(list, &[], source).is_none());
             assert_eq!(words(list), [7.0f64.to_bits()]);
         }
     }

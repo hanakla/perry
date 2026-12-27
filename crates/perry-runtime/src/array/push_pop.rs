@@ -941,8 +941,8 @@ crate::cteval!(pure);
 /// Returns a pointer to the (possibly reallocated) array
 #[unsafe(no_mangle)]
 pub extern "C" fn js_array_push_f64(arr: *mut ArrayHeader, value: f64) -> *mut ArrayHeader {
-    if let Some(plain) = direct_plain_push_receiver(arr) {
-        return unsafe { js_array_push_f64_resolved(plain, value) };
+    if plain_push_header(arr).is_some() {
+        return unsafe { js_array_push_f64_resolved(arr, value) };
     }
     // #5135: a Proxy whose static type is an array (immer drafts) reaches here
     // with the masked proxy id. Perform the spec `Array.prototype.push` for a
@@ -1079,30 +1079,36 @@ pub(super) unsafe fn js_array_push_f64_resolved(
     arr
 }
 
-/// A receiver an append can store into through [`js_array_push_f64_resolved`]
-/// without the tracked-allocation resolver or the complete exotic predicate:
-/// a live, non-forwarded, sane ordinary Array whose own header carries no
-/// indexed descriptors while no prototype index is installed anywhere (the
-/// sticky byte the generated element guards read). Those are exactly the
-/// conditions under which `push`'s observable `Set` equals the dense append,
-/// so both the internal CreateDataProperty append and the user-observable
-/// `Array.prototype.push` may take it. Everything else — forwarding stubs,
-/// lazy/external receivers, Proxies, subclasses, typed arrays — returns `None`
-/// and keeps its complete route.
+/// Can an append store into `arr`, whose header is `header`, through
+/// [`js_array_push_f64_resolved`] without the tracked-allocation resolver or the
+/// complete exotic predicate? True for a live, non-forwarded, sane ordinary
+/// Array whose own header carries no indexed descriptors while no prototype
+/// index is installed anywhere (the sticky byte the generated element guards
+/// read). Those are exactly the conditions under which `push`'s observable `Set`
+/// equals the dense append, so both the internal CreateDataProperty append and
+/// the user-observable `Array.prototype.push` may take it. Everything else —
+/// forwarding stubs, lazy/external receivers, Proxies, subclasses, typed arrays
+/// — keeps its complete route.
+///
+/// # Safety
+/// `header` is the header in front of `arr`.
 #[inline(always)]
-pub(super) fn direct_plain_push_receiver(arr: *mut ArrayHeader) -> Option<*mut ArrayHeader> {
-    unsafe { value::addr_class::try_read_gc_header(arr as usize) }
-        .filter(|header| {
-            crate::gc_type_is_array!(header.obj_type)
-                && header.gc_flags & gc::GC_FLAG_FORWARDED == 0
-                && unsafe { (*arr).named.is_null() }
-                && !super::array_index_fast_path_invalid_for(header._reserved)
-        })
-        .and_then(|_| unsafe {
-            let length = (*arr).length;
-            let capacity = (*arr).capacity;
-            (length <= capacity && length <= 100_000_000).then_some(arr)
-        })
+pub(super) unsafe fn takes_plain_push(arr: *const ArrayHeader, header: &gc::GcHeader) -> bool {
+    crate::gc_type_is_array!(header.obj_type)
+        && header.gc_flags & gc::GC_FLAG_FORWARDED == 0
+        && (*arr).named.is_null()
+        && !super::array_index_fast_path_invalid_for(header._reserved)
+        && (*arr).length <= (*arr).capacity
+        && (*arr).length <= 100_000_000
+}
+
+/// The header of `arr` when it is a receiver that [`takes_plain_push`].
+#[inline(always)]
+fn plain_push_header(arr: *mut ArrayHeader) -> Option<&'static gc::GcHeader> {
+    unsafe {
+        value::addr_class::try_read_gc_header(arr as usize)
+            .filter(|header| takes_plain_push(arr, header))
+    }
 }
 
 /// Single-element push for a value constructively proved by generated code to
@@ -1146,8 +1152,8 @@ pub extern "C" fn js_array_push_u31_with_length(
     // reads those conditions from the header word it already holds plus the
     // sticky prototype-invalidation byte the generated guards use; the
     // resolved arm asks the complete predicate.
-    if let Some(cleaned) = direct_plain_push_receiver(arr) {
-        let pushed = unsafe { js_array_push_f64_resolved(cleaned, number) };
+    if plain_push_header(arr).is_some() {
+        let pushed = unsafe { js_array_push_f64_resolved(arr, number) };
         if !new_length.is_null() {
             unsafe { *new_length = (*pushed).length };
         }
@@ -1210,7 +1216,7 @@ pub extern "C" fn js_array_push_f64_spec(arr: *mut ArrayHeader, value: f64) -> *
 /// profile outlined it from the second, costing that one a call per push.
 #[inline(always)]
 pub(crate) fn push_spec_if_plain(arr: *mut ArrayHeader, value: f64) -> Option<*mut ArrayHeader> {
-    let plain = direct_plain_push_receiver(arr)?;
+    let flags = plain_push_header(arr)?._reserved;
     // A non-extensible receiver must THROW here, not decline silently.
     // `js_array_push_f64_resolved` answers `SEALED | NO_EXTEND` with a bare
     // `return arr`, which is right for its other caller — `js_array_push_f64`
@@ -1223,14 +1229,13 @@ pub(crate) fn push_spec_if_plain(arr: *mut ArrayHeader, value: f64) -> Option<*m
     //
     // FROZEN is left to the resolved append below, which throws its own
     // frozen message; only the extensibility bits are answered here.
-    // SAFETY: `direct_plain_push_receiver` just proved the resolved head.
-    let flags = unsafe { array_object_flags_resolved(plain) };
     if flags & gc::OBJ_FLAG_FROZEN == 0
         && flags & (gc::OBJ_FLAG_SEALED | gc::OBJ_FLAG_NO_EXTEND) != 0
     {
-        throw_non_extensible_array_push(plain);
+        throw_non_extensible_array_push(arr);
     }
-    Some(unsafe { js_array_push_f64_resolved(plain, value) })
+    // SAFETY: `plain_push_header` just proved the resolved head.
+    Some(unsafe { js_array_push_f64_resolved(arr, value) })
 }
 
 /// [`js_array_push_f64_spec`] for every receiver [`push_spec_if_plain`]
@@ -1312,7 +1317,7 @@ pub extern "C" fn js_array_push_list(
         return js_array_push_variadic(arr, ptr::null(), 0);
     }
     // SAFETY: the resolved list is dense and holds what the call collected.
-    if let Some(head) = unsafe { super::dense_append::append_if_plain(arr, list) } {
+    if let Some(head) = unsafe { super::dense_append::append_if_plain(arr, &[], list) } {
         return head;
     }
     let (items, count) = unsafe {

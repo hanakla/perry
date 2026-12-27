@@ -27,7 +27,7 @@ fn mixed_source() -> *mut ArrayHeader {
 
 #[test]
 fn a_spread_birth_that_moves_its_source_reads_it_at_its_new_address() {
-    let _guard = CopyingNurseryTestGuard::new(1);
+    let _guard = CopyingNurseryTestGuard::new(2);
     let _pacing = crate::gc::policy::force_alloc_point_minor_pacing();
     let _scan = ConservativeScanDisabledGuard::new();
     let _protection =
@@ -37,9 +37,16 @@ fn a_spread_birth_that_moves_its_source_reads_it_at_its_new_address() {
     let source = mixed_source();
     let before = words(source);
     js_shadow_slot_set(0, ptr_bits(source as usize));
+    let value = string_bits(young_leaf());
+    js_shadow_slot_set(1, value);
     force_next_general_arena_alloc_slow();
     triggers.make_arena_trigger_due();
-    let born = crate::array::js_array_clone_for_spread(f64::from_bits(ptr_bits(source as usize)));
+    let born = crate::array::js_array_spread_first(
+        &f64::from_bits(value),
+        1,
+        f64::from_bits(ptr_bits(source as usize)),
+        0,
+    );
     let moved = (js_shadow_slot_get(0) & POINTER_MASK) as *const ArrayHeader;
     assert_ne!(
         moved, source as *const _,
@@ -48,5 +55,7 @@ fn a_spread_birth_that_moves_its_source_reads_it_at_its_new_address() {
     let after = words(moved);
     assert_ne!(after[100..], before[100..], "the strings must move too");
     assert_eq!(after[..100], before[..100]);
-    assert_eq!(words(born), after);
+    assert_ne!(js_shadow_slot_get(1), value, "the value must move too");
+    assert_eq!(words(born)[0], js_shadow_slot_get(1));
+    assert_eq!(words(born)[1..], after);
 }

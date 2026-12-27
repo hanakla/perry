@@ -6,6 +6,7 @@ const run = (): void => {
   for (let round = 0; round < 20; round++) {
     const list: any[] = [];
     for (let i = 0; i < 400; i++) list.push(...[{ v: i }, { v: 1 }, `item ${i}`]);
+    for (let i = 0; i < 400; i++) list.push({ v: i }, ...[{ v: 1 }, `item ${i}`]);
     for (let i = 0; i < list.length; i += 3) total += list[i].v + list[i + 1].v + list[i + 2].length;
   }
   console.log(total);
