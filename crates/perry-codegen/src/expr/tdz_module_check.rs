@@ -20,14 +20,12 @@ use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN};
 use super::FnCtx;
 use crate::types::{DOUBLE, I64};
 
-/// Evaluate the read of local `id` where codegen uses the value the
-/// declaration gives it and not the value read: a read that can throw is
-/// emitted, any other read has no effect and emits nothing.
-pub(crate) fn lower_read_of_known_local(ctx: &mut FnCtx<'_>, id: u32) -> Result<()> {
-    if ctx.strings.tdz_seeded.contains(&id) {
-        super::lower_expr(ctx, &Expr::LocalGet(id))?;
-    }
-    Ok(())
+/// A read of local `id` lowered here can throw: its cell is seeded with the
+/// sentinel, and no declaration earlier in an enclosing statement list of this
+/// function has replaced it. A closure and another `case` of a `switch` are
+/// not behind the declaration.
+pub(crate) fn read_can_throw(ctx: &FnCtx<'_>, id: u32) -> bool {
+    ctx.strings.tdz_seeded.contains(&id) && !ctx.initialized_lets.is_ready(id)
 }
 
 /// Lower `callee(args)` when it is a TDZ check; `None` for any other call.

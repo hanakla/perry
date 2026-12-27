@@ -1,0 +1,1 @@
+`new Headers(init)` and `new Response(body, init)` throw a ReferenceError when `init` is a `const` object literal whose declaration in another `case` of the `switch` has not run. The compiler takes the value of a `const` without a read of it only behind its declaration.

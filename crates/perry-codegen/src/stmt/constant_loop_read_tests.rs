@@ -117,3 +117,29 @@ fn a_callee_that_can_throw_keeps_the_ordinary_element_loop() {
         "indexed.owner.fast",
     );
 }
+
+#[test]
+fn a_bound_or_callee_behind_its_declaration_has_the_copy() {
+    let nested =
+        "for (let i = 0; i < 8; i++) { for (let j = 0; j < WIDTH; j++) { sum += a[i * 8 + j]; } }";
+    let callee = "for (let i = 0; i < 64; i++) { b[i] = f(a[i]); }";
+    for (statements, copy) in [
+        (
+            "const early = () => ROUNDS; const ROUNDS = 50; \
+             for (let r = 0; r < ROUNDS; r++) for (let i = 0; i < 256; i++) { const o = items[i]; o.x = r + i; }"
+                .to_string(),
+            "object_array_write.loop.fast",
+        ),
+        (
+            format!("const early = () => WIDTH; const WIDTH = 8; {nested}"),
+            "indexed.owner.fast",
+        ),
+        (
+            format!("const early = () => f; const f = double; {callee}"),
+            "indexed.owner.fast",
+        ),
+    ] {
+        let ir = ir(&statements);
+        assert!(ir.contains(copy), "{statements}\n{ir}");
+    }
+}
