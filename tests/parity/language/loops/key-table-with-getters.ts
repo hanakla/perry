@@ -1,6 +1,7 @@
 // `for r, for j: o = boxes[j]; o[K[(r + j) % 2]] = number` reads its key from K
 // before each store. An element of K can be a getter, its own or one that a hole
-// inherits, and then every store calls it once, between the stores around it.
+// inherits, and then every store calls it once, between the stores around it. The
+// conversion of an element that is an object to a key runs once for each store too.
 const COUNT = 10;
 const ROUNDS = 12;
 
@@ -52,4 +53,10 @@ run('another key each time', changing);
 const child: any = ['a', , 'v'];
 Object.setPrototypeOf(child, Object.create(Array.prototype, { 1: { get: () => note('v') } }));
 run('getter of its prototype', child);
+
+run('toString', ['a', { toString: () => note('v') }]);
+run('Symbol.toPrimitive', ['a', { [Symbol.toPrimitive]: () => note('v') }]);
+const symbol = Symbol('v');
+run('symbol', ['a', symbol]);
+console.log(boxes.map((box) => box[symbol]).join(' '));
 export {};
