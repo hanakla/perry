@@ -1,7 +1,7 @@
-// Map.prototype.forEach and Set.prototype.forEach enter the body of a compiled
-// callback directly: with its arguments and its receiver, with a rest parameter,
-// and as a method bound to the given receiver. A bound function, a Proxy and a
-// class take the general call.
+// The callbacks of Map.prototype.forEach and Set.prototype.forEach: a plain one
+// with its arguments and its receiver, and those whose call does more than enter
+// a body: a rest parameter, a bound function, a method given a receiver, a Proxy
+// and a class.
 const map = new Map<number, string>([[1, "a"], [2, "b"]]);
 const set = new Set<number>([1, 2]);
 const calls: unknown[] = [];

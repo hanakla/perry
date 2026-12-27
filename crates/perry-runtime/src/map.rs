@@ -3355,8 +3355,8 @@ fn js_map_foreach_impl(
     // survives a GC triggered inside the callback.
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
-    let (callback, enters_body) = crate::closure::bind_loop_callback(&scope, callback, this_arg);
-    map_foreach_enter(map_handle.get_raw_const_ptr());
+    let (callback, direct) = crate::closure::resolve_loop_callback(&scope, callback, this_arg);
+    map_foreach_enter(map);
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
     #[cfg(feature = "native-host-objects")]
@@ -3413,7 +3413,7 @@ fn js_map_foreach_impl(
                 }
                 continue;
             }
-            crate::closure::call_loop_callback(cb, enters_body, this_v, args);
+            crate::closure::call_loop_callback(cb, &direct, this_v, args);
         }
     }
     let map = map_handle.get_raw_const_ptr::<MapHeader>();

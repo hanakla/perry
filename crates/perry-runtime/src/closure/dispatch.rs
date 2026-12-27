@@ -28,10 +28,9 @@ mod validate;
 mod value_call;
 
 pub(crate) use bound::{
-    bind_loop_callback, bound_function_args, bound_function_lazy_name, bound_function_length,
-    bound_length_of, bound_method_source_func_ptr, call_loop_callback, callee_boxes_primitive_this,
-    coerce_call_this, rebind_explicit_this, rebind_explicit_this_allocates,
-    reify_function_method_value,
+    bound_function_args, bound_function_lazy_name, bound_function_length, bound_length_of,
+    bound_method_source_func_ptr, callee_boxes_primitive_this, coerce_call_this,
+    rebind_explicit_this, rebind_explicit_this_allocates, reify_function_method_value,
 };
 pub use bound::{dispatch_bound_function, dispatch_bound_method, js_function_bind};
 
@@ -52,6 +51,7 @@ pub use calln::{
     js_closure_call3, js_closure_call4, js_closure_call5, js_closure_call6, js_closure_call7,
     js_closure_call8, js_closure_call9,
 };
+pub(crate) use direct::{call_loop_callback, resolve_loop_callback};
 pub use direct::{DirectCall1, DirectCall2, DirectCall3, DirectCall4};
 
 pub(crate) use value_call::{

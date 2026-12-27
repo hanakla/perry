@@ -643,44 +643,6 @@ pub(crate) fn rebind_explicit_this_allocates(target: f64, this_arg: f64) -> bool
             != this_arg.to_bits()
 }
 
-/// The callback of a loop that passes `this_arg` to every call, rooted in
-/// `scope`: bound to that receiver once, and whether `js_closure_call{N}` can
-/// call it. A class, a Proxy, a bound function and a native export take the
-/// general value call. May allocate, as [`rebind_explicit_this`].
-pub(crate) fn bind_loop_callback(
-    scope: &crate::gc::RuntimeHandleScope,
-    callback: f64,
-    this_arg: f64,
-) -> (crate::gc::RuntimeHandle<'_>, bool) {
-    let callback = rebind_explicit_this(callback, this_arg);
-    let value = crate::value::JSValue::from_bits(callback.to_bits());
-    let enters_body = value.is_pointer()
-        && crate::closure::closure_info(value.as_pointer())
-            .is_some_and(crate::closure::has_direct_call_body);
-    (scope.root_nanbox_f64(callback), enters_body)
-}
-
-/// One call of a callback of [`bind_loop_callback`], which also returned
-/// `enters_body`: through `js_closure_call3` when it holds, else through the
-/// general value call.
-///
-/// # Safety
-/// `callback` and `args` are live values.
-#[inline(always)]
-pub(crate) unsafe fn call_loop_callback(
-    callback: f64,
-    enters_body: bool,
-    this: crate::closure::JsThis,
-    args: [f64; 3],
-) {
-    if enters_body {
-        let closure = crate::value::JSValue::from_bits(callback.to_bits()).as_pointer();
-        crate::closure::js_closure_call3(closure, this, args[0], args[1], args[2]);
-    } else {
-        crate::closure::native_call_value_this(callback, this, args.as_ptr(), args.len());
-    }
-}
-
 #[inline]
 pub(crate) fn rebind_explicit_this(target: f64, this_arg: f64) -> f64 {
     // The forwarder is the only call-time rebind point. Once a method's
@@ -1270,39 +1232,6 @@ mod rebind_predicate_tests {
     fn closure_value(body: &'static crate::closure::JsFunctionInfo, capture_count: u32) -> f64 {
         let closure = crate::closure::js_closure_alloc(body, capture_count);
         f64::from_bits(crate::value::JSValue::pointer(closure as *mut u8).bits())
-    }
-
-    static COMPILED_PROBE: crate::closure::JsFunctionInfo = crate::closure::JsFunctionInfo::of(
-        method_probe as crate::codegen_abi::JsBody0<ClosureHeader>,
-    )
-    .with_flags(crate::codegen_abi::FN_COMPILED_BODY);
-
-    /// The general value call gives the same output, so only this test shows a
-    /// `forEach` that takes it for every callback.
-    #[test]
-    fn a_loop_callback_is_bound_once_and_enters_only_a_known_body() {
-        let receiver = f64::from_bits(crate::value::TAG_UNDEFINED);
-        let scope = crate::gc::RuntimeHandleScope::new();
-        let bind = |callback| {
-            let (handle, enters_body) = bind_loop_callback(&scope, callback, receiver);
-            (handle.get_nanbox_f64(), enters_body)
-        };
-        let plain = closure_value(&COMPILED_PROBE, 0);
-        let (bound, enters_body) = bind(plain);
-        assert_eq!((bound.to_bits(), enters_body), (plain.to_bits(), true));
-
-        let method = closure_value(&COMPILED_PROBE, CAPTURES_THIS_FLAG | 1);
-        crate::closure::js_closure_set_capture_f64(
-            crate::value::js_nanbox_get_pointer(method) as *mut ClosureHeader,
-            0,
-            42.0,
-        );
-        let (bound, enters_body) = bind(method);
-        assert!(bound.to_bits() != method.to_bits() && enters_body);
-        assert!(!rebind_explicit_this_allocates(bound, receiver));
-
-        // A body without the compiled-body record may be an exotic callee.
-        assert!(!bind(closure_value(&METHOD_PROBE, 0)).1);
     }
 
     /// The predicate exists to let `Reflect.apply` skip rooting when nothing
