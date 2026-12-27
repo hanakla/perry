@@ -15,6 +15,7 @@
 pub(crate) mod concat_operand;
 
 use anyhow::{anyhow, Result};
+use perry_hir::types::Type as HirType;
 use perry_hir::Expr;
 
 use crate::expr::{
@@ -252,26 +253,56 @@ fn read_ignores_user_code(ctx: &FnCtx<'_>, part: &Expr) -> bool {
     }
 }
 
+/// Whether `raw` is the string or the number that `part` is declared to be.
+/// `None` for another declared type.
+fn emit_declared_primitive_test(ctx: &mut FnCtx<'_>, part: &Expr, raw: &str) -> Option<String> {
+    match crate::type_analysis::static_type_of(ctx, part)? {
+        HirType::String | HirType::StringLiteral(_) => {
+            let blk = ctx.block();
+            let bits = blk.bitcast_double_to_i64(raw);
+            let top16 = blk.lshr(I64, &bits, "48");
+            Some(blk.icmp_eq(I64, &top16, crate::nanbox::STRING_TAG_TOP16_I64))
+        }
+        HirType::Number | HirType::Int32 => {
+            Some(crate::codegen::emit_ordered_number_test(ctx.block(), raw))
+        }
+        _ => None,
+    }
+}
+
 /// Convert `raw`, an operand of `s = s + a + b`, where it is evaluated:
 /// ToPrimitive(default), and a throw for a Symbol. `held` are the values that
 /// are in registers only. The conversion can move them, so they are rooted
 /// around the call, and nothing is rooted for an operand that is no reference.
 /// `owner_first`: `held[0]` is `s`, and the conversion can append to it.
 ///
+/// The static type of `part` is no proof. It picks the kind that is tested for
+/// first, so an operand that is what it is declared to be passes one compare.
+///
 /// Returns `held` and the primitive as they are afterwards.
 fn emit_append_operand_conversion(
     ctx: &mut FnCtx<'_>,
+    part: &Expr,
     raw: &str,
     mut held: Vec<String>,
     owner_first: bool,
 ) -> Result<(Vec<String>, String)> {
-    let bits = ctx.block().bitcast_double_to_i64(raw);
-    let needs = emit_value_needs_conversion(ctx, &bits);
     let call_idx = ctx.new_cold_block("strapp.prim.call");
     let merge_idx = ctx.new_block("strapp.prim.merge");
     let call_label = ctx.block_label(call_idx);
     let merge_label = ctx.block_label(merge_idx);
-    let pred = ctx.block().label.clone();
+    let mut unchanged = Vec::with_capacity(2);
+    if let Some(as_declared) = emit_declared_primitive_test(ctx, part, raw) {
+        let other_idx = ctx.new_cold_block("strapp.prim.other");
+        let other_label = ctx.block_label(other_idx);
+        unchanged.push(ctx.block().label.clone());
+        ctx.block()
+            .cond_br(&as_declared, &merge_label, &other_label);
+        ctx.current_block = other_idx;
+    }
+    let bits = ctx.block().bitcast_double_to_i64(raw);
+    let needs = emit_value_needs_conversion(ctx, &bits);
+    unchanged.push(ctx.block().label.clone());
     ctx.block().cond_br(&needs, &call_label, &merge_label);
 
     ctx.current_block = call_idx;
@@ -304,8 +335,12 @@ fn emit_append_operand_conversion(
         .iter()
         .zip(&moved)
         .map(|(before, after)| {
-            ctx.block()
-                .phi(DOUBLE, &[(before, &pred), (after, &call_pred)])
+            let mut incoming: Vec<(&str, &str)> = unchanged
+                .iter()
+                .map(|pred| (before.as_str(), pred.as_str()))
+                .collect();
+            incoming.push((after, &call_pred));
+            ctx.block().phi(DOUBLE, &incoming)
         })
         .collect();
     let primitive = merged.pop().expect("the converted operand");
@@ -375,7 +410,7 @@ pub(crate) fn lower_string_self_append_chain(
                 }
                 let owner_first = !lhs_collects && conversion_may_grow;
                 let (held, primitive) =
-                    emit_append_operand_conversion(ctx, &value, held, owner_first)?;
+                    emit_append_operand_conversion(ctx, part, &value, held, owner_first)?;
                 let mut held = held.iter();
                 if !lhs_collects {
                     let lhs = held.next().expect("the left side is held");
