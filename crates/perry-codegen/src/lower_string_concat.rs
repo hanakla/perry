@@ -265,7 +265,7 @@ pub(crate) fn lower_string_self_append_chain(
     let lhs_collects = suffix_parts
         .iter()
         .any(|part| append_part_may_collect(ctx, part));
-    let length = length_before_rhs(ctx, local_id, &lhs, suffix_parts, append_part_may_collect);
+    let length = length_before_rhs(ctx, local_id, &lhs, suffix_parts, operand_may_collect);
 
     with_rooted_group(ctx, suffix_parts.len() + 1, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, lhs_collects);
