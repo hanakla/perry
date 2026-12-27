@@ -102,7 +102,7 @@ pub fn checked_binding(expr: &Expr) -> Option<LocalId> {
 pub fn without_checks(mut expr: &Expr) -> &Expr {
     while let Expr::Sequence(parts) = expr {
         match parts.as_slice() {
-            [read, access] if is_read_check(read) || matches!(read, Expr::LocalGet(_)) => {
+            [read, access] if is_read_check(read) => {
                 expr = access
             }
             _ => break,
