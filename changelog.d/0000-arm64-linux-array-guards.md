@@ -1,0 +1,1 @@
+Inline array element writes, `push` through a class field and the array method guards work on Linux arm64. They refused every heap address at or above 2^47, where that system places the heap, and took the slow path each time.

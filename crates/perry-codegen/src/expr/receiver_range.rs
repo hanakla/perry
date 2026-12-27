@@ -43,8 +43,6 @@ pub(crate) const RECEIVER_SPAN: u64 = (1u64 << 48) - HANDLE_FLOOR;
 
 const _: () = assert!(RECEIVER_BIAS == 0x7FFD_0000_0020_0000);
 const _: () = assert!(RECEIVER_SPAN == 0x0000_FFFF_FFE0_0000);
-/// `2^47 - HANDLE_FLOOR`: the user-address span above the handle band.
-pub(crate) const STORE_SPAN: u64 = (1u64 << 47) - HANDLE_FLOOR;
 
 // Format LLVM decimal operands at compile time from the shared constants.
 const fn decimal_len(mut value: u64) -> usize {
@@ -82,7 +80,6 @@ pub(crate) const HANDLE_FLOOR_LITERAL: &str = decimal_literal!(HANDLE_FLOOR);
 pub(crate) const HANDLE_BAND_TOP_LITERAL: &str = decimal_literal!(HANDLE_FLOOR - 1);
 pub(crate) const RECEIVER_BIAS_LITERAL: &str = decimal_literal!(RECEIVER_BIAS);
 pub(crate) const RECEIVER_SPAN_LITERAL: &str = decimal_literal!(RECEIVER_SPAN);
-pub(crate) const STORE_SPAN_LITERAL: &str = decimal_literal!(STORE_SPAN);
 
 /// The receiver test's two outputs: the biased value (`bits - RECEIVER_BIAS`)
 /// every address on the pointer edge is derived from, and the `i1` that is
@@ -268,6 +265,63 @@ mod tests {
         }
     }
 
+    /// Every Rust source of this crate, with its path.
+    fn codegen_sources() -> Vec<(std::path::PathBuf, String)> {
+        let mut stack = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut sources = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    sources.push((path, text));
+                }
+            }
+        }
+        assert!(
+            sources.len() > 100,
+            "the scan must have read the codegen sources ({} files)",
+            sources.len()
+        );
+        sources
+    }
+
+    /// Linux on arm64 maps the heap above 2^47. A guard with a ceiling of its
+    /// own there refuses every object: the program stays right and takes the
+    /// slow path each time.
+    #[test]
+    fn no_guard_spells_its_own_address_ceiling() {
+        let ceiling = |token: &str| {
+            let digits = token.replace('_', "");
+            let digits = digits.trim_end_matches("u64").trim_end_matches("i64");
+            let value = match digits.strip_prefix("0x") {
+                Some(hex) => u64::from_str_radix(hex, 16),
+                None => digits.parse(),
+            };
+            value.is_ok_and(|v| v == 1 << 47 || v == (1 << 47) - HANDLE_FLOOR)
+        };
+        let mut offenders = Vec::new();
+        for (path, text) in codegen_sources() {
+            if path.ends_with("receiver_range.rs") || path.ends_with("target_layout.rs") {
+                continue;
+            }
+            for (n, line) in text.lines().enumerate() {
+                let mut tokens = line.split(|c: char| c != '_' && !c.is_ascii_alphanumeric());
+                if tokens.any(ceiling) || line.contains("1u64 << 47") {
+                    offenders.push(format!("{}:{}: {}", path.display(), n + 1, line.trim()));
+                }
+            }
+        }
+        assert!(
+            offenders.is_empty(),
+            "use receiver_range::emit_fused_receiver_test, or \
+             target_layout::heap_addr_upper_bound_exclusive:\n{}",
+            offenders.join("\n")
+        );
+    }
+
     /// The biased value is `bits - (POINTER_TAG | HANDLE_FLOOR)`; the only
     /// way back to an address is [`emit_handle`] / [`emit_field_ptr`], which
     /// add the same floor. An emitter that offsets a biased value by a literal
@@ -276,50 +330,30 @@ mod tests {
     /// unmapped and a passed brand check when it holds a matching ShapeId.
     #[test]
     fn no_emitter_offsets_a_biased_value_by_a_literal() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut stack = vec![root];
         let mut offenders = Vec::new();
-        let mut scanned = 0usize;
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                    continue;
-                }
-                if path.extension().and_then(|e| e.to_str()) != Some("rs") {
-                    continue;
-                }
-                let text = std::fs::read_to_string(&path).unwrap();
-                scanned += 1;
-                for (n, line) in text.lines().enumerate() {
-                    let compact: String = line.split_whitespace().collect();
-                    for op in ["add(I64,&biased", "sub(I64,&biased", "or(I64,&biased"] {
-                        if let Some(at) = compact.find(op) {
-                            let rest = &compact[at + op.len()..];
-                            // `&biased,"<digits>"` or `&biased_x,"<digits>"`
-                            let rest = rest.trim_start_matches(|c: char| {
-                                c == '_' || c.is_ascii_alphanumeric()
-                            });
-                            if let Some(lit) = rest.strip_prefix(",\"") {
-                                if lit.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
-                                    offenders.push(format!(
-                                        "{}:{}: {}",
-                                        path.display(),
-                                        n + 1,
-                                        line.trim()
-                                    ));
-                                }
+        for (path, text) in codegen_sources() {
+            for (n, line) in text.lines().enumerate() {
+                let compact: String = line.split_whitespace().collect();
+                for op in ["add(I64,&biased", "sub(I64,&biased", "or(I64,&biased"] {
+                    if let Some(at) = compact.find(op) {
+                        let rest = &compact[at + op.len()..];
+                        // `&biased,"<digits>"` or `&biased_x,"<digits>"`
+                        let rest = rest
+                            .trim_start_matches(|c: char| c == '_' || c.is_ascii_alphanumeric());
+                        if let Some(lit) = rest.strip_prefix(",\"") {
+                            if lit.starts_with(|c: char| c.is_ascii_digit() || c == '-') {
+                                offenders.push(format!(
+                                    "{}:{}: {}",
+                                    path.display(),
+                                    n + 1,
+                                    line.trim()
+                                ));
                             }
                         }
                     }
                 }
             }
         }
-        assert!(
-            scanned > 100,
-            "the scan must have read the codegen sources ({scanned} files)"
-        );
         assert!(
             offenders.is_empty(),
             "a biased receiver value is offset by a hand-typed literal; derive the address with \
@@ -332,7 +366,6 @@ mod tests {
     fn emitted_literals_are_the_constants() {
         assert_eq!(RECEIVER_BIAS_LITERAL, (RECEIVER_BIAS as i64).to_string());
         assert_eq!(RECEIVER_SPAN_LITERAL, (RECEIVER_SPAN as i64).to_string());
-        assert_eq!(STORE_SPAN_LITERAL, (STORE_SPAN as i64).to_string());
         assert_eq!(HANDLE_FLOOR_LITERAL, HANDLE_FLOOR.to_string());
         assert_eq!(HANDLE_BAND_TOP_LITERAL, (HANDLE_FLOOR - 1).to_string());
     }

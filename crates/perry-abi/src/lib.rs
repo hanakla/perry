@@ -1383,7 +1383,7 @@ pub const CLASS_CONSTRUCTOR_PARENT_CAPTURE: usize = 3;
 /// programs (Claude Code, tsc). Codegen finds an operand's entry by value,
 /// so order and length are free to change; the runtime asserts the NaN-box
 /// entries against its own constants.
-pub const NANBOX_OPERANDS: [u64; 26] = [
+pub const NANBOX_OPERANDS: [u64; 25] = [
     0x7FFD_0000_0000_0000, // POINTER_TAG
     0x7FFC_0000_0000_0010, // TAG_HOLE (also METHOD_SITE_BY_NAME)
     0xFFFF_0000_0000_0000, // TAG_MASK
@@ -1393,7 +1393,6 @@ pub const NANBOX_OPERANDS: [u64; 26] = [
     0x7FFD_0000_0000_0000_u64.wrapping_neg(), // -POINTER_TAG: payload = bits - POINTER_TAG
     0x7FFF_0000_0000_0000,                    // STRING_TAG
     (1 << 48) - RECEIVER_HANDLE_FLOOR as u64, // pointer payload span above the handle band
-    (1 << 47) - RECEIVER_HANDLE_FLOOR as u64, // user address span above the handle band
     0x7FF9_0000_0000_0000,                    // SHORT_STRING_TAG
     0x7FFC_0000_0000_0004,                    // TAG_TRUE
     (0x7FFD_0000_0000_0000 + RECEIVER_HANDLE_FLOOR as u64).wrapping_neg(), // -(POINTER_TAG + floor)

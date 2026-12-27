@@ -36,9 +36,6 @@ use super::{unbox_to_i64, FnCtx};
 /// the same mask `js_array_pop_f64` tests. Element descriptors (a
 /// non-writable `length`) live in the array's named layout, tested beside it.
 const POP_BLOCKING_FLAGS_I16: &str = "7";
-const POINTER_TAG_HI16: &str = "32765"; // 0x7FFD
-const HANDLE_BAND_TOP: &str = crate::expr::receiver_range::HANDLE_BAND_TOP_LITERAL;
-const HEAP_LIMIT: &str = "140737488355328"; // 2^47
 const GC_FLAG_FORWARDED_I8: &str = "-128"; // 0x80 as i8
 const MAX_FAST_LENGTH_I32: &str = "100000000";
 
@@ -74,14 +71,9 @@ pub(crate) fn lower_array_pop_inline(ctx: &mut FnCtx<'_>, recv_box: &str) -> Str
     let handle = {
         let blk = ctx.block();
         let bits = blk.bitcast_double_to_i64(recv_box);
-        let tag = blk.lshr(I64, &bits, "48");
-        let is_ptr = blk.icmp_eq(I64, &tag, POINTER_TAG_HI16);
+        let recv = crate::expr::receiver_range::emit_fused_receiver_test(blk, &bits);
         let handle = unbox_to_i64(blk, recv_box);
-        let above_band = blk.icmp_ugt(I64, &handle, HANDLE_BAND_TOP);
-        let below_heap = blk.icmp_ult(I64, &handle, HEAP_LIMIT);
-        let in_heap = blk.and(I1, &above_band, &below_heap);
-        let heap_candidate = blk.and(I1, &is_ptr, &in_heap);
-        blk.cond_br(&heap_candidate, &hdr_label, &slow_label);
+        blk.cond_br(&recv.is_object_pointer, &hdr_label, &slow_label);
         handle
     };
 
