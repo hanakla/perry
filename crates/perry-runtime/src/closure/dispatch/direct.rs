@@ -250,8 +250,9 @@ impl DirectCall3 {
     /// Resolve the callback of a `forEach` that passes `this_arg` as its
     /// receiver. `None` when [`native_call_value_this`] would do more than
     /// enter the body: a class, a Proxy or another exotic callee, a bound
-    /// function, a rest or padded call, or a method whose captured `this` it
-    /// rebinds.
+    /// function, a rest or padded call, a method whose captured `this` it
+    /// rebinds, or a builtin, whose body has no stack check of its own
+    /// (`stack_guard`).
     pub(crate) fn resolve_value(callback: f64, this_arg: f64) -> Option<Self> {
         let value = crate::value::JSValue::from_bits(callback.to_bits());
         if cfg!(perry_cteval_runner)
@@ -261,9 +262,7 @@ impl DirectCall3 {
             return None;
         }
         let info = resolve_direct_info(value.as_pointer(), 3)?;
-        if !crate::closure::has_direct_call_body(info)
-            || info.code == crate::object::global_this_array_thunk as *const u8
-        {
+        if info.flags & crate::codegen_abi::FN_COMPILED_BODY == 0 {
             return None;
         }
         Some(Self(unsafe {
@@ -561,8 +560,13 @@ mod tests {
             ),
             123.0
         );
-        // A body without the compiled-body record may be an exotic callee.
-        assert!(DirectCall3::resolve_value(boxed(closure_for(&ADD3_ARROW)), undefined).is_none());
+        // A body without the compiled-body record may be an exotic callee, and
+        // a builtin relies on the general call for its stack check.
+        static BUILTIN: JsFunctionInfo = JsFunctionInfo::of(add3 as JsBody3<C>)
+            .with_flags(crate::closure::FN_BUILTIN | crate::closure::FN_NON_CONSTRUCTOR);
+        for info in [&ADD3_ARROW, &BUILTIN] {
+            assert!(DirectCall3::resolve_value(boxed(closure_for(info)), undefined).is_none());
+        }
     }
 
     #[test]
