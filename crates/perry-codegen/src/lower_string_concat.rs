@@ -13,11 +13,12 @@
 //! call it.
 
 use anyhow::{anyhow, Result};
+use perry_hir::types::Type as HirType;
 use perry_hir::Expr;
 
 use crate::expr::{
     current_closure_ptr_value, emit_root_nanbox_store_on_block, lower_expr, nanbox_string_inline,
-    operand_keeps_string, unbox_str_handle, FnCtx,
+    operand_keeps_string, persistent_binding, unbox_str_handle, FnCtx,
 };
 use crate::type_analysis::is_string_expr;
 use crate::types::{DOUBLE, I1, I32, I64};
@@ -191,10 +192,16 @@ fn heap_string_length(ctx: &mut FnCtx<'_>, value: &str) -> String {
 /// The length of `lhs`, the left side of `s += rhs`, when evaluating `rhs` can
 /// append to `s` too: `s += (s += "b")`, `s += f()`. That append grows the
 /// string in place, so `lhs` would no longer be the value `s` had before `rhs`.
-fn length_before_rhs(ctx: &mut FnCtx<'_>, id: u32, lhs: &str, rhs: &[&Expr]) -> Option<String> {
+/// Each part comes with whether its evaluation can collect.
+fn length_before_rhs(
+    ctx: &mut FnCtx<'_>,
+    id: u32,
+    lhs: &str,
+    rhs: &[(&Expr, bool)],
+) -> Option<String> {
     let may_grow = rhs
         .iter()
-        .any(|part| operand_may_collect(ctx, part) && !operand_keeps_string(ctx, part, id));
+        .any(|(part, collects)| *collects && !operand_keeps_string(ctx, part, id));
     may_grow.then(|| heap_string_length(ctx, lhs))
 }
 
@@ -235,10 +242,86 @@ fn cut_to_length_before_rhs(
     group.adopt_emitted(ctx, Repr::Boxed, &value, true)
 }
 
+/// Whether running user code before this read leaves its value as it is: a
+/// literal, or a slot that only its own function writes.
+fn read_ignores_user_code(ctx: &FnCtx<'_>, part: &Expr) -> bool {
+    match part {
+        Expr::String(_) | Expr::WtfString(_) => true,
+        Expr::LocalGet(id) => {
+            !persistent_binding(ctx, *id)
+                && !ctx.strings.tdz_seeded.contains(id)
+                && !operand_may_collect(ctx, part)
+        }
+        _ => false,
+    }
+}
+
+/// Convert one operand of an append chain where it is evaluated: `raw` with
+/// ToPrimitive(default) applied, or a throw for a Symbol. A string or a number
+/// passes one inline test; the static type only picks which test comes first.
+fn emit_append_operand_conversion(ctx: &mut FnCtx<'_>, part: &Expr, raw: &str) -> String {
+    use crate::nanbox::{HANDLE_TAG, POINTER_TAG_TOP16_I64, STRING_TAG_TOP16_I64};
+    let expected = crate::type_analysis::static_type_of(ctx, part);
+    let call_idx = ctx.new_cold_block("strapp.prim.call");
+    let merge_idx = ctx.new_block("strapp.prim.merge");
+    let call_label = ctx.block_label(call_idx);
+    let merge_label = ctx.block_label(merge_idx);
+    let mut incoming = Vec::with_capacity(3);
+
+    let as_expected = match expected {
+        Some(HirType::String | HirType::StringLiteral(_)) => {
+            let blk = ctx.block();
+            let bits = blk.bitcast_double_to_i64(raw);
+            let top16 = blk.lshr(I64, &bits, "48");
+            Some(blk.icmp_eq(I64, &top16, STRING_TAG_TOP16_I64))
+        }
+        Some(HirType::Number | HirType::Int32) => {
+            Some(crate::codegen::emit_ordered_number_test(ctx.block(), raw))
+        }
+        _ => None,
+    };
+    if let Some(as_expected) = as_expected {
+        let other_idx = ctx.new_cold_block("strapp.prim.other");
+        let other_label = ctx.block_label(other_idx);
+        incoming.push((raw.to_string(), ctx.block().label.clone()));
+        ctx.block()
+            .cond_br(&as_expected, &merge_label, &other_label);
+        ctx.current_block = other_idx;
+    }
+
+    // Every object and every Symbol is a reference: a heap word or a handle.
+    let blk = ctx.block();
+    let bits = blk.bitcast_double_to_i64(raw);
+    let top16 = blk.lshr(I64, &bits, "48");
+    let is_heap = blk.icmp_eq(I64, &top16, POINTER_TAG_TOP16_I64);
+    let is_handle = blk.icmp_eq(I64, &top16, &(HANDLE_TAG >> 48).to_string());
+    let is_reference = blk.or(I1, &is_heap, &is_handle);
+    incoming.push((raw.to_string(), blk.label.clone()));
+    blk.cond_br(&is_reference, &call_label, &merge_label);
+
+    ctx.current_block = call_idx;
+    let blk = ctx.block();
+    let converted = blk.call(DOUBLE, "js_to_primitive_default_for_add", &[(DOUBLE, raw)]);
+    blk.call_void("js_add_throw_if_symbol", &[(DOUBLE, &converted)]);
+    incoming.push((converted, blk.label.clone()));
+    blk.br(&merge_label);
+
+    ctx.current_block = merge_idx;
+    let incoming: Vec<(&str, &str)> = incoming
+        .iter()
+        .map(|(value, label)| (value.as_str(), label.as_str()))
+        .collect();
+    ctx.block().phi(DOUBLE, &incoming)
+}
+
 /// Lower `str = str + a + b + ...` without allocating the `a + b + ...`
 /// suffix first. The first array element is an owner read of `str`, so it
 /// retains the unique-string bit; the runtime either grows that value in
 /// place or allocates the complete result once.
+///
+/// Each `+` converts its operand before the next one is evaluated. The runtime
+/// converts the operands in order too, so only one that a later operand can
+/// observe is converted here.
 pub(crate) fn lower_string_self_append_chain(
     ctx: &mut FnCtx<'_>,
     local_id: u32,
@@ -250,25 +333,41 @@ pub(crate) fn lower_string_self_append_chain(
     let target = StringAppendTarget::for_local(ctx, local_id)
         .ok_or_else(|| anyhow!("string self-append chain: local {} not in scope", local_id))?;
     let lhs = target.load(ctx)?;
-    let lhs_collects = suffix_parts
+    let converts: Vec<bool> = suffix_parts
         .iter()
-        .any(|part| operand_may_collect(ctx, part));
-    let length = length_before_rhs(ctx, local_id, &lhs, suffix_parts);
+        .enumerate()
+        .map(|(index, part)| {
+            chain_part_needs_default_primitive(ctx, part)
+                && suffix_parts[index + 1..]
+                    .iter()
+                    .any(|later| !read_ignores_user_code(ctx, later))
+        })
+        .collect();
+    let parts: Vec<(&Expr, bool)> = suffix_parts
+        .iter()
+        .zip(&converts)
+        .map(|(part, converts)| (*part, *converts || operand_may_collect(ctx, part)))
+        .collect();
+    let lhs_collects = parts.iter().any(|(_, collects)| *collects);
+    let length = length_before_rhs(ctx, local_id, &lhs, &parts);
 
-    with_rooted_group(ctx, suffix_parts.len() + 1, |ctx, group| {
+    with_rooted_group(ctx, parts.len() + 1, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, lhs_collects);
-        let mut suffix_roots = Vec::with_capacity(suffix_parts.len());
-        for (index, part) in suffix_parts.iter().enumerate() {
-            let later_collects = suffix_parts[index + 1..]
-                .iter()
-                .any(|later| operand_may_collect(ctx, later));
-            suffix_roots.push(group.lower(ctx, part, later_collects || length.is_some())?);
+        let mut suffix_roots = Vec::with_capacity(parts.len());
+        for (index, (part, _)) in parts.iter().enumerate() {
+            let later_collects = parts[index + 1..].iter().any(|(_, collects)| *collects);
+            let mut value = lower_expr(ctx, part)?;
+            if converts[index] {
+                value = emit_append_operand_conversion(ctx, part, &value);
+            }
+            let protect = later_collects || length.is_some();
+            suffix_roots.push(group.adopt(ctx, *part, &value, protect));
         }
         if let Some(length) = &length {
             lhs_root = cut_to_length_before_rhs(ctx, group, lhs_root, length);
         }
 
-        let mut values = Vec::with_capacity(suffix_parts.len() + 1);
+        let mut values = Vec::with_capacity(parts.len() + 1);
         values.push(group.reread_emitted(ctx, lhs_root));
         for root in suffix_roots {
             values.push(group.reread(ctx, root)?);
@@ -414,7 +513,7 @@ fn lower_tag_dispatched_str_self_append(
         // coercion + in-place append sequence.
         let lhs_box = target.load(ctx)?;
         let protect_lhs = operand_may_collect(ctx, rhs);
-        let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs]);
+        let length = length_before_rhs(ctx, local_id, &lhs_box, &[(rhs, protect_lhs)]);
         return with_rooted_group(ctx, 0, |ctx, group| {
             let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
             let mut rhs_box = lower_expr(ctx, rhs)?;
@@ -505,7 +604,7 @@ fn lower_tag_dispatched_str_self_append(
     //                          total: lies delegate to dynamic `+`)
     let lhs_box = target.load(ctx)?;
     let protect_lhs = operand_may_collect(ctx, rhs);
-    let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs]);
+    let length = length_before_rhs(ctx, local_id, &lhs_box, &[(rhs, protect_lhs)]);
     with_rooted_group(ctx, 0, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
         let mut rhs_box = lower_expr(ctx, rhs)?;

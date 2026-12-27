@@ -109,6 +109,7 @@ pub(crate) use read::read_utf8;
 mod json_construction;
 pub(crate) use json_construction::string_from_json_bytes;
 mod append;
+mod append_convert;
 mod base64_codec;
 mod char_ops;
 mod compare;

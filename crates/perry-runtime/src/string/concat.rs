@@ -1130,6 +1130,13 @@ const CONCAT_CHAIN_MAX_PARTS: usize = 32;
 /// with STRING_TAG via the standard `nanbox_string_inline` helper.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_concat_chain(parts: *const f64, n: i32) -> *mut StringHeader {
+    concat_chain(parts, n, false)
+}
+
+/// `append`: the operands after the first are those of `s = s + a + b`, which
+/// still need the conversion of `+`. Otherwise each part is a value to print.
+#[inline]
+fn concat_chain(parts: *const f64, n: i32, append: bool) -> *mut StringHeader {
     if crate::hot_diag::enum_on() {
         crate::hot_diag::enum_with(|d| d.concat_chain_calls += 1);
     }
@@ -1146,18 +1153,20 @@ pub extern "C" fn js_string_concat_chain(parts: *const f64, n: i32) -> *mut Stri
     // 2-4 parts: `seen = seen + "[" + names[i] + "]"` in an environment-lookup
     // loop is four, and was memsetting 2 KB per append.
     if n <= 4 {
-        concat_chain_sized::<4>(parts, n)
+        concat_chain_sized::<4>(parts, n, append)
     } else if n <= 8 {
-        concat_chain_sized::<8>(parts, n)
+        concat_chain_sized::<8>(parts, n, append)
     } else {
-        concat_chain_sized::<CONCAT_CHAIN_MAX_PARTS>(parts, n)
+        concat_chain_sized::<CONCAT_CHAIN_MAX_PARTS>(parts, n, append)
     }
 }
 
 /// N-way concat for `s = s + a + b + ...`, where `parts[0]` is an owner read
 /// of `s`. An all-heap-string chain can copy the suffix pieces straight into a
 /// unique accumulator, or allocate the complete result once when it cannot.
-/// Other value shapes retain the ordinary concat-chain semantics.
+/// An object or a Symbol after the first part gets the conversion of `+`
+/// ([`super::append_convert`]). Other value shapes retain the ordinary
+/// concat-chain semantics.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_append_chain(parts: *const f64, n: i32) -> *mut StringHeader {
     let n = (n as usize).min(CONCAT_CHAIN_MAX_PARTS);
@@ -1174,7 +1183,7 @@ pub extern "C" fn js_string_append_chain(parts: *const f64, n: i32) -> *mut Stri
 }
 
 /// All-heap-string fast path for [`js_string_append_chain`]. Falling back to
-/// `js_string_concat_chain` preserves dynamic/SSO coercion and the `s + s`
+/// [`concat_chain`] preserves dynamic/SSO coercion and the `s + s`
 /// overlap case without adding those branches to the hot copy loop.
 fn append_chain_all_heap_strings<const MAX_PARTS: usize>(
     parts: *const f64,
@@ -1189,11 +1198,11 @@ fn append_chain_all_heap_strings<const MAX_PARTS: usize>(
     for i in 0..n {
         let bits = unsafe { *parts.add(i) }.to_bits();
         if bits >> 48 != 0x7FFF {
-            return js_string_concat_chain(parts, n as i32);
+            return concat_chain(parts, n as i32, true);
         }
         let piece = (bits & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader;
         if !is_valid_string_ptr(piece) || (i > 0 && piece == piece_ptrs[0]) {
-            return js_string_concat_chain(parts, n as i32);
+            return concat_chain(parts, n as i32, true);
         }
         let blen = unsafe { (*piece).byte_len };
         piece_ptrs[i] = piece;
@@ -1537,13 +1546,22 @@ fn concat_primitive_rooted_copy<const MAX_PARTS: usize>(
 ///
 /// Heap strings first use their established no-collect path. Known primitive
 /// conversions are formatted once; other kinds use the general rooted path.
-fn concat_chain_sized<const MAX_PARTS: usize>(parts: *const f64, n: usize) -> *mut StringHeader {
+fn concat_chain_sized<const MAX_PARTS: usize>(
+    parts: *const f64,
+    n: usize,
+    append: bool,
+) -> *mut StringHeader {
     debug_assert!(n > 0 && n <= MAX_PARTS);
     if let Some(result) = concat_chain_all_heap_strings_no_collect::<MAX_PARTS>(parts, n) {
         return result;
     }
     if let Some(result) = concat_chain_primitives::<MAX_PARTS>(parts, n) {
         return result;
+    }
+    if append {
+        if let Some(result) = super::append_convert::append_converted::<MAX_PARTS>(parts, n) {
+            return result;
+        }
     }
     // Per-part scratch buffer for number formatting. 32 bytes is enough
     // for any f64 string representation (max ~24 chars). Left UNINITIALISED:
