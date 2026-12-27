@@ -9,6 +9,7 @@
 use super::*;
 
 mod bare_receiver;
+mod cell_builtin;
 pub(crate) mod class_holder;
 mod collection_methods;
 mod common_methods;
@@ -31,6 +32,8 @@ mod string_methods;
 pub(crate) use collection_methods::install as install_collection_dispatch;
 pub(crate) use string_methods::install as install_string_dispatch;
 
+#[cfg(test)]
+mod cell_builtin_tests;
 #[cfg(test)]
 mod closure_override_tests;
 #[cfg(test)]
@@ -1193,31 +1196,10 @@ unsafe fn native_call_method_tower_keyed(
             return result;
         }
     }
-    // A builtin method of a plain Node Buffer (`buffer_dispatch`): no probe
-    // below claims such a receiver, and each costs more than the method.
-    if let (true, Some(name)) = (is_cell, key.text) {
-        if let Some(result) =
-            super::buffer_dispatch::try_plain_buffer_method(object, name, args_ptr, args_len)
-        {
-            return result;
-        }
-    }
-    // R-DECL-CALL: a builtin method of a typed array on its declared chain
-    // (`typed_array_chain::try_declared_chain_call`): as for the plain Buffer
-    // above, no probe below claims such a receiver.
-    if let (true, Some(name)) = (is_cell, key.text) {
-        if let Some(result) =
-            super::typed_array_chain::try_declared_chain_call(object, name, args_ptr, args_len)
-        {
-            return result;
-        }
-    }
-    // A name of `%Object.prototype%` on a Promise, an Error, a typed array or a
-    // byte view: one lookup on the receiver's real chain, then the call. Every
-    // probe below would repeat a part of that lookup.
+    // A cell whose kind answers a method by name: no probe below claims it, and
+    // each costs more than the method.
     if is_cell {
-        if let Some(result) = object_proto::call_object_proto_name(object, &key, args_ptr, args_len)
-        {
+        if let Some(result) = cell_builtin::call(object, &key, args_ptr, args_len) {
             return result;
         }
     }
