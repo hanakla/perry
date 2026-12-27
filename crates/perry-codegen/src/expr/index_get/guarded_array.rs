@@ -1303,7 +1303,7 @@ pub(crate) fn lower_record_next(
     let ml = ctx.block_label(merge);
     ctx.block().cond_br(protocol, &pl, &gl);
     ctx.current_block = protocol_idx;
-    let (steps, operation) = crate::collection_record::lower_step(ctx, record, &cl, &ml);
+    let steps = crate::collection_record::lower_step(ctx, record, &cl, &ml);
     ctx.current_block = guard;
     let bits = ctx.block().bitcast_double_to_i64(array);
     let handle = ctx.block().and(I64, &bits, crate::nanbox::POINTER_MASK_I64);
@@ -1345,14 +1345,15 @@ pub(crate) fn lower_record_next(
     let done = ctx.block().call(
         DOUBLE,
         "js_array_record_stack_dispatch",
-        &[(crate::types::PTR, &record.base), (I32, operation)],
+        &[(crate::types::PTR, &record.base), (I32, "6")],
     );
     let bits = ctx.block().bitcast_double_to_i64(&done);
     let cold_ready = ctx
         .block()
         .icmp_eq(I64, &bits, crate::nanbox::TAG_FALSE_I64);
     let cold_value = ctx.block().load_volatile(DOUBLE, &record.fields[5]);
-    let cold_value = crate::collection_record::cold_value(ctx, record, cold_value);
+    ctx.block()
+        .store_volatile(DOUBLE, &absent, &record.fields[5]);
     let cp = ctx.block().label.clone();
     ctx.block().br(&ml);
     ctx.current_block = merge;

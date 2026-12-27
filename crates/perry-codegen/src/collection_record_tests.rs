@@ -69,7 +69,7 @@ fn a_head_of_names_takes_the_entry_without_its_pair() {
         ));
         assert!(has_block(&f, "collection.map.live"), "{head}: {f}");
         assert!(has_block(&f, "apattern.entry"), "{head}: {f}");
-        assert!(dispatches(&f, 7) && !dispatches(&f, 6), "{head}: {f}");
+        assert!(dispatches(&f, 7), "{head}: {f}");
         assert!(!dispatches(&f, 8), "{head}: {f}");
     }
 }
@@ -87,7 +87,91 @@ fn a_head_that_needs_the_pair_gets_it() {
             "declare function g(): any;\nexport function f(m: any): any {{ let t = 0; for (const {head} of m) t += 1; return t; }}\n"
         ));
         assert!(!has_block(&f, "apattern.entry"), "{head}: {f}");
-        assert!(dispatches(&f, 6) && !dispatches(&f, 7), "{head}: {f}");
+        assert!(!dispatches(&f, 7), "{head}: {f}");
+    }
+}
+
+/// The instructions of every block of `ir` whose name starts with `name`.
+fn blocks<'a>(ir: &'a str, name: &str) -> Vec<Vec<&'a str>> {
+    let mut found = Vec::new();
+    let mut lines = ir.lines();
+    while let Some(line) = lines.next() {
+        if line.starts_with(&format!("{name}.")) && line.trim_end().ends_with(':') {
+            let block = lines.by_ref().take_while(|l| !l.trim().is_empty());
+            found.push(block.map(str::trim).collect());
+        }
+    }
+    found
+}
+
+/// Whether `instruction` may run a collection: any call but an LLVM intrinsic.
+fn may_collect(instruction: &str) -> bool {
+    (instruction.contains("call ") || instruction.contains("invoke "))
+        && !instruction.contains("@llvm.")
+}
+
+/// A value read from an entry or from a word of the record lives in a register
+/// until its rooted home has it. A collection in between moves the object, and
+/// the home gets the old address.
+#[test]
+fn nothing_collects_before_an_entry_reaches_its_home() {
+    let pairs = ir(
+        "export function f(m: any): any { const out: any[] = []; for (const [k, v] of m) out.push({ k, v }); return out; }\n",
+    );
+    let items = ir(
+        "export function f(s: any): any { const out: any[] = []; for (const v of s) out.push({ v }); return out; }\n",
+    );
+    for block in blocks(&pairs, "collection.map.live") {
+        assert!(!block.iter().any(|i| may_collect(i)), "{block:#?}");
+        let stores = block.iter().filter(|i| i.starts_with("store volatile"));
+        assert_eq!(stores.count(), 2, "key and value: {block:#?}");
+    }
+    for block in blocks(&pairs, "apattern.entry") {
+        assert!(!block.iter().any(|i| may_collect(i)), "{block:#?}");
+    }
+    let mut homes = 0;
+    for block in blocks(&pairs, "apattern.read")
+        .into_iter()
+        .chain(blocks(&items, "record.next.merge"))
+    {
+        let registers: Vec<&str> = block
+            .iter()
+            .filter(|i| i.contains(" = phi double "))
+            .filter_map(|i| i.split(" = ").next())
+            .collect();
+        assert!(!registers.is_empty(), "{block:#?}");
+        let end = block
+            .iter()
+            .position(|i| may_collect(i))
+            .unwrap_or(block.len());
+        for register in registers {
+            let stored = block[..end]
+                .iter()
+                .any(|i| i.starts_with("store ") && i.contains(&format!("double {register},")));
+            assert!(stored, "{register}: {block:#?}");
+            homes += 1;
+        }
+    }
+    assert!(homes >= 3, "the key, the value and the element");
+}
+
+/// A `Map` or a `Set` with no key and no prototype of its own is entered and
+/// left without a call.
+#[test]
+fn a_plain_collection_is_entered_and_ended_inline() {
+    let f = ir(
+        "export function f(m: any): any { let t = 0; for (const [k, v] of m) t += 1; return t; }\n",
+    );
+    for name in [
+        "collection.entry.owned",
+        "collection.entry.plain",
+        "collection.end",
+    ] {
+        let found = blocks(&f, name);
+        assert!(!found.is_empty(), "{name}: {f}");
+        for block in found {
+            assert!(!block.iter().any(|i| may_collect(i)), "{name}: {block:#?}");
+        }
     }
 }
 
@@ -100,9 +184,11 @@ fn the_header_offsets_are_the_runtimes() {
         (map, "MapHeader", "entries", BUFFER_OFFSET),
         (map, "MapHeader", "used", MAP.used),
         (map, "MapHeader", "compaction_epoch", MAP.epoch),
+        (map, "MapHeader", "meta", MAP.meta),
         (set, "SetHeader", "elements", BUFFER_OFFSET),
         (set, "SetHeader", "used", SET.used),
         (set, "SetHeader", "compaction_epoch", SET.epoch),
+        (set, "SetHeader", "meta", SET.meta),
     ] {
         let pinned = format!("offset_of!({header}, {field}) == {offset})");
         assert!(source.contains(&pinned), "{pinned}");
