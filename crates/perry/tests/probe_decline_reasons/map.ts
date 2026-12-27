@@ -1,0 +1,3 @@
+const pick = (x: any): any => x;
+const m = pick(new Map([[1, 2]])); let n = 0;
+m.forEach((v: any) => { n += v; }); console.log(n);
