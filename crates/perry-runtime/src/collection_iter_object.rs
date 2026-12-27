@@ -18,6 +18,7 @@
 //! `[...m.entries()]` / `Array.from(s.values())` drive `.next()`.
 
 use crate::map::MapHeader;
+use crate::object::map_set_subclass::CollectionBacking;
 use crate::object::{js_object_alloc, js_object_set_field, ObjectHeader};
 use crate::set::SetHeader;
 use crate::value::{js_nanbox_get_pointer, js_nanbox_pointer, JSValue, TAG_UNDEFINED};
@@ -195,7 +196,7 @@ static KEEP_SET_KEYS_ITER: extern "C" fn(*const SetHeader) -> i64 = js_set_keys_
 static KEEP_SET_ENTRIES_ITER: extern "C" fn(*const SetHeader) -> i64 = js_set_entries_iter_obj;
 
 /// `[key, value]` pair array for Map entries / Set entries (`[v, v]`).
-unsafe fn make_pair_array(key: f64, value: f64) -> f64 {
+pub(crate) unsafe fn make_pair_array(key: f64, value: f64) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
     let key = scope.root_nanbox_f64(key);
     let value = scope.root_nanbox_f64(value);
@@ -234,6 +235,43 @@ pub(crate) unsafe fn collection_iterator_next(iter: *mut ObjectHeader) -> f64 {
     crate::iter_result::make_iter_result(value.unwrap_or(JSValue::undefined()), value.is_none())
 }
 
+/// An entry of a Map or a Set, and where a walk goes on after it. `cursor`
+/// counts from the compaction `epoch`. The key of a Set entry is its value.
+pub(crate) struct CollectionEntry {
+    pub key: f64,
+    pub value: f64,
+    pub cursor: u32,
+    pub epoch: u32,
+}
+
+/// The first live entry at or after `cursor`, which counts from `epoch`. The
+/// cursor is rebased through every squeeze since then. Allocates nothing.
+pub(crate) unsafe fn next_collection_entry(
+    collection: CollectionBacking,
+    cursor: u32,
+    epoch: u32,
+) -> Option<CollectionEntry> {
+    let (at, key, value, epoch) = match collection {
+        CollectionBacking::Map(map) => {
+            let at = crate::map::map_cursor_next_raw(map, cursor, epoch)?;
+            let key = crate::map::map_entry_key_raw(map, at);
+            let value = crate::map::map_entry_value_raw(map, at);
+            (at, key, value, crate::map::map_compaction_epoch(map))
+        }
+        CollectionBacking::Set(set) => {
+            let at = crate::set::set_cursor_next_raw(set, cursor, epoch)?;
+            let value = crate::set::set_value_raw(set, at);
+            (at, value, value, crate::set::set_compaction_epoch(set))
+        }
+    };
+    Some(CollectionEntry {
+        key,
+        value,
+        cursor: at + 1,
+        epoch,
+    })
+}
+
 /// One step of a branded Map or Set iterator: its next value, or `None` when
 /// it is exhausted. Only the pair of an `entries()` iterator allocates, after
 /// the last use of `iter`.
@@ -244,36 +282,24 @@ pub(crate) unsafe fn advance_collection_iterator(iter: *mut ObjectHeader) -> Opt
     if !backing.is_pointer() {
         return None;
     }
-    let (cursor, seen) = (number(CURSOR) as u32, number(EPOCH) as u32);
-    // The cursor call rebases the cursor through every squeeze since the epoch
-    // this iterator last saw, by the removed slots, and steps over tombstones.
-    let (entry, epoch) = if (*iter).class_id == MAP_ITERATOR_CLASS_ID {
-        let map = backing.as_pointer::<MapHeader>();
-        let entry = crate::map::map_cursor_next_raw(map, cursor, seen).map(|at| {
-            let key = crate::map::map_entry_key_raw(map, at);
-            (at, key, crate::map::map_entry_value_raw(map, at))
-        });
-        (entry, crate::map::map_compaction_epoch(map))
+    let collection = if (*iter).class_id == MAP_ITERATOR_CLASS_ID {
+        CollectionBacking::Map(backing.as_pointer::<MapHeader>().cast_mut())
     } else {
-        let set = backing.as_pointer::<SetHeader>();
-        let entry = crate::set::set_cursor_next_raw(set, cursor, seen).map(|at| {
-            let element = crate::set::set_value_raw(set, at);
-            (at, element, element)
-        });
-        (entry, crate::set::set_compaction_epoch(set))
+        CollectionBacking::Set(backing.as_pointer::<SetHeader>().cast_mut())
     };
-    let Some((at, key, value)) = entry else {
+    let (cursor, epoch) = (number(CURSOR) as u32, number(EPOCH) as u32);
+    let Some(entry) = next_collection_entry(collection, cursor, epoch) else {
         // An exhausted iterator stays exhausted when entries are appended.
         js_object_set_field(iter, BACKING as u32, JSValue::undefined());
         return None;
     };
     // GC_STORE_AUDIT(POINTER_FREE): these reserved slots only hold numbers.
-    slots.add(CURSOR).write(f64::from(at + 1).to_bits());
-    slots.add(EPOCH).write(f64::from(epoch).to_bits());
+    slots.add(CURSOR).write(f64::from(entry.cursor).to_bits());
+    slots.add(EPOCH).write(f64::from(entry.epoch).to_bits());
     let value = match number(KIND) as i32 {
-        KIND_KEYS => key,
-        KIND_VALUES => value,
-        _ => make_pair_array(key, value),
+        KIND_KEYS => entry.key,
+        KIND_VALUES => entry.value,
+        _ => make_pair_array(entry.key, entry.value),
     };
     Some(JSValue::from_bits(value.to_bits()))
 }
