@@ -36,7 +36,7 @@ pub(super) unsafe fn append_dense_run(
         return append_each_kind(dest, values, source, count);
     };
     settle_layout(dest, flags, run);
-    store_run(dest, values, source, count);
+    store_run(dest, run, values, source, count);
 }
 
 /// [`append_dense_run`] for a run that [`classify_run`] does not describe, for an
@@ -246,6 +246,7 @@ unsafe fn change_flags(dest: *mut ArrayHeader, flags: u16) {
 #[inline(always)]
 unsafe fn store_run(
     dest: *mut ArrayHeader,
+    run: Run,
     values: &[f64],
     source: *const ArrayHeader,
     count: u32,
@@ -257,23 +258,24 @@ unsafe fn store_run(
     }
     let from = array_elements_ptr(source) as *const u64;
     copy_words(from, to.add(values.len()), count as usize);
-    publish_run(dest, values.len() as u32 + count);
+    publish_run(dest, run, values.len() as u32 + count);
 }
 
-/// Count the `added` words stored behind the elements of `dest` as elements,
-/// with their barrier. Its header already describes them, and none is a hole.
+/// Count the `added` words of `run` stored behind the elements of `dest` as
+/// elements, with their barrier. Its header already describes them, and none is a
+/// hole.
 ///
 /// # Safety
 /// `dest` is a live, forwarding-resolved Array head with that many more words.
 #[inline(always)]
-unsafe fn publish_run(dest: *mut ArrayHeader, added: u32) {
-    use crate::gc::{GC_LAYOUT_POINTER_FREE, GC_LAYOUT_STATE_MASK};
+unsafe fn publish_run(dest: *mut ArrayHeader, run: Run, added: u32) {
     let start = (*dest).length;
     (*dest).length = start + added;
     if (*dest).ek_prefix == start {
         (*dest).ek_prefix = start + added;
     }
-    if array_object_flags_resolved(dest) & GC_LAYOUT_STATE_MASK != GC_LAYOUT_POINTER_FREE
+    // A run without pointers makes no edge.
+    if matches!(run, Run::Pointers | Run::Mixed)
         && crate::gc::newborn_parent_needs_barrier(dest as usize)
     {
         let slots = array_elements_ptr(dest).add(start as usize) as *const u64;
@@ -370,7 +372,7 @@ unsafe fn append_words(dest: *mut ArrayHeader, from: *const u64, count: u32) {
         _ => Run::Mixed,
     };
     settle_layout(dest, flags, run);
-    publish_run(dest, count);
+    publish_run(dest, run, count);
 }
 
 /// The value array iteration yields for an element word.
@@ -409,7 +411,7 @@ pub(super) fn dense_spread_birth(
                 return young;
             };
             super::alloc::install_birth_layout(young, flags_after(empty, true, run));
-            store_run(young, values, source, length);
+            store_run(young, run, values, source, length);
             return young;
         }
         let scope = crate::gc::RuntimeHandleScope::new();
