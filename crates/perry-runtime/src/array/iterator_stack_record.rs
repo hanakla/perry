@@ -36,8 +36,9 @@ pub(super) unsafe fn enter_collection(
     std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).state), 0.0);
 }
 
-/// One step of a collection record. Returns done.
-unsafe fn step_collection(record: *mut ArrayStackRecord) -> bool {
+/// One step of a collection record. Returns done. With `unpaired`, an entry of a
+/// Map leaves its key in `value` and its value in `index`.
+unsafe fn step_collection(record: *mut ArrayStackRecord, unpaired: bool) -> bool {
     let payload = std::ptr::read_volatile(std::ptr::addr_of!((*record).payload));
     let cursor = std::ptr::read_volatile(std::ptr::addr_of!((*record).next)) as u32;
     let epoch = std::ptr::read_volatile(std::ptr::addr_of!((*record).state)) as u32;
@@ -63,10 +64,14 @@ unsafe fn step_collection(record: *mut ArrayStackRecord) -> bool {
         f64::from(entry.epoch),
     );
     // The pair may collect. The record's own word keeps the collection.
-    let value = if is_map {
-        make_pair_array(entry.key, entry.value)
-    } else {
+    let value = if !is_map {
         entry.value
+    } else if unpaired {
+        // GC_STORE_AUDIT(STACK): the caller publishes this whole home range.
+        std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).index), entry.value);
+        entry.key
+    } else {
+        make_pair_array(entry.key, entry.value)
     };
     // GC_STORE_AUDIT(STACK): the caller publishes this whole home range.
     std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).value), value);
@@ -103,10 +108,17 @@ pub unsafe extern "C-unwind" fn js_array_record_stack_dispatch(
             std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).$field), $value)
         };
     }
+    // Operation 7 is 6 for a loop whose head takes the pair of an entry apart,
+    // and 8 makes the pair of the entry that 7 left.
+    if op == 8 {
+        return make_pair_array(read!(value), read!(index));
+    }
+    let unpaired = op == 7;
+    let op = if unpaired { 6 } else { op };
     let collection =
         read!(protocol) != 0.0 && JSValue::from_bits(read!(next).to_bits()).is_number();
     if collection && matches!(op, 1 | 6) {
-        return f64::from_bits(if step_collection(record) {
+        return f64::from_bits(if step_collection(record, unpaired) {
             crate::value::TAG_TRUE
         } else {
             crate::value::TAG_FALSE
@@ -384,18 +396,27 @@ mod tests {
             assert_eq!(enter(&mut record, 0, 0), 1);
             assert_eq!(record.payload.to_bits(), source.to_bits());
             assert_eq!((record.next, record.state), (0.0, 0.0));
-            let pair = |record: &ArrayStackRecord| {
-                let pair = crate::value::js_nanbox_get_pointer(record.value)
-                    as *const super::super::ArrayHeader;
+            let elements = |pair: f64| {
+                let pair =
+                    crate::value::js_nanbox_get_pointer(pair) as *const super::super::ArrayHeader;
                 (
                     super::super::js_array_get_f64(pair, 0),
                     super::super::js_array_get_f64(pair, 1),
                 )
             };
             for key in 0..90 {
-                let done = js_array_record_stack_dispatch(&mut record, 6);
+                let expected = (f64::from(key), f64::from(key * 10));
+                let unpaired = key % 2 == 0;
+                let step = if unpaired { 7 } else { 6 };
+                let done = js_array_record_stack_dispatch(&mut record, step);
                 assert_eq!(done.to_bits(), crate::value::TAG_FALSE);
-                assert_eq!(pair(&record), (f64::from(key), f64::from(key * 10)));
+                if unpaired {
+                    assert_eq!((record.value, record.index), expected);
+                    let pair = js_array_record_stack_dispatch(&mut record, 8);
+                    assert_eq!(elements(pair), expected);
+                } else {
+                    assert_eq!(elements(record.value), expected);
+                }
                 crate::map::js_map_delete(map_of(&record), f64::from(key));
                 if key % 30 == 0 {
                     let cycles = crate::gc::copying_minor_cycles();

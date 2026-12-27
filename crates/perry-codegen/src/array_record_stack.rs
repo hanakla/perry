@@ -7,13 +7,13 @@ use perry_hir::{CompareOp, Expr, Stmt};
 
 #[derive(Clone)]
 pub(crate) struct Record {
-    base: String,
-    fields: Vec<String>,
+    pub(crate) base: String,
+    pub(crate) fields: Vec<String>,
     source: u32,
     payload: u32,
     next: u32,
-    value: u32,
-    mode: u32,
+    pub(crate) value: u32,
+    pub(crate) mode: u32,
     fused: bool,
     /// The source holds only sync generator objects on their birth layout
     /// whose protocol is the intrinsic one (`ElisionFacts::generator_sources`):
@@ -21,6 +21,8 @@ pub(crate) struct Record {
     /// then has a seventh rooted word, the generator's home while its body
     /// runs (the payload word is clear then, as the dispatcher clears it).
     generator: bool,
+    /// `Some`: a fused loop, which steps a `Map` or a `Set` itself.
+    pub(crate) collection: Option<crate::collection_record::Slots>,
 }
 fn runtime<'a>(e: &'a Expr, method: &str) -> Option<&'a [Expr]> {
     match e {
@@ -140,6 +142,9 @@ pub(crate) fn prepare(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) {
         let (base, fields) = ctx
             .func
             .alloca_entry_root_record(if generator { 7 } else { 6 });
+        let collection = (fused && !generator)
+            .then(|| crate::collection_record::Slots::new(ctx))
+            .flatten();
         let r = Record {
             base,
             fields,
@@ -150,6 +155,7 @@ pub(crate) fn prepare(ctx: &mut FnCtx<'_>, stmts: &[Stmt]) {
             mode: *id,
             fused,
             generator,
+            collection,
         };
         for local in [*source, *id, payload, next, value] {
             ctx.array_stack_records.insert(local, r.clone());
@@ -238,10 +244,15 @@ pub(crate) fn write_local(ctx: &mut FnCtx<'_>, id: u32, value: &str, expr: &Expr
     // only ever written and released by the dispatcher.
     if !matches!(expr, Expr::Undefined) || (id == r.payload && id != r.source) {
         ctx.block().store_volatile(DOUBLE, value, &r.fields[field]);
+        if r.collection.is_some() && matches!(expr, Expr::Undefined) {
+            // An entry that the loop left without its pair.
+            ctx.block().store_volatile(DOUBLE, value, &r.fields[2]);
+            ctx.block().store_volatile(DOUBLE, value, &r.fields[5]);
+        }
     }
     true
 }
-fn dispatch(ctx: &mut FnCtx<'_>, r: &Record, op: &str) -> String {
+pub(crate) fn dispatch(ctx: &mut FnCtx<'_>, r: &Record, op: &str) -> String {
     ctx.block().call(
         DOUBLE,
         "js_array_record_stack_dispatch",
@@ -498,15 +509,21 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, method: &str, args: &[Expr]) -> Result<
             ctx.block().store_volatile(DOUBLE, &value, &r.fields[0]);
             let counted = matches!(args.get(1), Some(Expr::Bool(true)));
             let writable = crate::expr::array_iteration_facts(&ctx.wpfacts).to_string();
-            let verdict = ctx.block().call(
-                I32,
-                "js_array_record_stack_enter",
-                &[
-                    (PTR, &r.base),
-                    (I32, &writable),
-                    (I32, if counted { "1" } else { "0" }),
-                ],
-            );
+            let enter = |ctx: &mut FnCtx<'_>| {
+                ctx.block().call(
+                    I32,
+                    "js_array_record_stack_enter",
+                    &[
+                        (PTR, &r.base),
+                        (I32, &writable),
+                        (I32, if counted { "1" } else { "0" }),
+                    ],
+                )
+            };
+            let verdict = match &r.collection {
+                Some(slots) => crate::collection_record::lower_entry(ctx, &r, slots, &value, enter),
+                None => enter(ctx),
+            };
             let needs = if counted {
                 let admission = ctx
                     .record_packed_admissions
@@ -625,7 +642,12 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, method: &str, args: &[Expr]) -> Result<
                 };
                 let flag = lower_expr(ctx, &Expr::LocalGet(r.mode))?;
                 let bits = ctx.block().bitcast_double_to_i64(&flag);
-                let protocol = ctx.block().icmp_eq(I64, &bits, crate::nanbox::TAG_TRUE_I64);
+                let mut protocol = ctx.block().icmp_eq(I64, &bits, crate::nanbox::TAG_TRUE_I64);
+                // The iterator of a collection has no `return` either.
+                if let Some(slots) = &r.collection {
+                    let iterator = slots.walks_no_collection(ctx);
+                    protocol = ctx.block().and(crate::types::I1, &protocol, &iterator);
+                }
                 let close_idx = ctx.new_block("arec.close");
                 let join_idx = ctx.new_block("arec.closed");
                 let (close_label, join_label) =
@@ -742,15 +764,7 @@ pub(crate) fn next_test(ctx: &mut FnCtx<'_>, args: &[Expr]) -> Result<Option<Str
     let array = lower_expr(ctx, &Expr::LocalGet(r.payload))?;
     let index = lower_expr(ctx, &args[2])?;
     let protocol = crate::lower_conditional::lower_test(ctx, &args[0])?;
-    let (value, ready) = crate::expr::lower_record_next(
-        ctx,
-        &array,
-        &index,
-        &protocol,
-        &r.base,
-        &r.fields[2],
-        &r.fields[5],
-    )?;
+    let (value, ready) = crate::expr::lower_record_next(ctx, &array, &index, &protocol, &r)?;
     crate::expr::invalidate_local_write_facts(ctx, r.value);
     crate::expr::bind_lowered_value_to_local(ctx, r.value, &value, &Expr::LocalGet(r.value))?;
     Ok(Some(ready))
@@ -765,17 +779,20 @@ pub(crate) fn has_fused_value(ctx: &FnCtx<'_>, id: u32) -> bool {
 }
 
 pub(crate) fn fused_condition(ctx: &FnCtx<'_>, condition: Option<&Expr>) -> bool {
+    fused_record(ctx, condition).is_some()
+}
+
+/// The record of a fused loop, by its condition.
+pub(crate) fn fused_record(ctx: &FnCtx<'_>, condition: Option<&Expr>) -> Option<Record> {
     let Some(Expr::Compare {
         op: CompareOp::Lt,
         right,
         ..
     }) = condition
     else {
-        return false;
+        return None;
     };
-    runtime(right, "arrayRecordForBound")
-        .and_then(|args| args.first())
-        .and_then(mode)
-        .and_then(|id| ctx.array_stack_records.get(&id))
-        .is_some_and(|r| r.fused)
+    let protocol = runtime(right, "arrayRecordForBound")?.first()?;
+    let r = ctx.array_stack_records.get(&mode(protocol)?)?;
+    r.fused.then(|| r.clone())
 }

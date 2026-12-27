@@ -1283,10 +1283,9 @@ pub(crate) fn lower_record_next(
     array: &str,
     index: &str,
     protocol: &str,
-    record: &str,
-    index_slot: &str,
-    value_slot: &str,
+    record: &crate::array_record_stack::Record,
 ) -> Result<(String, String)> {
+    let protocol_idx = ctx.new_block("record.next.protocol");
     let guard = ctx.new_block("record.next.guard");
     let bounds = ctx.new_block("record.next.bounds");
     let unloadable = ctx.new_block("record.next.unloadable");
@@ -1294,6 +1293,7 @@ pub(crate) fn lower_record_next(
     let exhausted = ctx.new_block("record.next.exhausted");
     let cold = ctx.new_cold_block("record.next.cold");
     let merge = ctx.new_block("record.next.merge");
+    let pl = ctx.block_label(protocol_idx);
     let gl = ctx.block_label(guard);
     let bl = ctx.block_label(bounds);
     let ul = ctx.block_label(unloadable);
@@ -1301,7 +1301,9 @@ pub(crate) fn lower_record_next(
     let el = ctx.block_label(exhausted);
     let cl = ctx.block_label(cold);
     let ml = ctx.block_label(merge);
-    ctx.block().cond_br(protocol, &cl, &gl);
+    ctx.block().cond_br(protocol, &pl, &gl);
+    ctx.current_block = protocol_idx;
+    let steps = crate::collection_record::lower_step(ctx, record, &cl, &ml);
     ctx.current_block = guard;
     let bits = ctx.block().bitcast_double_to_i64(array);
     let handle = ctx.block().and(I64, &bits, crate::nanbox::POINTER_MASK_I64);
@@ -1339,28 +1341,31 @@ pub(crate) fn lower_record_next(
     let ep = ctx.block().label.clone();
     ctx.block().br(&ml);
     ctx.current_block = cold;
-    ctx.block().store(DOUBLE, index, index_slot);
+    ctx.block().store(DOUBLE, index, &record.fields[2]);
     let done = ctx.block().call(
         DOUBLE,
         "js_array_record_stack_dispatch",
-        &[(crate::types::PTR, record), (I32, "6")],
+        &[(crate::types::PTR, &record.base), (I32, "6")],
     );
     let bits = ctx.block().bitcast_double_to_i64(&done);
     let cold_ready = ctx
         .block()
         .icmp_eq(I64, &bits, crate::nanbox::TAG_FALSE_I64);
-    let cold_value = ctx.block().load_volatile(DOUBLE, value_slot);
-    ctx.block().store_volatile(DOUBLE, &absent, value_slot);
+    let cold_value = ctx.block().load_volatile(DOUBLE, &record.fields[5]);
+    ctx.block()
+        .store_volatile(DOUBLE, &absent, &record.fields[5]);
     let cp = ctx.block().label.clone();
     ctx.block().br(&ml);
     ctx.current_block = merge;
-    let value = ctx.block().phi(
-        DOUBLE,
-        &[(&fast_value, &fp), (&absent, &ep), (&cold_value, &cp)],
-    );
-    let ready = ctx
-        .block()
-        .phi(I1, &[("true", &fp), ("false", &ep), (&cold_ready, &cp)]);
+    let mut values: Vec<(&str, &str)> =
+        vec![(&fast_value, &fp), (&absent, &ep), (&cold_value, &cp)];
+    let mut readies: Vec<(&str, &str)> = vec![("true", &fp), ("false", &ep), (&cold_ready, &cp)];
+    for step in &steps {
+        values.push((&step.value, &step.pred));
+        readies.push((step.ready, &step.pred));
+    }
+    let value = ctx.block().phi(DOUBLE, &values);
+    let ready = ctx.block().phi(I1, &readies);
     Ok((value, ready))
 }
 #[cfg(test)]
