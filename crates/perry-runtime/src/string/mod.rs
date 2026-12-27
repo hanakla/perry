@@ -227,13 +227,12 @@ pub(crate) use compare::{
 };
 pub use concat::{
     js_string_add_value, js_string_append_chain, js_string_concat, js_string_concat_box,
-    js_string_concat_chain, js_string_concat_value, js_value_add_string, js_value_concat_string,
-    scan_concat_memo_roots, scan_concat_memo_roots_mut,
+    js_string_concat_value, js_value_add_string, js_value_concat_string, scan_concat_memo_roots,
+    scan_concat_memo_roots_mut,
 };
-pub use concat_parts::{
-    js_string_concat_lit_value_box, js_string_concat_parts, js_string_concat_parts_2,
-    js_string_concat_parts_3, js_string_concat_parts_4, js_string_concat_parts_5,
-};
+#[cfg(test)]
+use concat_parts::concat_values;
+pub use concat_parts::{js_string_concat_lit_value_box, js_string_concat_parts};
 pub use concat_site::{CONCAT_SITE_SLOTS, js_string_concat_site_value};
 pub(crate) use format::ascii_char_string;
 pub(crate) use format::js_format_f64;
