@@ -21,7 +21,7 @@ use crate::expr::{
     FnCtx, current_closure_ptr_value, emit_root_nanbox_store_on_block, lower_expr,
     nanbox_string_inline, operand_keeps_string, unbox_str_handle,
 };
-use crate::types::{DOUBLE, I1, I32, I64};
+use crate::types::{DOUBLE, I1, I8, I32, I64};
 
 use crate::rooting::{
     EmittedValue, Repr, RootedGroup, operand_may_collect, with_operands_rooted, with_rooted_group,
@@ -212,8 +212,7 @@ pub(crate) fn lower_string_self_append(
         blk.cond_br(&grows, &append_label, &other_label);
 
         ctx.current_block = append_idx;
-        let operands = [lhs.clone(), value.clone()].map(ConcatPartArg::Value);
-        let appended = emit_operand_slots_call(ctx, "js_string_append_chain", &operands);
+        let appended = emit_append_to_heap_string(ctx, &lhs, &value);
         let append_pred = ctx.block().label.clone();
         ctx.block().br(&merge_label);
 
@@ -235,6 +234,85 @@ pub(crate) fn lower_string_self_append(
         target.store(ctx, &result)?;
         Ok(result)
     })
+}
+
+/// `lhs`, a heap string, with `value`, a string or a number, behind it. The
+/// text of an inline ASCII string is one store when `lhs` has one owner and
+/// room, which is most of a loop that adds characters or short words.
+fn emit_append_to_heap_string(ctx: &mut FnCtx<'_>, lhs: &str, value: &str) -> String {
+    use crate::nanbox::POINTER_MASK_I64;
+    // The offsets of `StringHeader`, and the longest text that can grow here
+    // without the check of the length limit.
+    const BYTE_LEN: &str = "4";
+    const CAPACITY: &str = "8";
+    const REFCOUNT: &str = "12";
+    const FLAGS: &str = "16";
+    const TEXT: &str = "20";
+    const LONGEST: &str = "268435456";
+    // `STRING_FLAG_HAS_LONE_SURROGATES | STRING_FLAG_WTF8_VALIDATED`: the flags
+    // that hold when plain ASCII text is added.
+    const KEPT_FLAGS: &str = "5";
+
+    let owner_idx = ctx.new_block("strapp.short");
+    let store_idx = ctx.new_block("strapp.store");
+    let call_idx = ctx.new_block("strapp.call");
+    let done_idx = ctx.new_block("strapp.done");
+    let owner_label = ctx.block_label(owner_idx);
+    let store_label = ctx.block_label(store_idx);
+    let call_label = ctx.block_label(call_idx);
+    let done_label = ctx.block_label(done_idx);
+
+    let (short, is_short) = crate::expr::short_string::emit_inline_ascii_test(ctx, value);
+    ctx.block().cond_br(&is_short, &owner_label, &call_label);
+
+    ctx.current_block = owner_idx;
+    let blk = ctx.block();
+    let lhs_bits = blk.bitcast_double_to_i64(lhs);
+    let handle = blk.and(I64, &lhs_bits, POINTER_MASK_I64);
+    let header = blk.inttoptr(I64, &handle);
+    let field = |ctx: &mut FnCtx<'_>, offset: &str| {
+        let at = ctx.block().gep(I8, &header, &[(I64, offset)]);
+        (ctx.block().load(I32, &at), at)
+    };
+    let (refcount, _) = field(ctx, REFCOUNT);
+    let (byte_len, byte_len_at) = field(ctx, BYTE_LEN);
+    let (capacity, _) = field(ctx, CAPACITY);
+    let blk = ctx.block();
+    let owned = blk.icmp_eq(I32, &refcount, "1");
+    // The store writes eight bytes.
+    let end = blk.add(I32, &byte_len, "8");
+    let fits = blk.icmp_ule(I32, &end, &capacity);
+    let is_small = blk.icmp_ult(I32, &byte_len, LONGEST);
+    let ok = blk.and(I1, &owned, &fits);
+    let ok = blk.and(I1, &ok, &is_small);
+    blk.cond_br(&ok, &store_label, &call_label);
+
+    ctx.current_block = store_idx;
+    let (units, units_at) = field(ctx, "0");
+    let (flags, flags_at) = field(ctx, FLAGS);
+    let blk = ctx.block();
+    let text = blk.gep(I8, &header, &[(I64, TEXT)]);
+    let from = blk.zext(I32, &byte_len, I64);
+    let free = blk.gep(I8, &text, &[(I64, &from)]);
+    blk.store_aligned(I64, &short.payload, &free, 1);
+    let added = blk.trunc(I64, &short.len, I32);
+    let byte_len = blk.add(I32, &byte_len, &added);
+    blk.store(I32, &byte_len, &byte_len_at);
+    let units = blk.add(I32, &units, &added);
+    blk.store(I32, &units, &units_at);
+    let flags = blk.and(I32, &flags, KEPT_FLAGS);
+    blk.store(I32, &flags, &flags_at);
+    blk.br(&done_label);
+
+    ctx.current_block = call_idx;
+    let operands = [lhs, value].map(|operand| ConcatPartArg::Value(operand.to_string()));
+    let called = emit_operand_slots_call(ctx, "js_string_append_chain", &operands);
+    let call_pred = ctx.block().label.clone();
+    ctx.block().br(&done_label);
+
+    ctx.current_block = done_idx;
+    ctx.block()
+        .phi(DOUBLE, &[(lhs, &store_label), (&called, &call_pred)])
 }
 
 /// The length of the heap string in `value`; 0 for any other value.
