@@ -79,8 +79,8 @@ pub(crate) use registry::{
 #[cfg(feature = "native-host-objects")]
 pub(crate) use dispatch::rebind_explicit_this;
 pub(crate) use dispatch::{
-    bound_function_args, bound_function_lazy_name, bound_function_length, bound_length_of,
-    bound_method_source_func_ptr, coerce_call_this, reify_function_method_value,
+    bind_loop_callback, bound_function_args, bound_function_lazy_name, bound_function_length,
+    bound_length_of, bound_method_source_func_ptr, coerce_call_this, reify_function_method_value,
     reset_throw_not_callable_counter,
 };
 pub(crate) use dispatch::{

@@ -1979,13 +1979,13 @@ fn js_set_foreach_impl(
     if set.is_null() || unsafe { (*set).size } == 0 {
         return;
     }
-    let direct_callback = crate::closure::DirectCall3::resolve_value(callback, this_arg);
     let scope = crate::gc::RuntimeHandleScope::new();
     let set_handle = scope.root_raw_const_ptr(set);
-    let callback_handle = scope.root_nanbox_f64(callback);
     let this_handle = scope.root_nanbox_f64(this_arg);
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
+    let (callback, enters_body) = crate::closure::bind_loop_callback(callback, this_arg);
+    let callback_handle = scope.root_nanbox_f64(callback);
     set_foreach_enter(set);
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
@@ -2039,9 +2039,9 @@ fn js_set_foreach_impl(
                 }
                 continue;
             }
-            if let Some(direct) = &direct_callback {
+            if enters_body {
                 let closure = crate::value::JSValue::from_bits(cb.to_bits()).as_pointer();
-                direct.call(closure, this_v, value, value, set_value);
+                crate::closure::js_closure_call3(closure, this_v, value, value, set_value);
                 continue;
             }
             let args = [value, value, set_value];

@@ -3348,15 +3348,15 @@ fn js_map_foreach_impl(
     if !map_foreach_is_active(map) {
         unsafe { compact_if_holey(map as *mut MapHeader) };
     }
-    let direct_callback = crate::closure::DirectCall3::resolve_value(callback, this_arg);
     let scope = crate::gc::RuntimeHandleScope::new();
     let map_handle = scope.root_raw_const_ptr(map);
-    let callback_handle = scope.root_nanbox_f64(callback);
     let this_handle = scope.root_nanbox_f64(this_arg);
     // When a subclass instance is the observable receiver, root it too so it
     // survives a GC triggered inside the callback.
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
+    let (callback, enters_body) = crate::closure::bind_loop_callback(callback, this_arg);
+    let callback_handle = scope.root_nanbox_f64(callback);
     map_foreach_enter(map);
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
@@ -3413,9 +3413,9 @@ fn js_map_foreach_impl(
                 }
                 continue;
             }
-            if let Some(direct) = &direct_callback {
+            if enters_body {
                 let closure = crate::value::JSValue::from_bits(cb.to_bits()).as_pointer();
-                direct.call(closure, this_v, value, key, map_value);
+                crate::closure::js_closure_call3(closure, this_v, value, key, map_value);
                 continue;
             }
             let args = [value, key, map_value];
