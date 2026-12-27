@@ -15,8 +15,10 @@
 //! 2. **Replacement: the own slot.** A key the shape already holds is
 //!    overwritten in place when no own descriptor covers it.
 //!
+//! A receiver whose keys live in an overflow answers from it the same way.
+//!
 //! Anything else (no edge yet, an own accessor or non-default attributes for
-//! the key, a non-extensible, exotic or dictionary receiver) is `None`, and
+//! the key, a non-extensible or exotic receiver) is `None`, and
 //! the caller runs the general definition, which also teaches the lattice the
 //! edge for the next object of this shape.
 //!
@@ -46,73 +48,36 @@ pub(crate) unsafe fn define_own_data_from_shape(
         return None;
     }
     let obj = addr as *mut ObjectHeader;
-    // Replacement is already answered by an ordinary all-default shape.
-    // Reuse the named store's own-slot proof before probing a key-ADD edge:
-    // the latter cannot answer an overwrite and was doing its full key
-    // interning, transition and receiver checks first on every literal tail.
-    let id = (*obj).shape_word();
+    let word = (*obj).shape_word();
     // Declared class fields commonly CREATE; retain their key-add-first
     // admission instead of scanning all preceding own keys at each birth.
     let record = if (*obj).class_id == 0
-        && id.wrapping_sub(super::shapes::SHAPE_ID_BASE) < crate::codegen_abi::LAYOUT_RECORD_SPAN
+        && word.wrapping_sub(super::shapes::SHAPE_ID_BASE) < crate::codegen_abi::LAYOUT_RECORD_SPAN
     {
         // `obj`'s own header word: the receiver carries its row.
-        super::shapes::shape_record_of_receiver(id)
+        super::shapes::shape_record_of_receiver(word)
     } else {
         None
     };
-    if let Some(record) = record {
-        if record.kind_is(super::shapes::ShapeObjectKind::Ordinary)
-            && record.summary() == 0
-            && record.proto_id() == super::shapes::PROTO_ID_DEFAULT
-            && record.logical_key_count() != 0
+    // A stored key keeps its attributes, so only a receiver whose own keys
+    // all have the ones a definition gives may take a store for it.
+    let plain = match record {
+        Some(record) => record.summary() == 0,
+        None => {
+            let table = super::overflow::table(obj);
+            (*obj).class_id == 0
+                && !table.is_null()
+                && (*table).summary & u32::from(super::key_attrs::SUMMARY_KEY_BITS) == 0
+        }
+    };
+    if plain {
+        if let Some(stored) =
+            super::shapes::layout_probe::define_plain_data(obj, key_value.to_bits(), value)
         {
-            if let Some(slot) = record.plain_own_identity_slot(key_value.to_bits()) {
-                if super::shape_store::store_proven_own_slot(obj, record, slot as usize, value) {
-                    return Some(value);
-                }
-            }
+            return Some(stored);
         }
     }
     define_other(obj_value, key_value, value, record)
-}
-
-/// CreateDataProperty of a key `obj_value` does not hold as an own property,
-/// which the caller knows (a spread into a literal that held no key when the
-/// copy began, from a source whose key list names each key once): step 1,
-/// the creation through the learned key-add edge, without the own-key
-/// searches that answer a replacement. A creation the edge does not answer
-/// takes [`define_own_data_from_shape`], which asks every question.
-pub(crate) unsafe fn define_own_data_absent(
-    obj_value: f64,
-    key_value: f64,
-    value: f64,
-) -> Option<f64> {
-    let bits = obj_value.to_bits();
-    if bits & !crate::value::POINTER_MASK != crate::value::POINTER_TAG
-        || !crate::value::addr_class::is_above_handle_band(
-            (bits & crate::value::POINTER_MASK) as usize,
-        )
-    {
-        return None;
-    }
-    let (mut obj_value, mut value) = (obj_value, value);
-    if let Some(key) = super::store_key::interned_key_for_store(key_value) {
-        let obj = (bits & crate::value::POINTER_MASK) as *mut ObjectHeader;
-        let mut refreshed: Option<(f64, f64, f64)> = None;
-        if let Some(stored) = super::object_set_field_by_name_transition_chain_proven_value(
-            obj,
-            key,
-            value,
-            &mut refreshed,
-        ) {
-            return Some(stored);
-        }
-        if let Some((o, _, v)) = refreshed {
-            (obj_value, value) = (o, v);
-        }
-    }
-    define_own_data_from_shape(obj_value, key_value, value)
 }
 
 #[cold]

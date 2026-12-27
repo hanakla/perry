@@ -111,30 +111,17 @@ pub(super) unsafe fn object_assign_set_string_key(
 }
 
 /// CopyDataProperties' store: `CreateDataPropertyOrThrow(target, key, v)` on
-/// the fresh object of a spread literal. The prototype chain is never asked;
-/// the receiver shape answers the common case (`define_own_data`). When
-/// nothing can intercept a write for the key, `[[Set]]` performs this exact
-/// definition and is the path that teaches the lattice its key-add edge;
-/// otherwise the general definition runs.
+/// the fresh object of a spread literal.
 pub(crate) unsafe fn object_define_string_key(
     target: *mut ObjectHeader,
     key_ptr: *const crate::StringHeader,
     value_f64: f64,
 ) {
-    let target_value = crate::value::js_nanbox_pointer(target as i64);
-    let key_value = f64::from_bits(JSValue::string_ptr(key_ptr as *mut _).bits());
-    if super::define_own_data::define_own_data_from_shape(target_value, key_value, value_f64)
-        .is_some()
-    {
-        return;
-    }
-    if !super::descriptor_state::plain_data_write_may_intercept(target as usize, 0, key_value) {
-        js_object_set_field_by_name(target, key_ptr, value_f64);
-        return;
-    }
-    if !crate::proxy::create_data_property(target_value, key_value, value_f64) {
-        crate::collection_iter::throw_type_error("Cannot define property on object literal");
-    }
+    super::js_object_literal_define(
+        crate::value::js_nanbox_pointer(target as i64),
+        crate::value::js_nanbox_string(key_ptr as i64),
+        value_f64,
+    );
 }
 
 /// Copy a plain source whose SHAPE answers CopyDataProperties' questions:
@@ -162,12 +149,6 @@ unsafe fn copy_positional_source(
         PositionalPlan::NoKeys => return true,
         PositionalPlan::Keys(keys, count, hide) => (keys, count, hide),
     };
-    // A spread into a literal that held no key when the copy began: the
-    // source's list names each key once, so every key is a creation and the
-    // target is never searched for it.
-    let target_keyless = define
-        && !target_is_array
-        && tgt_h.with_const_ptr::<ObjectHeader, _>(|t| target_holds_no_key(t));
     let scope = crate::gc::RuntimeHandleScope::new();
     let keys_h = scope.root_raw_mut_ptr(keys);
     for i in 0..key_count {
@@ -188,12 +169,7 @@ unsafe fn copy_positional_source(
             && !target_is_array
             && tgt_h.with_mut_ptr::<ObjectHeader, _>(|target| {
                 let target = crate::value::js_nanbox_pointer(target as i64);
-                if target_keyless {
-                    super::define_own_data::define_own_data_absent(target, key_f64, value)
-                } else {
-                    super::define_own_data::define_own_data_from_shape(target, key_f64, value)
-                }
-                .is_some()
+                super::define_own_data::define_own_data_from_shape(target, key_f64, value).is_some()
             })
         {
             continue;
@@ -220,13 +196,6 @@ unsafe fn copy_positional_source(
         });
     }
     true
-}
-
-/// Does `target`, an ordinary object, hold no own key: a shape with an empty
-/// key list and no overflow table?
-unsafe fn target_holds_no_key(target: *const ObjectHeader) -> bool {
-    !super::overflow::has_overflow(target)
-        && super::shapes::object_shape_record(target).is_some_and(|r| r.logical_key_count() == 0)
 }
 
 /// What [`positional_source_plan`] proves about a source.
