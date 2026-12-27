@@ -94,7 +94,9 @@ fn apply_lexical(
         return;
     }
     let last_decl = decl.values().map(|(index, _)| *index).max().unwrap_or(0);
-    drop_needless_checks(module, facts, &decl, reach);
+    if false {
+        drop_needless_checks(module, facts, &decl, reach);
+    }
 
     for (index, stmt) in module.init.iter_mut().enumerate() {
         if index > last_decl {
