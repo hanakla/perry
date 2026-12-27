@@ -858,6 +858,13 @@ pub(super) unsafe fn dispatch_primitive(
     // bits classify as `is_number()` (top16 outside the tagged range).
     {
         let top16 = raw_bits >> 48;
+        if top16 == 0 && raw_bits >= 0x10000 {
+            crate::reach_marks::hit(
+                "dispatch_primitive, bare word",
+                object,
+                method_name.as_bytes(),
+            );
+        }
         // #10694: a raw word must be allocator-owned before the brand read.
         if top16 == 0 && raw_bits >= 0x10000 && crate::buffer::header_is_owned(raw_bits as usize) {
             let addr = raw_bits as usize;

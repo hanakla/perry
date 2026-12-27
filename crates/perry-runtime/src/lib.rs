@@ -204,6 +204,7 @@ pub mod buffer;
 mod build_stamp;
 pub(crate) mod dyn_eval_hooks;
 pub mod feature_hooks;
+pub(crate) mod reach_marks;
 /// The layout facts generated code bakes in (`perry-abi`).
 pub use perry_abi as codegen_abi;
 /// The array-type predicates, defined once in `perry_abi::array_type`.

@@ -247,6 +247,11 @@ unsafe fn dispatch_map_set_installed(
             && crate::value::addr_class::is_above_handle_band(raw_bits as usize)
             && (raw_bits >> 48) == 0
         {
+            crate::reach_marks::hit(
+                "dispatch_map_set, bare word",
+                object,
+                method_name.as_bytes(),
+            );
             raw_bits as usize
         } else {
             0
@@ -381,6 +386,7 @@ unsafe fn dispatch_map_set_installed(
             // numeric read/write/search/swap method family through
             // `crate::buffer` helpers.
             if crate::buffer::is_registered_buffer(check_ptr) {
+                crate::reach_marks::hit("dispatch_map_set, Buffer", object, method_name.as_bytes());
                 return Some(dispatch_buffer_method(
                     check_ptr,
                     method_name,
@@ -419,6 +425,7 @@ pub(super) unsafe fn dispatch_raw_pointer(
         && crate::value::addr_class::is_above_handle_band(raw_bits as usize)
         && (raw_bits >> 48) == 0
     {
+        crate::reach_marks::hit("dispatch_raw_pointer", object, method_name.as_bytes());
         // Looks like a raw heap pointer — re-wrap as POINTER_TAG and retry
         let reboxed = f64::from_bits(0x7FFD_0000_0000_0000u64 | raw_bits);
         let reboxed_jsval = JSValue::from_bits(reboxed.to_bits());

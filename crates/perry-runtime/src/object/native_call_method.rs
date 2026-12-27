@@ -1182,6 +1182,7 @@ unsafe fn native_call_method_tower_keyed(
     }
     // The name is validated once; the arms below ask for its text again.
     key.text = key.text();
+    crate::reach_marks::entry();
     // The three arms below answer for a heap cell only.
     let is_cell = JSValue::from_bits(object.to_bits()).is_pointer();
     // An own member of a native namespace (`process.cwd()` on a value): one
@@ -1309,6 +1310,9 @@ unsafe fn native_call_method_tower_keyed(
     // #7769: borrowed, not owned. Codegen interns every method name as valid
     // UTF-8 rodata, so the `Cow` is `Borrowed` on every real dispatch and the
     // `into_owned()` this replaced was a `malloc`/`memcpy`/`free` per call.
+    if key.text.is_none() {
+        crate::reach_marks::hit("second path of an invalid UTF-8 name", object, key.bytes);
+    }
     let method_name_cow = if method_name_ptr.is_null() || method_name_len == 0 {
         std::borrow::Cow::Borrowed("")
     } else if let Some(name) = key.text {
@@ -2679,6 +2683,13 @@ unsafe fn call_invalid_utf8_method_exact(
     let name_bytes = std::slice::from_raw_parts(method_name_ptr.cast::<u8>(), method_name_len);
     if std::str::from_utf8(name_bytes).is_ok() {
         return None;
+    }
+    if canonicalize_bare_gc_receiver(receiver).to_bits() != receiver.to_bits() {
+        crate::reach_marks::hit(
+            "bare receiver of an invalid UTF-8 name",
+            receiver,
+            name_bytes,
+        );
     }
     // Keep a stable copy before rooting/allocating anything; the source pointer
     // can refer to storage owned by a moving JS string.

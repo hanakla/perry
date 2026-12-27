@@ -115,6 +115,7 @@ pub(super) unsafe fn canonicalize_bare_gc_receiver(object: f64) -> f64 {
         return object;
     }
     let addr = bits as usize;
+    crate::reach_marks::bare(addr, bare_word_has_an_owner(addr));
     if !bare_word_has_an_owner(addr) {
         return object;
     }
