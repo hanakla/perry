@@ -3349,6 +3349,8 @@ fn js_map_foreach_impl(
     let collection_handle = scope.root_nanbox_f64(collection_override);
     let direct = crate::closure::DirectCall3::resolve_value(callback, this_arg);
     map_foreach_enter(map);
+    let cb = callback_handle.get_nanbox_f64();
+    let this_v = crate::closure::JsThis::from_f64(this_handle.get_nanbox_f64());
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
     #[cfg(feature = "native-host-objects")]
@@ -3385,8 +3387,6 @@ fn js_map_foreach_impl(
                 continue;
             }
             let args = [value, key, map_value];
-            let cb = callback_handle.get_nanbox_f64();
-            let this_v = crate::closure::JsThis::from_f64(this_handle.get_nanbox_f64());
             #[cfg(feature = "native-host-objects")]
             if host_callbacks {
                 if let Err(reason) =
