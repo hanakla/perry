@@ -29,6 +29,19 @@ pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -
     {
         return js_string_concat_parts(parts, n);
     }
+    // Measurement only: the first literal says after which step to stop.
+    if slots[1].is_literal() {
+        match unsafe { *(slots[1].word as *const u8) } {
+            1 => return f64::from_bits(slots[0].word),
+            2 => {
+                let mut scratch = [std::mem::MaybeUninit::<u8>::uninit(); 512];
+                let written = unsafe { write_operands(&slots[1..], scratch.as_mut_ptr().cast(), 512) };
+                std::hint::black_box((&scratch, written.map(|w| w.len + w.units)));
+                return f64::from_bits(slots[0].word);
+            }
+            _ => {}
+        }
+    }
     append_in_place(slots)
         .or_else(|| {
             let capacity = with_reserve(total_room(slots)?);
