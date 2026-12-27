@@ -252,7 +252,7 @@ impl DirectCall3 {
     /// enter the body: a class, a Proxy or another exotic callee, a bound
     /// function, a rest or padded call, a method whose captured `this` it
     /// rebinds, or a builtin, whose body has no stack check of its own
-    /// (`stack_guard`).
+    /// (`stack_guard`). Allocates nothing.
     pub(crate) fn resolve_value(callback: f64, this_arg: f64) -> Option<Self> {
         let value = crate::value::JSValue::from_bits(callback.to_bits());
         if cfg!(perry_cteval_runner)
@@ -271,20 +271,8 @@ impl DirectCall3 {
     }
 }
 
-/// The callback of a `forEach` that passes `this_arg` to every call, rooted in
-/// `scope`, and its body when [`DirectCall3::resolve_value`] finds one.
-/// Allocates nothing.
-pub(crate) fn resolve_loop_callback(
-    scope: &crate::gc::RuntimeHandleScope,
-    callback: f64,
-    this_arg: f64,
-) -> (crate::gc::RuntimeHandle<'_>, Option<DirectCall3>) {
-    let direct = DirectCall3::resolve_value(callback, this_arg);
-    (scope.root_nanbox_f64(callback), direct)
-}
-
-/// One call of a callback of [`resolve_loop_callback`], which also returned
-/// `direct`: into that body, else through the general value call.
+/// One call of a `forEach` callback, for which [`DirectCall3::resolve_value`]
+/// returned `direct`: into that body, else through the general value call.
 ///
 /// # Safety
 /// `callback` and `args` are live values.

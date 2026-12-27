@@ -3341,12 +3341,13 @@ fn js_map_foreach_impl(
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let map_handle = scope.root_raw_const_ptr(map);
+    let callback_handle = scope.root_nanbox_f64(callback);
     let this_handle = scope.root_nanbox_f64(this_arg);
     // When a subclass instance is the observable receiver, root it too so it
     // survives a GC triggered inside the callback.
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
-    let (callback, direct) = crate::closure::resolve_loop_callback(&scope, callback, this_arg);
+    let direct = crate::closure::DirectCall3::resolve_value(callback, this_arg);
     map_foreach_enter(map);
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
@@ -3384,7 +3385,7 @@ fn js_map_foreach_impl(
                 continue;
             }
             let args = [value, key, map_value];
-            let cb = callback.get_nanbox_f64();
+            let cb = callback_handle.get_nanbox_f64();
             let this_v = crate::closure::JsThis::from_f64(this_handle.get_nanbox_f64());
             #[cfg(feature = "native-host-objects")]
             if host_callbacks {
