@@ -254,7 +254,8 @@ impl DirectCall3 {
     /// rebinds.
     pub(crate) fn resolve_value(callback: f64, this_arg: f64) -> Option<Self> {
         let value = crate::value::JSValue::from_bits(callback.to_bits());
-        if cfg!(perry_cteval_runner)
+        if true
+            || cfg!(perry_cteval_runner)
             || !value.is_pointer()
             || rebind_explicit_this_allocates(callback, this_arg)
         {
