@@ -8,7 +8,7 @@ use crate::codegen_abi::LayoutWord;
 /// A POINTER value carrying an ordinary-band shape is an ObjectHeader (rule
 /// 3). The slab record supplies both layout and the CopyDataProperties proof.
 #[inline]
-unsafe fn ordinary_shape(value: f64) -> Option<(*const ObjectHeader, u32)> {
+pub(super) unsafe fn ordinary_shape(value: f64) -> Option<(*const ObjectHeader, u32)> {
     let bits = value.to_bits();
     if bits & crate::value::TAG_MASK != crate::value::POINTER_TAG {
         return None;
@@ -100,7 +100,7 @@ unsafe fn fields(object: *const ObjectHeader) -> *const u64 {
 }
 
 #[inline]
-unsafe fn copy_value(object: *mut ObjectHeader, slot: usize, bits: u64) {
+pub(super) unsafe fn copy_value(object: *mut ObjectHeader, slot: usize, bits: u64) {
     let address = fields(object).cast_mut().add(slot);
     if bits & 0x7ff0_0000_0000_0000 != 0x7ff0_0000_0000_0000 {
         // GC_STORE_AUDIT(POINTER_FREE): a finite Number in fresh storage.
@@ -675,7 +675,7 @@ unsafe fn spread_general(prefix: f64, source: f64, tail: u32) -> f64 {
 #[optimize(size)]
 /// `tail` slots past the keys are the result's reserved inline slack: they
 /// are part of its inline bound, as for a keyless birth of that width.
-unsafe fn intern_result(keys: ObjectKeys, rep: u64, tail: u32) -> u32 {
+pub(super) unsafe fn intern_result(keys: ObjectKeys, rep: u64, tail: u32) -> u32 {
     shapes::publish_shape_result(shapes::shape_descriptor_intern_with_rep(
         keys,
         keys.count(),
@@ -706,16 +706,27 @@ fn allocate_fields(count: u32, tail: u32) -> *mut ObjectHeader {
 
 #[inline]
 unsafe fn finish_header(object: *mut ObjectHeader, shape: LayoutWord) -> *mut ObjectHeader {
+    init_header(object, shape);
+    shapes::log_stamped_shape_keys(shape.0);
+    object
+}
+
+/// [`finish_header`] without the marking cycle's log of the shape's keys.
+#[inline(always)]
+pub(super) unsafe fn init_header(
+    object: *mut ObjectHeader,
+    shape: LayoutWord,
+) -> *mut ObjectHeader {
     (*object).class_id = 0;
     super::layout_desc::debug_assert_word_admits(object, 0, shape);
     (*object).parent_class_id = shape.0;
-    shapes::log_stamped_shape_keys(shape.0);
     // GC_STORE_AUDIT(INIT): unpublished fresh object has no metadata.
     *crate::meta_slot_of!(crate::meta_obj_runtime_born!(object)) = ptr::null_mut();
     shapes::store_kind::premark_plain_ordinary(object);
     object
 }
 
+#[inline(always)]
 unsafe fn initialize_slack(object: *mut ObjectHeader, count: usize, width: usize) {
     for slot in count..width {
         // GC_STORE_AUDIT(INIT): untraced birth-width slack is undefined.
