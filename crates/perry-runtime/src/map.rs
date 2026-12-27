@@ -3357,7 +3357,7 @@ fn js_map_foreach_impl(
     let collection_handle = scope.root_nanbox_f64(collection_override);
     let (callback_handle, enters_body) =
         crate::closure::bind_loop_callback(&scope, callback, this_arg);
-    map_foreach_enter(map_handle.get_raw_const_ptr());
+    map_foreach_enter(map);
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
     #[cfg(feature = "native-host-objects")]
