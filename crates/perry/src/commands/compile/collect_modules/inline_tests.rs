@@ -11,7 +11,7 @@ use std::collections::HashSet;
 /// The entry module of `source` after collection.
 fn collected(source: &str, inline_functions: bool) -> perry_hir::Module {
     let dir = tempfile::tempdir().unwrap();
-    let entry = dir.path().join("main.js");
+    let entry = dir.path().join("main.ts");
     std::fs::write(&entry, source).unwrap();
     let mut ctx = CompilationContext::new(dir.path().to_path_buf());
     ctx.entry_canonical = Some(entry.canonicalize().unwrap());
@@ -62,4 +62,45 @@ fn without_call_inlining_the_inliners_other_passes_still_run() {
         let init = format!("{:?}", collected(source, inline).init);
         assert!(init.contains("MathImul"), "inline={inline}: {init}");
     }
+}
+
+#[test]
+fn diag_class_reads_before_and_after_the_checks() {
+    const DECLARED: &str =
+        "const t = (f) => { try { return String(f()); } catch (e) { return e.name; } };\n\
+        console.log(t(() => arrow()), t(() => gen()), t(() => plain()));\n\
+        class C { x = 3; }\n\
+        function arrow() { return (() => new C().x)(); }\n\
+        function gen() { return [...(function* () { yield new C().x; })()][0]; }\n\
+        function plain() { return new C().x; }\n";
+    let case = include_str!(
+        "../../../../../../tests/parity/language/class/nested-class-heritage-tdz.ts"
+    );
+    let rest = include_str!("diag_rest.ts");
+    for (label, source) in [("declared", DECLARED), ("case", case), ("rest", rest)] {
+        let mut module = collected(source, true);
+        for stage in ["before", "after"] {
+            println!("#### {label} {stage}");
+            for (index, stmt) in module.init.iter().enumerate() {
+                println!("INIT {index}: {stmt:?}");
+            }
+            for f in &module.functions {
+                println!("FN {} {}: {:?}", f.id, f.name, f.body);
+            }
+            for c in &module.classes {
+                println!(
+                    "CLASS {} extends_name {:?} extends_expr {} native {:?} nested {}",
+                    c.name,
+                    c.extends_name,
+                    c.extends_expr.is_some(),
+                    c.native_extends,
+                    c.is_nested
+                );
+            }
+            if stage == "before" {
+                perry_hir::lower::class_tdz::apply_local(&mut module, false);
+            }
+        }
+    }
+    panic!("dumped");
 }
