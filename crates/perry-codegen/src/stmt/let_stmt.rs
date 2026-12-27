@@ -399,6 +399,8 @@ pub(crate) fn lower_let(
     if let Some(proven) = init.and_then(|expr| {
         crate::lower_call::guarded_call_return_proof(ctx, expr)
             .or_else(|| crate::lower_call::guarded_expr_proof(ctx, expr, ty))
+            // Without the proof about its contents the value keeps its kind.
+            .filter(|proof| ctx.admits_contents_proof(id, proof))
             .or_else(|| crate::type_analysis::proven_type_from_init(ctx, expr))
     }) {
         // A constructor chain that returns a value yields an object that is

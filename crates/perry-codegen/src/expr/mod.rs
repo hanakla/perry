@@ -3128,9 +3128,10 @@ impl<'a> FnCtx<'a> {
     /// both provenance-checked and write-stable.
     /// May binding `id` keep the runtime-derived `proof`?
     ///
-    /// A proof about the CONTENTS of an object (its property types) is
-    /// established once, at the binding; a later `delete`, store or
-    /// `defineProperty` changes a property without touching the binding. Such
+    /// A proof about the CONTENTS of an object (its property types, the types
+    /// of an Array's elements) is established once, at the binding; a later
+    /// `delete`, store, `push` or `defineProperty` changes them without
+    /// touching the binding. Such
     /// a proof is kept only for a binding whose object nothing writes for its
     /// whole life (`collectors::contents_stable_bindings`). A class identity
     /// claims no contents: its field reads are re-checked as declared-only.
@@ -3142,6 +3143,7 @@ impl<'a> FnCtx<'a> {
         if depth > 16 {
             return true;
         }
+        let claims_a_type = |ty: &HirType| !matches!(ty, HirType::Any | HirType::Unknown);
         match ty {
             HirType::Object(_) => true,
             HirType::Named(name) => {
@@ -3151,13 +3153,15 @@ impl<'a> FnCtx<'a> {
                     self.interfaces.contains_key(name)
                 }
             }
-            HirType::Union(variants) | HirType::Tuple(variants) => variants
+            HirType::Union(variants) => variants
                 .iter()
                 .any(|v| self.proof_claims_contents(v, depth + 1)),
-            HirType::Array(element) => self.proof_claims_contents(element, depth + 1),
-            HirType::Generic { base, type_args } if base == "Array" => type_args
-                .iter()
-                .any(|v| self.proof_claims_contents(v, depth + 1)),
+            // An element type says what the Array holds, not what it is.
+            HirType::Tuple(elements) => elements.iter().any(claims_a_type),
+            HirType::Array(element) => claims_a_type(element),
+            HirType::Generic { base, type_args } if base == "Array" => {
+                type_args.iter().any(claims_a_type)
+            }
             _ => false,
         }
     }

@@ -1,0 +1,1 @@
+Fixed: an element of an array that was made from a literal in the same function is no longer taken for a string or a number after something was stored into the array. A `Map` or `Set` that got such an element as a key could crash.

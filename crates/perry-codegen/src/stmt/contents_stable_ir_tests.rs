@@ -65,3 +65,40 @@ fn a_literal_local_nothing_writes_keeps_its_contents_proof() {
         "a deleted property must not keep the number proof: {deleted}"
     );
 }
+
+/// `map.set(names[0], 1)` behind `writes`: whether the key goes to the runtime
+/// as a string that nothing checks.
+fn key_is_a_proven_string(writes: &str) -> bool {
+    let ir = compile(&format!(
+        r#"
+        function wide(list: (string | object)[]): void {{ list[1] = {{}}; }}
+        function read(list: readonly string[]): number {{ return list.length; }}
+        function keys(): number {{
+            const names: string[] = ["a", "b"];
+            const map = new Map<string, number>();
+            {writes}
+            map.set(names[0], 1);
+            return map.size;
+        }}
+        console.log(keys(), wide, read);
+        "#
+    ));
+    let keys = body(&ir, "keys");
+    assert!(keys.contains("@js_map_set"), "{keys}");
+    keys.contains("@js_map_set_string_")
+}
+
+#[test]
+fn an_array_that_is_written_loses_the_proof_of_its_elements() {
+    assert!(key_is_a_proven_string(""));
+    assert!(key_is_a_proven_string("read(names);"));
+    for writes in [
+        "wide(names);",
+        "(names as any)[1] = {};",
+        "names.push(\"c\");",
+        "const other: any = names; other[0] = {};",
+        "Object.defineProperty(names, 0, { get: () => ({}) });",
+    ] {
+        assert!(!key_is_a_proven_string(writes), "{writes}");
+    }
+}
