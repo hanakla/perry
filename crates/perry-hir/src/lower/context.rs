@@ -187,6 +187,7 @@ impl LoweringContext {
                         default: None,
                         decorators: Vec::new(),
                         is_rest: false,
+                        optional: false,
                         arguments_object: None,
                     }],
                     return_type: Type::Any,
@@ -1229,6 +1230,7 @@ impl LoweringContext {
                 default: None,
                 decorators: Vec::new(),
                 is_rest: false,
+                optional: false,
                 arguments_object: None,
             });
             ctor_body.push(Stmt::Expr(Expr::PropertySet {

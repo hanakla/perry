@@ -1385,6 +1385,7 @@ mod compact_read_tests {
                     default: None,
                     decorators: vec![],
                     is_rest: false,
+                    optional: false,
                     arguments_object: None,
                 },
                 Param {
@@ -1395,6 +1396,7 @@ mod compact_read_tests {
                     default: None,
                     decorators: vec![],
                     is_rest: false,
+                    optional: false,
                     arguments_object: None,
                 },
             ],
