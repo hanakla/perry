@@ -215,6 +215,7 @@ pub unsafe extern "C-unwind" fn js_bm_add1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if set_ok(recv) {
         return boxed_ptr(crate::set::js_set_add(raw(recv).cast(), a0).cast());
     }
@@ -239,6 +240,7 @@ pub unsafe extern "C-unwind" fn js_bm_at0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_at0(recv);
     }
@@ -256,6 +258,7 @@ pub unsafe extern "C-unwind" fn js_bm_at1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_at1(recv, a0);
     }
@@ -275,6 +278,7 @@ pub unsafe extern "C-unwind" fn js_bm_charAt0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_charAt0(recv);
     }
@@ -292,6 +296,7 @@ pub unsafe extern "C-unwind" fn js_bm_charAt1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_charAt1(recv, a0);
     }
@@ -308,6 +313,7 @@ pub unsafe extern "C-unwind" fn js_bm_charCodeAt0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_charCodeAt0(recv);
     }
@@ -325,6 +331,7 @@ pub unsafe extern "C-unwind" fn js_bm_charCodeAt1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_charCodeAt1(recv, a0);
     }
@@ -341,6 +348,7 @@ pub unsafe extern "C-unwind" fn js_bm_codePointAt0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_codePointAt0(recv);
     }
@@ -358,6 +366,7 @@ pub unsafe extern "C-unwind" fn js_bm_codePointAt1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_codePointAt1(recv, a0);
     }
@@ -374,6 +383,7 @@ pub unsafe extern "C-unwind" fn js_bm_concat0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_concat0(recv);
     }
@@ -391,6 +401,7 @@ pub unsafe extern "C-unwind" fn js_bm_concat1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_concat1(recv, a0);
     }
@@ -409,6 +420,7 @@ pub unsafe extern "C-unwind" fn js_bm_concat2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_concat2(recv, a0, a1);
     }
@@ -426,6 +438,7 @@ pub unsafe extern "C-unwind" fn js_bm_delete1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if map_ok(recv) {
         return boolean(crate::map::js_map_delete(raw(recv).cast(), a0) != 0);
     }
@@ -459,6 +472,7 @@ pub unsafe extern "C-unwind" fn js_bm_endsWith0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_endsWith0(recv);
     }
@@ -476,6 +490,7 @@ pub unsafe extern "C-unwind" fn js_bm_endsWith1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_endsWith1(recv, a0);
     }
@@ -494,6 +509,7 @@ pub unsafe extern "C-unwind" fn js_bm_endsWith2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_endsWith2(recv, a0, a1);
     }
@@ -510,6 +526,7 @@ pub unsafe extern "C-unwind" fn js_bm_entries0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_entries0(recv);
     }
@@ -527,6 +544,7 @@ pub unsafe extern "C-unwind" fn js_bm_every1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_every1(recv, a0);
     }
@@ -545,6 +563,7 @@ pub unsafe extern "C-unwind" fn js_bm_filter1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_filter1(recv, a0);
     }
@@ -562,6 +581,7 @@ pub unsafe extern "C-unwind" fn js_bm_find1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_find1(recv, a0);
     }
@@ -579,6 +599,7 @@ pub unsafe extern "C-unwind" fn js_bm_findIndex1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_findIndex1(recv, a0);
     }
@@ -596,6 +617,7 @@ pub unsafe extern "C-unwind" fn js_bm_findLast1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_findLast1(recv, a0);
     }
@@ -613,6 +635,7 @@ pub unsafe extern "C-unwind" fn js_bm_findLastIndex1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_findLastIndex1(recv, a0);
     }
@@ -629,6 +652,7 @@ pub unsafe extern "C-unwind" fn js_bm_flat0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_flat0(recv);
     }
@@ -646,6 +670,7 @@ pub unsafe extern "C-unwind" fn js_bm_flatMap1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_flatMap1(recv, a0);
     }
@@ -663,6 +688,7 @@ pub unsafe extern "C-unwind" fn js_bm_forEach1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_forEach1(recv, a0);
     }
@@ -680,6 +706,7 @@ pub unsafe extern "C-unwind" fn js_bm_get1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if map_ok(recv) {
         return crate::map::js_map_get_proven(raw(recv).cast(), a0);
     }
@@ -701,6 +728,7 @@ pub unsafe extern "C-unwind" fn js_bm_has1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if map_ok(recv) {
         return boolean(crate::map::js_map_has_proven(raw(recv).cast(), a0));
     }
@@ -734,6 +762,7 @@ pub unsafe extern "C-unwind" fn js_bm_includes0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_includes0(recv);
     }
@@ -751,6 +780,7 @@ pub unsafe extern "C-unwind" fn js_bm_includes1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_includes1(recv, a0);
     }
@@ -772,6 +802,7 @@ pub unsafe extern "C-unwind" fn js_bm_includes2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_includes2(recv, a0, a1);
     }
@@ -791,6 +822,7 @@ pub unsafe extern "C-unwind" fn js_bm_indexOf0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_indexOf0(recv);
     }
@@ -808,6 +840,7 @@ pub unsafe extern "C-unwind" fn js_bm_indexOf1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_indexOf1(recv, a0);
     }
@@ -829,6 +862,7 @@ pub unsafe extern "C-unwind" fn js_bm_indexOf2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_indexOf2(recv, a0, a1);
     }
@@ -848,6 +882,7 @@ pub unsafe extern "C-unwind" fn js_bm_join0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_join0(recv);
     }
@@ -865,6 +900,7 @@ pub unsafe extern "C-unwind" fn js_bm_join1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_join1(recv, a0);
     }
@@ -881,6 +917,7 @@ pub unsafe extern "C-unwind" fn js_bm_keys0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_keys0(recv);
     }
@@ -897,6 +934,7 @@ pub unsafe extern "C-unwind" fn js_bm_lastIndexOf0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_lastIndexOf0(recv);
     }
@@ -914,6 +952,7 @@ pub unsafe extern "C-unwind" fn js_bm_lastIndexOf1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_lastIndexOf1(recv, a0);
     }
@@ -935,6 +974,7 @@ pub unsafe extern "C-unwind" fn js_bm_lastIndexOf2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_lastIndexOf2(recv, a0, a1);
     }
@@ -954,6 +994,7 @@ pub unsafe extern "C-unwind" fn js_bm_localeCompare0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_localeCompare0(recv);
     }
@@ -971,6 +1012,7 @@ pub unsafe extern "C-unwind" fn js_bm_localeCompare1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_localeCompare1(recv, a0);
     }
@@ -988,6 +1030,7 @@ pub unsafe extern "C-unwind" fn js_bm_map1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_map1(recv, a0);
     }
@@ -1004,6 +1047,7 @@ pub unsafe extern "C-unwind" fn js_bm_match0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_match0(recv);
     }
@@ -1021,6 +1065,7 @@ pub unsafe extern "C-unwind" fn js_bm_match1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_match1(recv, a0);
     }
@@ -1037,6 +1082,7 @@ pub unsafe extern "C-unwind" fn js_bm_matchAll0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_matchAll0(recv);
     }
@@ -1054,6 +1100,7 @@ pub unsafe extern "C-unwind" fn js_bm_matchAll1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_matchAll1(recv, a0);
     }
@@ -1070,6 +1117,7 @@ pub unsafe extern "C-unwind" fn js_bm_normalize0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_normalize0(recv);
     }
@@ -1087,6 +1135,7 @@ pub unsafe extern "C-unwind" fn js_bm_normalize1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_normalize1(recv, a0);
     }
@@ -1104,6 +1153,7 @@ pub unsafe extern "C-unwind" fn js_bm_padEnd1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_padEnd1(recv, a0);
     }
@@ -1122,6 +1172,7 @@ pub unsafe extern "C-unwind" fn js_bm_padEnd2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_padEnd2(recv, a0, a1);
     }
@@ -1139,6 +1190,7 @@ pub unsafe extern "C-unwind" fn js_bm_padStart1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_padStart1(recv, a0);
     }
@@ -1157,6 +1209,7 @@ pub unsafe extern "C-unwind" fn js_bm_padStart2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_padStart2(recv, a0, a1);
     }
@@ -1173,6 +1226,7 @@ pub unsafe extern "C-unwind" fn js_bm_pop0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return crate::array::js_array_pop_f64(raw(recv).cast());
     }
@@ -1191,6 +1245,7 @@ pub unsafe extern "C-unwind" fn js_bm_push1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return array_push(recv, &[a0]);
     }
@@ -1208,6 +1263,7 @@ pub unsafe extern "C-unwind" fn js_bm_reduce1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_reduce1(recv, a0);
     }
@@ -1226,6 +1282,7 @@ pub unsafe extern "C-unwind" fn js_bm_reduce2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_reduce2(recv, a0, a1);
     }
@@ -1243,6 +1300,7 @@ pub unsafe extern "C-unwind" fn js_bm_reduceRight1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_reduceRight1(recv, a0);
     }
@@ -1261,6 +1319,7 @@ pub unsafe extern "C-unwind" fn js_bm_reduceRight2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_reduceRight2(recv, a0, a1);
     }
@@ -1278,6 +1337,7 @@ pub unsafe extern "C-unwind" fn js_bm_repeat1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_repeat1(recv, a0);
     }
@@ -1294,6 +1354,7 @@ pub unsafe extern "C-unwind" fn js_bm_replace0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_replace0(recv);
     }
@@ -1311,6 +1372,7 @@ pub unsafe extern "C-unwind" fn js_bm_replace1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_replace1(recv, a0);
     }
@@ -1329,6 +1391,7 @@ pub unsafe extern "C-unwind" fn js_bm_replace2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_replace2(recv, a0, a1);
     }
@@ -1345,6 +1408,7 @@ pub unsafe extern "C-unwind" fn js_bm_replaceAll0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_replaceAll0(recv);
     }
@@ -1362,6 +1426,7 @@ pub unsafe extern "C-unwind" fn js_bm_replaceAll1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_replaceAll1(recv, a0);
     }
@@ -1380,6 +1445,7 @@ pub unsafe extern "C-unwind" fn js_bm_replaceAll2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_replaceAll2(recv, a0, a1);
     }
@@ -1396,6 +1462,7 @@ pub unsafe extern "C-unwind" fn js_bm_search0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_search0(recv);
     }
@@ -1413,6 +1480,7 @@ pub unsafe extern "C-unwind" fn js_bm_search1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_search1(recv, a0);
     }
@@ -1431,6 +1499,7 @@ pub unsafe extern "C-unwind" fn js_bm_set2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if map_ok(recv) {
         return boxed_ptr(crate::map::js_map_set_proven(raw(recv).cast(), a0, a1).cast());
     }
@@ -1455,6 +1524,7 @@ pub unsafe extern "C-unwind" fn js_bm_shift0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_shift0(recv);
     }
@@ -1471,6 +1541,7 @@ pub unsafe extern "C-unwind" fn js_bm_slice0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_slice0(recv);
     }
@@ -1488,6 +1559,7 @@ pub unsafe extern "C-unwind" fn js_bm_slice1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_slice1(recv, a0);
     }
@@ -1509,6 +1581,7 @@ pub unsafe extern "C-unwind" fn js_bm_slice2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_slice2(recv, a0, a1);
     }
@@ -1529,6 +1602,7 @@ pub unsafe extern "C-unwind" fn js_bm_some1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_some1(recv, a0);
     }
@@ -1546,6 +1620,7 @@ pub unsafe extern "C-unwind" fn js_bm_sort1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_sort1(recv, a0);
     }
@@ -1562,6 +1637,7 @@ pub unsafe extern "C-unwind" fn js_bm_split0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_split0(recv);
     }
@@ -1579,6 +1655,7 @@ pub unsafe extern "C-unwind" fn js_bm_split1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_split1(recv, a0);
     }
@@ -1597,6 +1674,7 @@ pub unsafe extern "C-unwind" fn js_bm_split2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_split2(recv, a0, a1);
     }
@@ -1613,6 +1691,7 @@ pub unsafe extern "C-unwind" fn js_bm_startsWith0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_startsWith0(recv);
     }
@@ -1630,6 +1709,7 @@ pub unsafe extern "C-unwind" fn js_bm_startsWith1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_startsWith1(recv, a0);
     }
@@ -1648,6 +1728,7 @@ pub unsafe extern "C-unwind" fn js_bm_startsWith2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_startsWith2(recv, a0, a1);
     }
@@ -1665,6 +1746,7 @@ pub unsafe extern "C-unwind" fn js_bm_substr1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_substr1(recv, a0);
     }
@@ -1683,6 +1765,7 @@ pub unsafe extern "C-unwind" fn js_bm_substr2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_substr2(recv, a0, a1);
     }
@@ -1699,6 +1782,7 @@ pub unsafe extern "C-unwind" fn js_bm_substring0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_substring0(recv);
     }
@@ -1716,6 +1800,7 @@ pub unsafe extern "C-unwind" fn js_bm_substring1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_substring1(recv, a0);
     }
@@ -1734,6 +1819,7 @@ pub unsafe extern "C-unwind" fn js_bm_substring2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_substring2(recv, a0, a1);
     }
@@ -1750,6 +1836,7 @@ pub unsafe extern "C-unwind" fn js_bm_toLowerCase0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_toLowerCase0(recv);
     }
@@ -1766,6 +1853,7 @@ pub unsafe extern "C-unwind" fn js_bm_toReversed0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_toReversed0(recv);
     }
@@ -1782,6 +1870,7 @@ pub unsafe extern "C-unwind" fn js_bm_toSorted0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_toSorted0(recv);
     }
@@ -1799,6 +1888,7 @@ pub unsafe extern "C-unwind" fn js_bm_toSorted1(
     a0: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_toSorted1(recv, a0);
     }
@@ -1815,6 +1905,7 @@ pub unsafe extern "C-unwind" fn js_bm_toUpperCase0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_toUpperCase0(recv);
     }
@@ -1831,6 +1922,7 @@ pub unsafe extern "C-unwind" fn js_bm_trim0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_trim0(recv);
     }
@@ -1847,6 +1939,7 @@ pub unsafe extern "C-unwind" fn js_bm_trimEnd0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_trimEnd0(recv);
     }
@@ -1863,6 +1956,7 @@ pub unsafe extern "C-unwind" fn js_bm_trimStart0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if is_string(recv) {
         return super::builtin_proto_entries::js_string_m_trimStart0(recv);
     }
@@ -1879,6 +1973,7 @@ pub unsafe extern "C-unwind" fn js_bm_values0(
     method_id: i64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_values0(recv);
     }
@@ -1897,6 +1992,7 @@ pub unsafe extern "C-unwind" fn js_bm_with2(
     a1: f64,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::DIRECT_ENTRY, recv, None);
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_with2(recv, a0, a1);
     }

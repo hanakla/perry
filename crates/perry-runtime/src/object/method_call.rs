@@ -88,6 +88,7 @@ pub unsafe extern "C-unwind" fn js_method_call_slow_text(
     argc: usize,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    crate::by_name_counts::note(crate::by_name_counts::SLOW_SITE, recv, None);
     if is_site_receiver(recv) {
         let addr = (recv.to_bits() & crate::value::POINTER_MASK) as usize;
         super::layout_probe::verify::check(addr, key_bits);

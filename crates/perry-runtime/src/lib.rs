@@ -200,6 +200,7 @@ pub mod bigint;
 mod bigint_coerce;
 mod bigint_hooks;
 pub mod r#box;
+pub(crate) mod by_name_counts;
 pub mod buffer;
 mod build_stamp;
 pub(crate) mod dyn_eval_hooks;
