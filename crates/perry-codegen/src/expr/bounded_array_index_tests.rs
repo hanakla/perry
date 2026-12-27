@@ -1,5 +1,4 @@
-//! The bounded-index element read (`bidx.*`, `lower_bounded_array_index_get_checked`),
-//! read from the emitted IR.
+//! The bounded-index element read (`bidx.*`), read from the emitted IR.
 //!
 //! ```ts
 //! function f(bs: any[]) {
@@ -21,8 +20,8 @@
 //! Without them the hoist is refused and `bs[i]` takes no `bidx.*` tier.
 //!
 //! * #11875: a Proxy bound to `bs` is a POINTER-tagged id in the handle band.
-//!   The tier read the receiver's GC header before any receiver test, i.e.
-//!   from unmapped memory (SIGSEGV). The header block must be reached only
+//!   Reading the receiver's GC header before any receiver test reads unmapped
+//!   memory (SIGSEGV). The block that loads the header must be reached only
 //!   through the fused tag + handle-band compare.
 
 #![cfg(test)]
@@ -183,6 +182,16 @@ fn block<'a>(ir: &'a str, prefix: &str) -> &'a str {
     &rest[..rest.find("\n\n").unwrap_or(rest.len())]
 }
 
+/// The block `name` of the tier's guarded read: the read itself, or the arm
+/// behind a receiver descriptor that did not validate.
+fn guarded_block<'a>(ir: &'a str, name: &str) -> &'a str {
+    let direct = format!("bidx.{name}.");
+    if ir.contains(&format!("\n{direct}")) {
+        return block(ir, &direct);
+    }
+    block(ir, &format!("bidx.receiver_region.checked.{name}."))
+}
+
 /// The instructions that end with the branch into the block named `label`.
 fn predecessor_of<'a>(ir: &'a str, label: &str) -> &'a str {
     let at = ir
@@ -199,9 +208,9 @@ fn label_of(block_text: &str) -> &str {
 #[test]
 fn the_receiver_header_is_read_only_behind_the_heap_pointer_test() {
     let ir = module_ir(true);
-    let header = block(&ir, "bidx.header.");
+    let header = guarded_block(&ir, "guard.deref");
     assert!(
-        header.contains("@js_array_get_f64") || header.contains("load i8"),
+        header.contains("load i32"),
         "premise: the header block reads the receiver's GC header\n{header}"
     );
     let entry = predecessor_of(&ir, label_of(header));
@@ -242,8 +251,8 @@ fn the_receiver_header_is_read_only_behind_the_heap_pointer_test() {
 fn without_the_quiet_facts_no_header_block_is_emitted() {
     let ir = module_ir(false);
     assert!(
-        !ir.contains("\nbidx.header."),
-        "without the facts' word on the loop's sites no `bidx.header.*` block may be emitted\n{ir}"
+        !ir.contains("\nbidx."),
+        "without the facts' word on the loop's sites no `bidx.*` block may be emitted\n{ir}"
     );
     assert!(
         ir.contains("call double @perry_array_read_cold_shared("),
@@ -265,7 +274,7 @@ fn a_bound_the_test_converts_is_not_kept() {
         ..Default::default()
     });
     assert!(
-        !ir.contains("\nbidx.header."),
+        !ir.contains("\nbidx."),
         "a bound that may be an object is converted by the loop's test\n{ir}"
     );
 }
@@ -285,7 +294,7 @@ fn a_length_that_may_be_no_number_is_not_kept() {
         ..Default::default()
     });
     assert!(
-        !ir.contains("\nbidx.header."),
+        !ir.contains("\nbidx."),
         "a length that may be a String is no `i32` bound\n{ir}"
     );
 }
