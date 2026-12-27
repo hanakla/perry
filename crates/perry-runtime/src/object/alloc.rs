@@ -1108,8 +1108,28 @@ pub extern "C" fn js_object_alloc_with_shape(
     packed_keys: *const u8,
     packed_keys_len: u32,
 ) -> *mut ObjectHeader {
-    // Allocate extra field slots for dynamic property growth (plain objects may get new fields)
-    let alloc_field_count = std::cmp::max(field_count as usize, crate::object::INLINE_SLOT_FLOOR);
+    js_object_alloc_with_shape_and_room(
+        shape_id,
+        field_count,
+        packed_keys,
+        packed_keys_len,
+        field_count,
+    )
+}
+
+/// [`js_object_alloc_with_shape`] with inline slots for `width` keys, at least
+/// `field_count`: the keys a spread literal defines before its first spread,
+/// and room for the ones it defines after it.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_object_alloc_with_shape_and_room(
+    shape_id: u32,
+    field_count: u32,
+    packed_keys: *const u8,
+    packed_keys_len: u32,
+    width: u32,
+) -> *mut ObjectHeader {
+    debug_assert!(field_count <= width);
+    let alloc_field_count = std::cmp::max(width as usize, crate::object::INLINE_SLOT_FLOOR);
     let total_size = meta_form_alloc_bytes(alloc_field_count);
     let obj_ptr = arena_alloc_gc(total_size, 8, crate::gc::GC_TYPE_OBJECT) as *mut ObjectHeader;
 

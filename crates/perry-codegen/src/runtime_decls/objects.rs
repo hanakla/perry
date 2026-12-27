@@ -146,6 +146,11 @@ pub fn declare_phase_b_objects(module: &mut LlModule) {
     // per-call linear key-search done by js_object_set_field_by_name).
     module.declare_function("js_object_alloc_with_shape", I64, &[I32, I32, PTR, I32]);
     module.declare_function(
+        "js_object_alloc_with_shape_and_room",
+        I64,
+        &[I32, I32, PTR, I32, I32],
+    );
+    module.declare_function(
         "js_object_alloc_literal_key_attrs",
         I64,
         &[PTR, I32, PTR, I32],

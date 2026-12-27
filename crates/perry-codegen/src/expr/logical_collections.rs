@@ -1182,18 +1182,10 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
             // A leading spread births its result directly. Otherwise the
             // source-ordered prefix is built before the spread expression is
             // evaluated. The fresh accumulator cannot escape during building.
-            let initial = if matches!(parts.first(), Some(ObjectPart::Spread(_))) {
-                double_literal(f64::from_bits(TAG_UNDEFINED))
+            let (initial, built) = if matches!(parts.first(), Some(ObjectPart::Spread(_))) {
+                (double_literal(f64::from_bits(TAG_UNDEFINED)), 0)
             } else {
-                let count = parts
-                    .iter()
-                    .filter(|part| part.defines_key())
-                    .count()
-                    .to_string();
-                let handle = ctx
-                    .block()
-                    .call(I64, "js_object_alloc_plain", &[(I32, &count)]);
-                nanbox_pointer_inline(ctx.block(), &handle)
+                super::object_literal::lower_spread_prefix(ctx, parts)?
             };
             rooting::with_rooted_accumulator(
                 ctx,
@@ -1201,7 +1193,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                 &initial,
                 true,
                 |ctx, acc| {
-                    for (index, part) in parts.iter().enumerate() {
+                    for (index, part) in parts.iter().enumerate().skip(built) {
                         match part {
                             ObjectPart::Define(key, value_expr) => {
                                 let value = lower_expr(ctx, value_expr)?;

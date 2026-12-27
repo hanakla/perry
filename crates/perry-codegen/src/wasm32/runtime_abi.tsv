@@ -2772,6 +2772,7 @@ js_object_alloc_null_proto_ordinary	ptr	i32u
 js_object_alloc_plain	ptr	i32u
 js_object_alloc_with_parent	ptr	i32u,i32u,i32u
 js_object_alloc_with_shape	ptr	i32u,i32u,ptr,i32u
+js_object_alloc_with_shape_and_room	ptr	i32u,i32u,ptr,i32u,i32u
 js_object_array_keytable_write_guard	i32s	f64,f64,i32u,i32u,ptr
 js_object_array_numeric_write2_guard	i64	f64,f64,f64,i32u
 js_object_array_numeric_write_guard	i64	f64,f64,f64,f64,f64,i32u,i32u
