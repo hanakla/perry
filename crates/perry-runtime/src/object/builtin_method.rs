@@ -150,7 +150,7 @@ unsafe fn forwarded_head(addr: usize) -> Option<usize> {
 /// A Map with no own property and no own `[[Prototype]]`
 /// while `Map.prototype` and `%Object.prototype%` are pristine.
 #[inline(always)]
-pub(super) unsafe fn map_ok(v: f64) -> bool {
+unsafe fn map_ok(v: f64) -> bool {
     heap_cell(v).is_some_and(|h| {
         (*h).obj_type == crate::gc::GC_TYPE_MAP
             && !super::cell_meta::builtin_cell_has_own_key_or_proto(raw(v) as usize, (*h).obj_type)
@@ -159,7 +159,7 @@ pub(super) unsafe fn map_ok(v: f64) -> bool {
 
 /// [`map_ok`] for a Set.
 #[inline(always)]
-pub(super) unsafe fn set_ok(v: f64) -> bool {
+unsafe fn set_ok(v: f64) -> bool {
     heap_cell(v).is_some_and(|h| {
         (*h).obj_type == crate::gc::GC_TYPE_SET
             && !super::cell_meta::builtin_cell_has_own_key_or_proto(raw(v) as usize, (*h).obj_type)
@@ -653,7 +653,7 @@ pub unsafe extern "C-unwind" fn js_bm_flatMap1(
     slow(site, recv, key, method_id, &args, callee_text)
 }
 
-/// `recv.forEach(a0)` (families AMT).
+/// `recv.forEach(a0)` (families A).
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn js_bm_forEach1(
     site: u64,
@@ -665,14 +665,6 @@ pub unsafe extern "C-unwind" fn js_bm_forEach1(
 ) -> f64 {
     if let Some(recv) = array_recv(recv, key) {
         return super::builtin_proto_entries::js_array_b_forEach1(recv, a0);
-    }
-    if map_ok(recv) {
-        crate::map::js_map_foreach_with_collection(raw(recv).cast(), a0, UNDEFINED, UNDEFINED);
-        return UNDEFINED;
-    }
-    if set_ok(recv) {
-        crate::set::js_set_foreach_with_collection(raw(recv).cast(), a0, UNDEFINED, UNDEFINED);
-        return UNDEFINED;
     }
     let args: [f64; 1] = [a0];
     slow(site, recv, key, method_id, &args, callee_text)
@@ -1953,10 +1945,9 @@ pub unsafe extern "C-unwind" fn js_bm_lookup(
             }
             crate::gc::GC_TYPE_MAP => families & FAMILY_MAP != 0 && map_ok(recv),
             crate::gc::GC_TYPE_SET => families & FAMILY_SET != 0 && set_ok(recv),
-            // The Map and Set families' entries name methods a WeakMap and a
-            // WeakSet also have (`get`/`set`/`has`/`delete`,
-            // `add`/`has`/`delete`), and `forEach`, which neither has: its
-            // entry throws the call's TypeError after the arguments.
+            // The Map and Set families' entries name only methods a WeakMap
+            // and a WeakSet also have (`get`/`set`/`has`/`delete`,
+            // `add`/`has`/`delete`).
             crate::gc_object_type_pat!() => {
                 (families & FAMILY_MAP != 0 && weak_ok(recv, WEAKMAP))
                     || (families & FAMILY_SET != 0 && weak_ok(recv, WEAKSET))
