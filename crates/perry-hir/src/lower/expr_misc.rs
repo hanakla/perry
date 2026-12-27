@@ -369,7 +369,7 @@ pub(super) fn lower_tpl(ctx: &mut LoweringContext, tpl: &ast::Tpl) -> Result<Exp
     // — the leading one just never got the same guard, so `` `${x}...` `` (a
     // template that OPENS on a substitution, the common case) unconditionally
     // seeded the chain with `Expr::String("")`. That part survives HIR/codegen
-    // all the way to `js_string_concat_chain` as a real, always-empty entry: a
+    // all the way to `js_string_concat_parts` as a real, always-empty entry: a
     // wasted classification slot (tag decode + three `StringHeader` field
     // loads for zero contributed bytes) on every single evaluation, and for a
     // template with only one substitution and no other literal text

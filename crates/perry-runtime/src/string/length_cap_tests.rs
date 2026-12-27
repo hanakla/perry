@@ -7,7 +7,7 @@
 //! check is exercised without allocating half a gigabyte.
 
 use super::{
-    js_string_append, js_string_append_chain, js_string_concat, js_string_concat_chain,
+    concat_values, js_string_append, js_string_append_chain, js_string_concat,
     js_string_from_bytes, js_string_from_bytes_with_capacity, StringHeader, MAX_STRING_LENGTH,
 };
 use crate::error::{ErrorHeader, ERROR_KIND_RANGE_ERROR};
@@ -77,15 +77,24 @@ fn concat_box_throws_past_the_limit() {
 fn concat_chain_throws_past_the_limit() {
     let a = claiming("ab", MAX_STRING_LENGTH - 2);
     let b = js_string_from_bytes(b"c".as_ptr(), 1);
-    let ok = [boxed(a), boxed(b), boxed(b)];
-    assert_eq!(
-        units(js_string_concat_chain(ok.as_ptr(), 3)),
-        MAX_STRING_LENGTH
-    );
+    let ok = concat_values(&[boxed(a), boxed(b), boxed(b)]);
+    let ok = crate::value::JSValue::from_bits(ok.to_bits());
+    assert_eq!(units(ok.as_string_ptr()), MAX_STRING_LENGTH);
     let over = [boxed(a), boxed(b), boxed(b), boxed(b)];
-    assert_invalid_string_length(|| js_string_concat_chain(over.as_ptr(), 4));
+    assert_invalid_string_length(|| concat_values(&over));
+    // A number counts with its own digits, not with the room it is given.
+    let digits = concat_values(&[boxed(a), 12.0]);
+    let digits = crate::value::JSValue::from_bits(digits.to_bits());
+    assert_eq!(units(digits.as_string_ptr()), MAX_STRING_LENGTH);
     let number = [boxed(a), 123.0];
-    assert_invalid_string_length(|| js_string_concat_chain(number.as_ptr(), 2));
+    assert_invalid_string_length(|| concat_values(&number));
+    // The same limits where the values are turned into strings first.
+    let word = f64::from_bits(crate::value::TAG_NULL);
+    let null = claiming("ab", MAX_STRING_LENGTH - 4);
+    let exact = concat_values(&[boxed(null), word]);
+    let exact = crate::value::JSValue::from_bits(exact.to_bits());
+    assert_eq!(units(exact.as_string_ptr()), MAX_STRING_LENGTH);
+    assert_invalid_string_length(|| concat_values(&[boxed(a), word]));
 }
 
 #[test]
