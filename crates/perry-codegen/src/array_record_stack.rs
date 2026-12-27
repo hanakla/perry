@@ -7,13 +7,13 @@ use perry_hir::{CompareOp, Expr, Stmt};
 
 #[derive(Clone)]
 pub(crate) struct Record {
-    base: String,
-    fields: Vec<String>,
+    pub(crate) base: String,
+    pub(crate) fields: Vec<String>,
     source: u32,
     payload: u32,
     next: u32,
-    value: u32,
-    mode: u32,
+    pub(crate) value: u32,
+    pub(crate) mode: u32,
     fused: bool,
     /// The source holds only sync generator objects on their birth layout
     /// whose protocol is the intrinsic one (`ElisionFacts::generator_sources`):
@@ -241,7 +241,7 @@ pub(crate) fn write_local(ctx: &mut FnCtx<'_>, id: u32, value: &str, expr: &Expr
     }
     true
 }
-fn dispatch(ctx: &mut FnCtx<'_>, r: &Record, op: &str) -> String {
+pub(crate) fn dispatch(ctx: &mut FnCtx<'_>, r: &Record, op: &str) -> String {
     ctx.block().call(
         DOUBLE,
         "js_array_record_stack_dispatch",
@@ -742,15 +742,7 @@ pub(crate) fn next_test(ctx: &mut FnCtx<'_>, args: &[Expr]) -> Result<Option<Str
     let array = lower_expr(ctx, &Expr::LocalGet(r.payload))?;
     let index = lower_expr(ctx, &args[2])?;
     let protocol = crate::lower_conditional::lower_test(ctx, &args[0])?;
-    let (value, ready) = crate::expr::lower_record_next(
-        ctx,
-        &array,
-        &index,
-        &protocol,
-        &r.base,
-        &r.fields[2],
-        &r.fields[5],
-    )?;
+    let (value, ready) = crate::expr::lower_record_next(ctx, &array, &index, &protocol, &r)?;
     crate::expr::invalidate_local_write_facts(ctx, r.value);
     crate::expr::bind_lowered_value_to_local(ctx, r.value, &value, &Expr::LocalGet(r.value))?;
     Ok(Some(ready))
@@ -765,17 +757,32 @@ pub(crate) fn has_fused_value(ctx: &FnCtx<'_>, id: u32) -> bool {
 }
 
 pub(crate) fn fused_condition(ctx: &FnCtx<'_>, condition: Option<&Expr>) -> bool {
+    fused_test(ctx, condition).is_some()
+}
+
+/// The protocol test and the record of a fused loop's condition. A loop over
+/// generators walks no other source.
+pub(crate) fn fused_record<'a>(
+    ctx: &FnCtx<'_>,
+    condition: Option<&'a Expr>,
+) -> Option<(&'a Expr, Record)> {
+    let (protocol, r) = fused_test(ctx, condition)?;
+    (!r.generator).then(|| (protocol, r.clone()))
+}
+
+fn fused_test<'a, 'r>(
+    ctx: &'r FnCtx<'_>,
+    condition: Option<&'a Expr>,
+) -> Option<(&'a Expr, &'r Record)> {
     let Some(Expr::Compare {
         op: CompareOp::Lt,
         right,
         ..
     }) = condition
     else {
-        return false;
+        return None;
     };
-    runtime(right, "arrayRecordForBound")
-        .and_then(|args| args.first())
-        .and_then(mode)
-        .and_then(|id| ctx.array_stack_records.get(&id))
-        .is_some_and(|r| r.fused)
+    let protocol = runtime(right, "arrayRecordForBound")?.first()?;
+    let r = ctx.array_stack_records.get(&mode(protocol)?)?;
+    r.fused.then_some((protocol, r))
 }
