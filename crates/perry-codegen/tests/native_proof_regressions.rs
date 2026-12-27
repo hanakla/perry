@@ -316,7 +316,7 @@ fn compile_ir_for_module_with_opts(module: Module, opts: CompileOptions) -> anyh
 }
 
 #[test]
-fn generic_strict_equality_does_not_read_unverified_pointer_headers() {
+fn generic_strict_equality_reads_headers_only_behind_the_pointer_band_compare() {
     let module = module_with_classes_and_params(
         "generic_strict_equality_pointer_safety.ts",
         Vec::new(),
@@ -336,11 +336,15 @@ fn generic_strict_equality_does_not_read_unverified_pointer_headers() {
 
     assert!(
         ir.contains("anyeq.slow") && ir.contains("call i64 @js_eq"),
-        "distinct generic pointer values need the registry-aware runtime fallback:\n{ir}"
+        "a forwarding stub and a handle-band word need the runtime fallback:\n{ir}"
     );
+    let header_loads: Vec<&str> = ir
+        .split("\nanyeq.")
+        .filter(|block| block.contains("load i8"))
+        .collect();
     assert!(
-        !ir.contains("anyeq.fwd"),
-        "generic equality must not read a GC header after only a pointer-tag/magnitude check:\n{ir}"
+        matches!(header_loads.as_slice(), [block] if block.starts_with("objects")),
+        "generic equality reads a GC header only in the block the pointer-band compare guards:\n{ir}"
     );
 }
 

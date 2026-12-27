@@ -895,12 +895,12 @@ fn lower_strict_eq_inline_any(
     // Different bits. `js_jsvalue_equals` can still answer `true` for exactly
     // four pairs: two plain numbers (`+0`/`-0`; decided here by `fcmp`), two
     // BigInts (by value), two strings of which at least one is a heap string
-    // (by content), and two `POINTER_TAG` words (array-grow / evacuation
-    // forwarding, which needs the runtime's allocation registries before a
-    // payload may be read as a GC header). Every other pair is unequal: an
-    // operand that is null, undefined, a boolean, an INT32-tagged word, a
-    // HANDLE_TAG word, or an SSO string facing a non-string, or any two
-    // values of different types. Those are decided `false` with no call.
+    // (by content), and two `POINTER_TAG` words of which one is the stub an
+    // array left when it grew (the old and the new pointer are one array).
+    // Every other pair is unequal: an operand that is null, undefined, a
+    // boolean, an INT32-tagged word, a HANDLE_TAG word, or an SSO string
+    // facing a non-string, or any two values of different types. Those are
+    // decided `false` with no call.
     ctx.current_block = diff_idx;
     let num_idx = ctx.new_block("anyeq.num");
     let tag_idx = ctx.new_block("anyeq.tag");
@@ -918,12 +918,12 @@ fn lower_strict_eq_inline_any(
     ctx.current_block = tag_idx;
     let l_tag = ctx.block().lshr(I64, &l_bits, "48");
     let r_tag = ctx.block().lshr(I64, &r_bits, "48");
-    // At least one operand is a compiler-proven ordinary object allocation.
-    // It cannot be an array-growth forwarding stub. A distinct pointer cannot
-    // alias it, including an array alias, Symbol or native registry handle.
-    // Both operands were rooted across evaluation, so moving GC has already
-    // rewritten them. Do not read an unproven operand's GC header.
     if ordinary_identity {
+        // At least one operand is a compiler-proven ordinary object
+        // allocation. It cannot be an array-growth forwarding stub. A distinct
+        // pointer cannot alias it, including an array alias, Symbol or native
+        // registry handle. Both operands were rooted across evaluation, so
+        // moving GC has already rewritten them. No header is read.
         let l_pointer = ctx.block().icmp_eq(I64, &l_tag, "32765");
         let r_pointer = ctx.block().icmp_eq(I64, &r_tag, "32765");
         let pointers = ctx.block().and(I1, &l_pointer, &r_pointer);
@@ -931,9 +931,54 @@ fn lower_strict_eq_inline_any(
         let rest_label = ctx.block_label(rest_idx);
         ctx.block().cond_br(&pointers, &false_l, &rest_label);
         ctx.current_block = rest_idx;
+        let may_equal = emit_strict_eq_needs_helper(ctx, &l_tag, &r_tag);
+        ctx.block().cond_br(&may_equal, &slow_l, &false_l);
+    } else {
+        // A pair that may still be equal is, most often, two objects. Two
+        // `POINTER_TAG` words above the handle band each name a GC-headed
+        // object (the runtime's `pointer_value_header`, the same fused
+        // compare). They are one object only through a forwarding stub, so
+        // with `GC_FLAG_FORWARDED` (the sign bit of `gc_flags`) clear in both
+        // headers they are two objects. A stub, a word in the handle band,
+        // and a BigInt or string pair take the helper.
+        let band_idx = ctx.new_block("anyeq.band");
+        let band_label = ctx.block_label(band_idx);
+        let objects_idx = ctx.new_block("anyeq.objects");
+        let objects_label = ctx.block_label(objects_idx);
+        let may_equal = emit_strict_eq_needs_helper(ctx, &l_tag, &r_tag);
+        ctx.block().cond_br(&may_equal, &band_label, &false_l);
+        ctx.current_block = band_idx;
+        let in_pointer_band = |ctx: &mut FnCtx<'_>, bits: &str| {
+            let blk = ctx.block();
+            let biased = blk.sub(
+                I64,
+                bits,
+                crate::expr::receiver_range::RECEIVER_BIAS_LITERAL,
+            );
+            blk.icmp_ult(
+                I64,
+                &biased,
+                crate::expr::receiver_range::RECEIVER_SPAN_LITERAL,
+            )
+        };
+        let l_object = in_pointer_band(ctx, &l_bits);
+        let r_object = in_pointer_band(ctx, &r_bits);
+        let objects = ctx.block().and(I1, &l_object, &r_object);
+        ctx.block().cond_br(&objects, &objects_label, &slow_l);
+        ctx.current_block = objects_idx;
+        let gc_flags = |ctx: &mut FnCtx<'_>, bits: &str| {
+            let blk = ctx.block();
+            let addr = blk.and(I64, bits, POINTER_MASK_I64);
+            let flags_addr = blk.sub(I64, &addr, "7");
+            let flags_ptr = blk.inttoptr(I64, &flags_addr);
+            blk.load(I8, &flags_ptr)
+        };
+        let l_flags = gc_flags(ctx, &l_bits);
+        let r_flags = gc_flags(ctx, &r_bits);
+        let either = ctx.block().or(I8, &l_flags, &r_flags);
+        let forwarded = ctx.block().icmp_slt(I8, &either, "0");
+        ctx.block().cond_br(&forwarded, &slow_l, &false_l);
     }
-    let may_equal = emit_strict_eq_needs_helper(ctx, &l_tag, &r_tag);
-    ctx.block().cond_br(&may_equal, &slow_l, &false_l);
 
     ctx.current_block = slow_idx;
     let slow_res = ctx

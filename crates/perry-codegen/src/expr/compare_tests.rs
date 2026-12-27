@@ -1129,10 +1129,43 @@ fn strict_eq_between_any_locals_calls_js_eq_only_for_content_or_forwarding_pairs
     }
     let term = tag.lines().last().unwrap();
     assert!(
-        term.contains("anyeq.slow") && term.contains("anyeq.false"),
-        "the tag test must split helper pairs from inline-false pairs:\n{tag}"
+        term.contains("anyeq.band") && term.contains("anyeq.false"),
+        "the tag test must split pairs that may be equal from inline-false pairs:\n{tag}"
     );
     assert_eq!(ir.matches(JS_EQ_CALL).count(), 1, "{ir}");
+}
+
+/// Two `POINTER_TAG` words above the handle band are two objects unless one
+/// header is a forwarding stub: the pair is decided by the two `gc_flags`
+/// bytes, and only a stub reaches `js_eq`.
+#[test]
+fn strict_eq_between_any_locals_decides_two_objects_by_their_forwarded_flags() {
+    let ir = cmp_ir(
+        "streq_any_objects",
+        CompareOp::Ne,
+        Expr::LocalGet(X),
+        Expr::LocalGet(Y),
+    );
+    let band = block_text(&ir, "anyeq.band").join("\n");
+    assert_eq!(
+        band.matches(crate::expr::receiver_range::RECEIVER_SPAN_LITERAL)
+            .count(),
+        2,
+        "both operands must pass the pointer-band compare before a header is read:\n{band}"
+    );
+    assert!(!band.contains("load i8"), "{band}");
+    let term = band.lines().last().unwrap();
+    assert!(
+        term.contains("anyeq.objects") && term.contains("anyeq.slow"),
+        "{band}"
+    );
+    let objects = block_text(&ir, "anyeq.objects").join("\n");
+    assert_eq!(objects.matches("load i8").count(), 2, "{objects}");
+    let term = objects.lines().last().unwrap();
+    assert!(
+        term.contains("anyeq.slow") && term.contains("anyeq.false"),
+        "a forwarding stub takes the helper, two live headers are unequal:\n{objects}"
+    );
 }
 
 /// EQFAST1: `a == b` on unknown operands settles numbers, identical bits and
