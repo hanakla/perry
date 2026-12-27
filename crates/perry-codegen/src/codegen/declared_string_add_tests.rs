@@ -415,6 +415,46 @@ fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
 }
 
 #[test]
+fn a_self_append_chain_converts_each_operand_before_the_next() {
+    // `s = s + "[" + a + b`: `a` gets ToPrimitive and its Symbol check before
+    // `b` is lowered, and a literal gets neither.
+    let value = add(
+        add(
+            add(Expr::LocalGet(1), Expr::String("[".to_string())),
+            Expr::LocalGet(2),
+        ),
+        Expr::StringCoerce(Box::new(Expr::LocalGet(3))),
+    );
+    let module = module_with(probe_fn_with_body(
+        vec![
+            str_param(),
+            param(2, "a", Type::Any),
+            param(3, "b", Type::Any),
+        ],
+        vec![
+            Stmt::While {
+                condition: Expr::Bool(false),
+                body: vec![Stmt::Expr(Expr::LocalSet(1, Box::new(value)))],
+            },
+            Stmt::Return(Some(Expr::LocalGet(1)), 0),
+        ],
+    ));
+    let ir = function_ir(module);
+    let only = |call: &str| {
+        assert_eq!(ir.matches(call).count(), 1, "{call}\n{ir}");
+        ir.find(call).unwrap()
+    };
+    let converted = only("call double @js_to_primitive_default_for_add(");
+    let checked = only("call void @js_add_throw_if_symbol(");
+    let next = only("call double @js_string_coerce_box(");
+    let appended = only("call i64 @js_string_append_chain(");
+    assert!(
+        converted < checked && checked < next && next < appended,
+        "{ir}"
+    );
+}
+
+#[test]
 fn string_concat_method_fuses_four_arguments_into_one_chain_call() {
     let ir = ir(
         Vec::new(),
