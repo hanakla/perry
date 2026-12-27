@@ -960,7 +960,7 @@ fn generate<'a>(
     g.m.no_absent_sabotage = cfg.sabotage.as_deref() == Some("noabsent");
     g.m.slice_hole_sabotage = cfg.sabotage.as_deref() == Some("slicehole");
     g.m.verify_named_delete = cfg.verify_facts;
-    g.verify_values = cfg.verify_facts;
+    g.verify_values = true;
     g.m.named_delete_sabotage = cfg.verify_facts && cfg.sabotage.as_deref() == Some("nameddelete");
     g.m.path_copy_sabotage = cfg.sabotage.as_deref() == Some("pathcopy");
     g.m.forin_own_get_sabotage = cfg.sabotage.as_deref() == Some("forinownget");
@@ -1925,6 +1925,10 @@ fn compute_act<'a>(
     }
     list_caps::collect(&g, &mut bindings, cfg.diagnostics.then_some(&mut rep_probe));
     laps.lap("list-caps");
+    if !cfg.verify_facts {
+        value_kinds::collect(&g, &mut bindings, false);
+        laps.lap("value-kinds");
+    }
     if cfg.verify_facts {
         element_floors::collect(&g, &mut bindings);
         laps.lap("element-floors");

@@ -358,6 +358,24 @@ pub(crate) fn lower_string_self_append_chain(
         let is_rooted = |index: usize| length.is_some() || collects[index + 1..].contains(&true);
         for (index, part) in suffix_parts.iter().enumerate() {
             let mut value = lower_expr(ctx, part)?;
+            if !is_chain_literal(part) {
+                let answer = match part {
+                    Expr::LocalGet(id) => {
+                        (ctx.wpfacts.value_kinds.get(&(*id, "local".to_string())))
+                            .map(|k| format!("local={k:#x}"))
+                    }
+                    _ => part
+                        .value_site()
+                        .and_then(|at| ctx.wpfacts.value_kinds.get(&at))
+                        .map(|k| format!("site={k:#x}")),
+                };
+                let line = format!(
+                    "; append-operand index={index} tested={} answer={}",
+                    converts[index],
+                    answer.as_deref().unwrap_or("none")
+                );
+                ctx.block().emit_raw(line);
+            }
             if converts[index] {
                 let in_registers: Vec<usize> = (0..index)
                     .filter(|&i| {

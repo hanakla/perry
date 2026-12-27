@@ -1538,7 +1538,7 @@ fn elision_for(
             .and_modify(|f| *f &= *flags)
             .or_insert(*flags);
     }
-    if perry_codegen::verify_facts::enabled() {
+    {
         let kinds = mb.value_kinds.iter();
         out.value_kinds
             .extend(kinds.map(|(at, key, kinds)| ((*at, key.clone()), *kinds)));
@@ -1729,6 +1729,11 @@ fn elision_for(
         // R-TYPEOF-SET: `typeof` of a read is a tag test. The negative
         // control `typeof` claims plain objects for every local that holds
         // a value at all (its primitives as they are).
+        let objects = u16::from(b.other || !b.class_ids.is_empty()) << 14;
+        out.value_kinds.insert(
+            (*id, "local".to_string()),
+            (b.prims & perry_wpfacts::model::prim::ALL) | objects | u16::from(b.top) << 15,
+        );
         match b.typeof_kinds {
             Some(prims) => {
                 out.typeof_locals.insert(*id, prims);
