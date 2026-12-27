@@ -267,25 +267,6 @@ fn block(ctx: &mut FnCtx<'_>, name: &str) -> (usize, String) {
     (index, ctx.block_label(index))
 }
 
-/// `body(at)` for every `at` in `from..to`.
-fn for_each(ctx: &mut FnCtx<'_>, from: &str, to: &str, body: impl FnOnce(&mut FnCtx<'_>, &str)) {
-    let before = ctx.block().label.clone();
-    let (next_slot, next_label) = block(ctx, "spread.slot");
-    let (done, done_label) = block(ctx, "spread.slots_done");
-    let any = ctx.block().icmp_ult(I64, from, to);
-    ctx.block().cond_br(&any, &next_label, &done_label);
-    ctx.current_block = next_slot;
-    let next = ctx.block().next_reg();
-    let at = ctx
-        .block()
-        .phi(I64, &[(from, &before), (&next, &next_label)]);
-    body(ctx, &at);
-    ctx.block().emit_raw(format!("{next} = add i64 {at}, 1"));
-    let more = ctx.block().icmp_ult(I64, &next, to);
-    ctx.block().cond_br(&more, &next_label, &done_label);
-    ctx.current_block = done;
-}
-
 /// The first field of the object `value` names.
 fn fields_of(ctx: &mut FnCtx<'_>, value: &str) -> String {
     let form = crate::target_layout::HeaderForm::Meta;
@@ -380,17 +361,7 @@ fn emit_copy(
             let word = ctx.block().gep(I8, &fields, &[(I64, &at.to_string())]);
             (fields, ctx.block().load(I32, &word))
         }
-        None => {
-            made.push(emit_known(
-                ctx,
-                &bits,
-                before,
-                (&table, &literal, &literal_row),
-                &state,
-                &ready_label,
-            ));
-            (values.clone(), "0".to_string())
-        }
+        None => (values.clone(), "0".to_string()),
     };
     store_values(ctx, before, &values);
     let copy = ctx.block().call_gc_leaf(
@@ -448,124 +419,6 @@ fn store_values(ctx: &mut FnCtx<'_>, values: &[String], to: &str) {
         let slot = ctx.block().gep(DOUBLE, to, &[(I64, &at.to_string())]);
         ctx.block().store(DOUBLE, value, &slot);
     }
-}
-
-/// The copy of a source whose layout the table knows, after the values
-/// `before`, in the nursery. Everything else goes on in the block this leaves
-/// current; the copy goes to `ready`.
-fn emit_known(
-    ctx: &mut FnCtx<'_>,
-    source: &str,
-    before: &[String],
-    (table, literal, literal_row): (&str, &str, &str),
-    state: &str,
-    ready: &str,
-) -> (String, String, String) {
-    let other = ctx.new_block("spread.other");
-    let other_label = ctx.block_label(other);
-    let check = |ctx: &mut FnCtx<'_>, holds: &str, name: &str| {
-        let (next, next_label) = block(ctx, name);
-        ctx.block().cond_br(holds, &next_label, &other_label);
-        ctx.current_block = next;
-    };
-    let field = |ctx: &mut FnCtx<'_>, base: &str, offset: i64| {
-        ctx.block().gep(I8, base, &[(I64, &offset.to_string())])
-    };
-    let slots_at = object_slot_base_bytes(ctx.target_triple, HeaderForm::Meta) as i64;
-    let meta_at = object_meta_slot_offset_bytes(ctx.target_triple, HeaderForm::Meta) as i64;
-    let cell = GC_HEADER_SIZE as i64;
-    let receiver = receiver_range::emit_fused_receiver_test(ctx.block(), source);
-    let some = ctx.block().icmp_ne(PTR, table, "null");
-    let both = ctx.block().and(I1, &receiver.is_object_pointer, &some);
-    check(ctx, &both, "spread.cell");
-    let address = receiver_range::emit_handle(ctx.block(), &receiver.biased);
-    let object = ctx.block().inttoptr(I64, &address);
-    let header = field(ctx, &object, -cell);
-    let header = ctx.block().load(I32, &header);
-    let kind = ctx.block().and(I32, &header, &KIND_MASK.to_string());
-    let object_type = crate::runtime_abi::GC_TYPE_OBJECT.to_string();
-    let ordinary = ctx.block().icmp_eq(I32, &kind, &object_type);
-    check(ctx, &ordinary, "spread.layout");
-    let layout = field(ctx, &object, OBJECT_SHAPE_OFFSET as i64);
-    let layout = ctx.block().load(I32, &layout);
-    let layout = ctx.block().zext(I32, &layout, I64);
-    let at = ctx.block().add(I64, &layout, literal_row);
-    let mask = (spread_table::ROWS - 1).to_string();
-    let at = ctx.block().and(I64, &at, &mask);
-    let at = ctx
-        .block()
-        .shl(I64, &at, &spread_table::ROW_BYTES.ilog2().to_string());
-    let row = ctx.block().gep(I8, table, &[(I64, &at)]);
-    let row = &row;
-    let key = ctx.block().load(I64, row);
-    let same = ctx.block().icmp_eq(I64, &key, &layout);
-    let row_literal = field(ctx, row, spread_table::LITERAL as i64);
-    let row_literal = ctx.block().load(PTR, &row_literal);
-    let same_literal = ctx.block().icmp_eq(PTR, &row_literal, literal);
-    let same = ctx.block().and(I1, &same, &same_literal);
-    check(ctx, &same, "spread.known");
-    let packed = field(ctx, row, spread_table::HEADER as i64);
-    let packed = ctx.block().load(I64, &packed);
-    let size = ctx.block().lshr(I64, &packed, "32");
-    let arena = inline_arena_layout(ctx.target_triple);
-    let (cursor_at, cursor) =
-        super::inline_birth::arena_load(ctx.block(), &arena, state, arena.offset);
-    let next = ctx.block().add(I64, &cursor, &size);
-    let (_, limit) = super::inline_birth::arena_load(ctx.block(), &arena, state, arena.limit);
-    let fits = ctx.block().icmp_ule(I64, &next, &limit);
-    check(ctx, &fits, "spread.birth");
-    super::inline_birth::arena_store(ctx.block(), &arena, &next, &cursor_at);
-    let nursery = ctx.block().load(PTR, state);
-    let raw = ctx.block().gep(I8, &nursery, &[(I64, &cursor)]);
-    // GC_STORE_AUDIT(INIT): the header, class 0 and the layout word, and no
-    // meta record.
-    ctx.block().store(I64, &packed, &raw);
-    let born = field(ctx, &raw, cell);
-    let target = field(ctx, row, spread_table::LAYOUT as i64);
-    let target = ctx.block().load(I64, &target);
-    ctx.block().store(I64, &target, &born);
-    let meta = field(ctx, &born, meta_at);
-    ctx.block().store(PTR, "null", &meta);
-    let fields = field(ctx, &born, slots_at);
-    for (at, value) in before.iter().enumerate() {
-        let slot = ctx.block().gep(DOUBLE, &fields, &[(I64, &at.to_string())]);
-        // GC_STORE_AUDIT(INIT): an unpublished nursery birth.
-        ctx.block().store(DOUBLE, value, &slot);
-    }
-    let facts = field(ctx, row, spread_table::FACTS as i64);
-    let facts = ctx.block().load(I32, &facts);
-    let facts = ctx.block().zext(I32, &facts, I64);
-    let byte = |ctx: &mut FnCtx<'_>, shift: u32| {
-        let shifted = ctx.block().lshr(I64, &facts, &shift.to_string());
-        ctx.block().and(I64, &shifted, "255")
-    };
-    let (count, base) = (byte(ctx, 0), byte(ctx, spread_table::BASE));
-    let from = field(ctx, &object, slots_at);
-    let to = ctx.block().gep(I64, &fields, &[(I64, &base)]);
-    for_each(ctx, "0", &count, |ctx, at| {
-        let from = ctx.block().gep(I64, &from, &[(I64, at)]);
-        let bits = ctx.block().load(I64, &from);
-        let to = ctx.block().gep(I64, &to, &[(I64, at)]);
-        // GC_STORE_AUDIT(INIT): as above.
-        ctx.block().store(I64, &bits, &to);
-    });
-    let (width, filled) = (
-        byte(ctx, spread_table::WIDTH),
-        byte(ctx, spread_table::FILLED),
-    );
-    for_each(ctx, &filled, &width, |ctx, at| {
-        let slot = ctx.block().gep(I64, &fields, &[(I64, at)]);
-        // GC_STORE_AUDIT(INIT): a slot whose key is not evaluated yet, or no
-        // key's.
-        ctx.block().store(I64, TAG_UNDEFINED_I64, &slot);
-    });
-    let after = field(ctx, row, spread_table::AFTER as i64);
-    let after = ctx.block().load(I64, &after);
-    let handle = ctx.block().ptrtoint(&born, I64);
-    let end = ctx.block().label.clone();
-    ctx.block().br(ready);
-    ctx.current_block = other;
-    (handle, after, end)
 }
 
 /// The constant that names one spread (`SpreadNames`).
