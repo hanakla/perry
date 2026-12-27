@@ -1,4 +1,5 @@
 use super::*;
+use crate::string::append_chain_tests::append_heap_string;
 
 fn proven(s: *const StringHeader) -> bool {
     unsafe { (*s).flags & STRING_FLAG_WTF8_VALIDATED != 0 }
@@ -99,7 +100,7 @@ fn invalid_raw_bytes_cannot_gain_proof_from_matching_lengths_or_concat() {
         unsafe {
             (*dest).refcount = 1;
         }
-        let appended = js_string_append_known_heap(dest, raw);
+        let appended = append_heap_string(dest, raw);
         assert_eq!(dest, appended, "control must reach in-place append");
         assert!(!proven(appended));
     }

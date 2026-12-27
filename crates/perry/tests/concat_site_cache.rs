@@ -5,7 +5,7 @@
 //! Node is the oracle for every value below; a hand-computed expectation has
 //! been wrong before while perry was right. The IR pins say the lane FIRES
 //! (a program can be correct because the lane never ran), and the kill switch
-//! proves the plain fused helper still answers the same program.
+//! proves the plain concatenation still answers the same program.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -58,12 +58,9 @@ parts.push("k" + 4);
 console.log(parts.join(","));
 "#;
 
-/// The fused `"literal" + value` helper a site without the lane calls: the
-/// literal-operand form (`js_string_concat_lit_value_box`, rodata prefix,
-/// b1293bcd2d) where the left operand is a source literal, the boxed-prefix
-/// form otherwise.
-fn fused_literal_prefix_calls(ir: &str) -> usize {
-    call_count(ir, "js_string_concat_lit_value_box") + call_count(ir, "js_string_concat_value_box")
+/// The concatenations of a site without the lane.
+fn plain_concat_calls(ir: &str) -> usize {
+    call_count(ir, "js_string_concat_parts")
 }
 
 fn compile(dir: &Path, source: &str, extra_env: &[(&str, &str)]) -> (PathBuf, String) {
@@ -223,8 +220,8 @@ console.log("n:" + n);
         "no per-site table may be emitted for the large-bound site"
     );
     assert!(
-        fused_literal_prefix_calls(&ir) > 0,
-        "vacuity guard: the large-bound site must still reach the fused arm"
+        plain_concat_calls(&ir) > 0,
+        "vacuity guard: the large-bound site must still reach the plain concatenation"
     );
     let expected = node_oracle(dir.path());
     assert_matches_node(&bin, dir.path(), &expected, "large-bound");
@@ -251,7 +248,7 @@ console.log("n:" + n);
 }
 
 /// Kill switch: `PERRY_CONCAT_SITE_CACHE=0` at build time removes the lane,
-/// the same sites go back to the plain fused helper (vacuity guard: the
+/// the same sites go back to the plain concatenation (vacuity guard: the
 /// shape must still reach that arm), and the answers are unchanged.
 #[test]
 fn kill_switch_restores_the_plain_helper_and_stays_correct() {
@@ -264,8 +261,8 @@ fn kill_switch_restores_the_plain_helper_and_stays_correct() {
         "kill switch must remove the per-site lane"
     );
     assert!(
-        fused_literal_prefix_calls(&ir) > 0,
-        "fixture no longer reaches the fused literal-prefix arm — the absence \
+        plain_concat_calls(&ir) > 0,
+        "fixture no longer reaches the plain concatenation — the absence \
          assertion above would pass vacuously"
     );
     let expected = node_oracle(dir.path());

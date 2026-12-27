@@ -178,9 +178,8 @@ pub extern "C" fn js_string_concat(
     js_string_materialize_to_heap(concat_pair(a, b))
 }
 
-/// Format an f64 into a 32-byte stack buffer using the fast paths from
-/// `js_string_concat_value` / `js_value_concat_string`. Returns the number
-/// of bytes written.
+/// Format an f64 into a 32-byte stack buffer. Returns the number of bytes
+/// written.
 ///
 /// A call of its own: inside `write_operands`, its constants would be set up
 /// for operands without a number too.

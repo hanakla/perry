@@ -4,6 +4,7 @@
 
 use super::intern::{intern_slot, with_intern_table};
 use super::*;
+use crate::string::append_chain_tests::append_heap_string;
 
 fn malloc_object_count_for_test() -> usize {
     crate::gc::MALLOC_STATE.with(|s| s.borrow().objects.len())
@@ -711,14 +712,14 @@ fn test_string_append_inplace() {
     // First append: creates new string with 2x capacity and refcount=1
     let a = js_string_from_bytes(b"hello".as_ptr(), 5);
     let b = js_string_from_bytes(b" world".as_ptr(), 6);
-    let result = js_string_append_known_heap(a, b);
+    let result = append_heap_string(a, b);
     assert_eq!(string_as_str(result), "hello world");
     assert_eq!(unsafe { (*result).refcount }, 1); // uniquely owned
     assert!(unsafe { (*result).capacity } >= 22); // 2x capacity
 
     // Second append: should reuse same allocation (in-place)
     let c = js_string_from_bytes(b"!".as_ptr(), 1);
-    let result2 = js_string_append_known_heap(result, c);
+    let result2 = append_heap_string(result, c);
     assert_eq!(result2, result); // Same pointer — in-place append!
     assert_eq!(string_as_str(result2), "hello world!");
     assert_eq!(unsafe { (*result2).refcount }, 1); // still uniquely owned
@@ -729,7 +730,7 @@ fn test_string_append_shared_no_inplace() {
     // Create a string via append (refcount=1)
     let a = js_string_from_bytes(b"hello".as_ptr(), 5);
     let b = js_string_from_bytes(b" ".as_ptr(), 1);
-    let result = js_string_append_known_heap(a, b);
+    let result = append_heap_string(a, b);
     assert_eq!(unsafe { (*result).refcount }, 1);
 
     // Mark as shared (simulates `let y = x` in codegen)
@@ -738,7 +739,7 @@ fn test_string_append_shared_no_inplace() {
 
     // Append should NOT be in-place — must allocate fresh
     let c = js_string_from_bytes(b"world".as_ptr(), 5);
-    let result2 = js_string_append_known_heap(result, c);
+    let result2 = append_heap_string(result, c);
     assert_ne!(result2, result); // Different pointer — allocated fresh
     assert_eq!(string_as_str(result2), "hello world");
     assert_eq!(string_as_str(result), "hello "); // Original unchanged
@@ -750,13 +751,13 @@ fn test_string_append_empty_reuses_only_shared_source() {
     let shared = js_string_from_bytes(b"suffix".as_ptr(), 6);
     assert_eq!(unsafe { (*shared).refcount }, 0);
 
-    let reused = js_string_append_known_heap(empty, shared);
+    let reused = append_heap_string(empty, shared);
     assert_eq!(reused, shared);
     assert_eq!(unsafe { (*reused).refcount }, 0);
 
     // A later append must allocate instead of changing the aliased source.
     let bang = js_string_from_bytes(b"!".as_ptr(), 1);
-    let grown = js_string_append_known_heap(reused, bang);
+    let grown = append_heap_string(reused, bang);
     assert_ne!(grown, shared);
     assert_eq!(string_as_str(shared), "suffix");
     assert_eq!(string_as_str(grown), "suffix!");
@@ -765,19 +766,19 @@ fn test_string_append_empty_reuses_only_shared_source() {
     // second owner while leaving its in-place mutation permission intact.
     let a = js_string_from_bytes(b"a".as_ptr(), 1);
     let b = js_string_from_bytes(b"b".as_ptr(), 1);
-    let unique = js_string_append_known_heap(a, b);
+    let unique = append_heap_string(a, b);
     assert_eq!(unsafe { (*unique).refcount }, 1);
     let empty2 = js_string_from_bytes(b"".as_ptr(), 0);
-    let copied = js_string_append_known_heap(empty2, unique);
+    let copied = append_heap_string(empty2, unique);
     assert_ne!(copied, unique);
     assert_eq!(string_as_str(copied), "ab");
     assert_eq!(string_as_str(unique), "ab");
 
     // The tag-checked codegen entry point applies the same ownership rule.
     let empty3 = js_string_from_bytes(b"".as_ptr(), 0);
-    assert_eq!(js_string_append_known_heap(empty3, shared), shared);
+    assert_eq!(append_heap_string(empty3, shared), shared);
     let empty4 = js_string_from_bytes(b"".as_ptr(), 0);
-    let copied_known = js_string_append_known_heap(empty4, unique);
+    let copied_known = append_heap_string(empty4, unique);
     assert_ne!(copied_known, unique);
     assert_eq!(string_as_str(copied_known), "ab");
 }
@@ -786,7 +787,7 @@ fn test_string_append_empty_reuses_only_shared_source() {
 fn test_string_append_self() {
     // Self-append (s += s) must always allocate fresh
     let a = js_string_from_bytes(b"ab".as_ptr(), 2);
-    let result = js_string_append_known_heap(a, a);
+    let result = append_heap_string(a, a);
     assert_eq!(string_as_str(result), "abab");
 }
 
@@ -798,7 +799,7 @@ fn test_string_append_loop() {
     let mut inplace_count = 0u32;
     for _ in 0..1000 {
         let old_ptr = result;
-        result = js_string_append_known_heap(result, x);
+        result = append_heap_string(result, x);
         if result == old_ptr {
             inplace_count += 1;
         }
@@ -923,40 +924,39 @@ fn boxed_text(v: f64) -> String {
 }
 
 #[test]
-fn string_add_value_picks_the_operator_from_the_bits() {
-    // #7837 defect 1. `js_string_concat_value` takes an already-unboxed
-    // `StringHeader*`, so it cannot tell a lie from a string; these two take
-    // the NaN-box precisely so they can.
+fn concat_box_picks_the_operator_from_the_bits() {
+    // The operands arrive NaN-boxed, so a declared string that holds a number
+    // is told from a string.
     unsafe {
         // A real string on the declared side concatenates, whatever the other
         // operand holds — including a heap string, an SSO string and a number.
         assert_eq!(
-            boxed_text(js_string_add_value(boxed_heap("ab"), 5.0)),
+            boxed_text(js_string_concat_box(boxed_heap("ab"), 5.0)),
             "ab5"
         );
         assert_eq!(
-            boxed_text(js_value_add_string(5.0, boxed_heap("ab"))),
+            boxed_text(js_string_concat_box(5.0, boxed_heap("ab"))),
             "5ab"
         );
         let sso = js_string_new_sso(b"ab".as_ptr(), 2);
-        assert_eq!(boxed_text(js_string_add_value(sso, 5.0)), "ab5");
-        assert_eq!(boxed_text(js_value_add_string(5.0, sso)), "5ab");
+        assert_eq!(boxed_text(js_string_concat_box(sso, 5.0)), "ab5");
+        assert_eq!(boxed_text(js_string_concat_box(5.0, sso)), "5ab");
         assert_eq!(
-            boxed_text(js_string_add_value(boxed_heap("ab"), boxed_heap("cd"))),
+            boxed_text(js_string_concat_box(boxed_heap("ab"), boxed_heap("cd"))),
             "abcd"
         );
 
         // A LIE on the declared side is a numeric add, not a concatenation:
         // `const s: string = (42 as any); s + 7` is 49 in Node, and was "427".
-        assert_eq!(js_string_add_value(42.0, 7.0), 49.0);
-        assert_eq!(js_value_add_string(7.0, 42.0), 49.0);
+        assert_eq!(js_string_concat_box(42.0, 7.0), 49.0);
+        assert_eq!(js_string_concat_box(7.0, 42.0), 49.0);
         // ...and still concatenates when the OTHER operand is a real string.
         assert_eq!(
-            boxed_text(js_string_add_value(42.0, boxed_heap("x"))),
+            boxed_text(js_string_concat_box(42.0, boxed_heap("x"))),
             "42x"
         );
         assert_eq!(
-            boxed_text(js_value_add_string(boxed_heap("x"), 42.0)),
+            boxed_text(js_string_concat_box(boxed_heap("x"), 42.0)),
             "x42"
         );
     }
@@ -1120,96 +1120,6 @@ mod concat_chain_no_collect {
     }
 }
 
-/// The short-concat memo: `"prefix" + smallint` results are content-addressed,
-/// so two evaluations producing the same bytes share one string object.
-///
-/// This asserts OBJECT IDENTITY, not equality. Equality would pass whether or
-/// not the memo fires, which would make it a test that cannot fail — the whole
-/// point is proving the allocation was skipped.
-#[test]
-fn concat_memo_returns_one_object_for_equal_results() {
-    let _lock = crate::gc::global_side_table_test_lock();
-    crate::string::concat::test_clear_concat_memo();
-
-    crate::string::concat::test_reset_memo_governor();
-    let prefix = crate::string::js_string_from_bytes(b"field_".as_ptr(), 6);
-    // #9391's doorkeeper admits a result on its SECOND sighting, so the third
-    // evaluation is the first that can share. That ordering is the point: a
-    // result seen once never costs a rooted entry.
-    let _first = crate::string::js_string_concat_value(prefix, 7.0);
-    let second = crate::string::js_string_concat_value(prefix, 7.0);
-    // A DIFFERENT prefix object with the same bytes must still reach the entry:
-    // the memo is keyed on result content, not on operand identity.
-    let other_prefix = crate::string::js_string_from_bytes(b"field_".as_ptr(), 6);
-    assert_ne!(prefix as usize, other_prefix as usize);
-    let third = crate::string::js_string_concat_value(other_prefix, 7.0);
-
-    assert_eq!(
-        second as usize, third as usize,
-        "once admitted, equal concat results must share one memoized string"
-    );
-    let first = third;
-    unsafe {
-        assert_eq!((*first).byte_len, 7);
-        // Shared, so the in-place `+=` append can never mutate it under a
-        // second holder — the property that makes sharing sound at all.
-        assert_eq!((*first).refcount, 0);
-        let bytes = std::slice::from_raw_parts(crate::string::string_data(first), 7);
-        assert_eq!(bytes, b"field_7");
-    }
-}
-
-/// Distinct results must not alias, including across the memo's hash: a
-/// collision has to degrade to a miss, never to a wrong string.
-#[test]
-fn concat_memo_never_aliases_distinct_results() {
-    let _lock = crate::gc::global_side_table_test_lock();
-    crate::string::concat::test_clear_concat_memo();
-
-    let prefix = crate::string::js_string_from_bytes(b"field_".as_ptr(), 6);
-    let mut seen: Vec<(usize, String)> = Vec::new();
-    for n in 0..40u32 {
-        let s = crate::string::js_string_concat_value(prefix, n as f64);
-        let text = unsafe {
-            let b =
-                std::slice::from_raw_parts(crate::string::string_data(s), (*s).byte_len as usize);
-            String::from_utf8_lossy(b).into_owned()
-        };
-        assert_eq!(text, format!("field_{n}"));
-        for (other_ptr, other_text) in &seen {
-            if *other_text != text {
-                assert_ne!(
-                    *other_ptr, s as usize,
-                    "distinct results {other_text} and {text} must not share an object"
-                );
-            }
-        }
-        seen.push((s as usize, text));
-    }
-}
-
-/// A non-ASCII prefix is excluded: its `utf16_len` differs from `byte_len`, so
-/// a memoized result would carry the wrong `.length`.
-#[test]
-fn concat_memo_declines_non_ascii_prefixes() {
-    let _lock = crate::gc::global_side_table_test_lock();
-    crate::string::concat::test_clear_concat_memo();
-
-    let prefix = crate::string::js_string_from_bytes("é_".as_bytes().as_ptr(), 3);
-    let a = crate::string::js_string_concat_value(prefix, 1.0);
-    let b = crate::string::js_string_concat_value(prefix, 1.0);
-    assert_ne!(
-        a as usize, b as usize,
-        "a non-ASCII prefix must not be memoized"
-    );
-    unsafe {
-        // "é_1" is 4 bytes but 3 UTF-16 units; the memo path would have
-        // asserted byte_len == utf16_len.
-        assert_eq!((*a).byte_len, 4);
-        assert_eq!((*a).utf16_len, 3);
-    }
-}
-
 // ── #6085-class regression: a header that LIES about being ASCII ──────────
 //
 // Perry heap-string payloads are not guaranteed valid UTF-8 (WTF-8 lone
@@ -1269,39 +1179,6 @@ fn ascii_probe_falls_back_to_a_scan_when_the_header_lies() {
     }
 }
 
-/// The `"prefix" + i` memo probe ([`js_string_concat_value`]'s memoizable
-/// gate) must not memoize off a header-lying prefix either: `prefix_u16 ==
-/// prefix_blen` is a necessary pre-filter, not the ASCII predicate — the
-/// `bytes_all_ascii` scan after it is what actually decides.
-#[test]
-fn concat_memo_declines_a_prefix_whose_header_lies_about_being_ascii() {
-    let _lock = crate::gc::global_side_table_test_lock();
-    crate::string::concat::test_clear_concat_memo();
-    crate::string::concat::test_reset_memo_governor();
-
-    let malformed: &[u8] = &[0xC3];
-    let prefix = js_string_from_bytes(malformed.as_ptr(), malformed.len() as u32);
-    unsafe {
-        assert_eq!(
-            (*prefix).utf16_len,
-            (*prefix).byte_len,
-            "premise: header must (wrongly) report equal lengths"
-        );
-    }
-    // Same 3-call shape as `concat_memo_returns_one_object_for_equal_results`:
-    // the doorkeeper admits a result only on its SECOND sighting, so a
-    // 2-call probe cannot distinguish "declined outright" from "memoizable,
-    // just not admitted yet" — the second and third calls are the pair that
-    // would share identity if this prefix were (wrongly) memoized.
-    let _first = crate::string::js_string_concat_value(prefix, 1.0);
-    let second = crate::string::js_string_concat_value(prefix, 1.0);
-    let third = crate::string::js_string_concat_value(prefix, 1.0);
-    assert_ne!(
-        second as usize, third as usize,
-        "a header-lying malformed prefix must not be memoized"
-    );
-}
-
 /// The observable divergence the (now-fixed) header-trick bug produced:
 /// concatenating a malformed operand with an ordinary ASCII string, on
 /// either side, must come out `isWellFormed() === false` — the same answer
@@ -1339,78 +1216,6 @@ fn concat_box_reports_not_well_formed_for_a_malformed_operand_either_side() {
             );
         }
     }
-}
-
-/// #9391: the memo must stop PROBING when it stops paying.
-///
-/// `bench_gc_pressure` builds half a million distinct `"item_" + i` strings.
-/// Before the governor the memo probed every one of them for six hits, and the
-/// probe alone — buffer assembly plus hashing — cost the row 21 ms against
-/// 12 ms with the memo compiled out.
-///
-/// This asserts the governor's DECISION, not a wall-clock number: a timing
-/// test here would be noise-sensitive and would not say why it failed.
-#[test]
-fn concat_memo_governor_disables_itself_when_nothing_hits() {
-    crate::string::concat::test_reset_memo_governor();
-    assert!(
-        crate::string::concat::test_memo_enabled(),
-        "governor starts enabled"
-    );
-
-    // One full window of candidates, none of which hit.
-    let window = crate::string::concat::test_memo_window();
-    for _ in 0..window {
-        crate::string::concat::test_memo_should_probe();
-    }
-    assert!(
-        !crate::string::concat::test_memo_enabled(),
-        "a window with no hits must turn the probe off"
-    );
-}
-
-/// The other half: a workload that DOES hit keeps the memo on, so the governor
-/// cannot silently disable the case the memo exists for
-/// (`bench_object_property`, which hits 211,960 times out of 212,000).
-#[test]
-fn concat_memo_governor_stays_on_when_hits_are_frequent() {
-    crate::string::concat::test_reset_memo_governor();
-    let window = crate::string::concat::test_memo_window();
-    for _ in 0..window {
-        crate::string::concat::test_memo_should_probe();
-        crate::string::concat::test_memo_note_hit();
-    }
-    assert!(
-        crate::string::concat::test_memo_enabled(),
-        "a window that hits every time must keep the probe on"
-    );
-}
-
-/// And it recovers: a backoff always expires into a probation window, so a
-/// program whose first phase misses and whose second phase hits is picked up
-/// rather than left permanently disabled.
-#[test]
-fn concat_memo_governor_recovers_after_backoff() {
-    crate::string::concat::test_reset_memo_governor();
-    let window = crate::string::concat::test_memo_window();
-    for _ in 0..window {
-        crate::string::concat::test_memo_should_probe();
-    }
-    assert!(!crate::string::concat::test_memo_enabled());
-
-    // Serving the backoff out must eventually re-enable. The exact number of
-    // windows is a tuning detail; that it terminates is the contract.
-    let mut windows = 0;
-    while !crate::string::concat::test_memo_enabled() && windows < 8 {
-        for _ in 0..window {
-            crate::string::concat::test_memo_should_probe();
-        }
-        windows += 1;
-    }
-    assert!(
-        crate::string::concat::test_memo_enabled(),
-        "backoff must expire into a probation window, got stuck for {windows} windows"
-    );
 }
 
 /// #9409: `split("")` cuts at UTF-16 CODE UNIT boundaries, so an astral
@@ -1775,14 +1580,12 @@ fn boxed_number_concat_matches_heap_builder_at_inline_boundary() {
             let scope = crate::gc::RuntimeHandleScope::new();
             let prefix = js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32);
             let root = scope.root_string_ptr(prefix);
-            let expected = js_string_concat_value(root.get_raw_const_ptr(), value);
-            let expected_bytes = unsafe {
-                std::slice::from_raw_parts(string_data(expected), (*expected).byte_len as usize)
-            }
-            .to_vec();
-            let expected_units = unsafe { (*expected).utf16_len };
-            let expected_flags = unsafe { (*expected).flags };
-            let actual = super::concat::js_string_concat_value_box(root.get_raw_const_ptr(), value);
+            let digits = js_format_f64(value);
+            let expected_bytes = [bytes, digits.as_bytes()].concat();
+            let expected_units = unsafe { (*prefix).utf16_len } + digits.len() as u32;
+            let expected_flags = unsafe { (*prefix).flags };
+            let head = root.get_raw_const_ptr::<StringHeader>() as i64;
+            let actual = js_string_concat_box(crate::value::js_nanbox_string(head), value);
             let inline = crate::value::JSValue::from_bits(actual.to_bits()).is_short_string();
             let actual = crate::value::js_jsvalue_to_string(actual);
             let actual_bytes = unsafe {

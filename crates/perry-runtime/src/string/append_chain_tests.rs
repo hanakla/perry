@@ -26,6 +26,15 @@ fn append(first: f64, rest: &[ConcatPartSlot]) -> f64 {
     js_string_append_chain(parts.as_ptr(), parts.len() as i32)
 }
 
+/// `dest` with `src` behind it, for the tests of one operand.
+pub(super) fn append_heap_string(
+    dest: *mut StringHeader,
+    src: *const StringHeader,
+) -> *mut StringHeader {
+    let [dest, src] = [dest, src.cast_mut()].map(|text| f64::from_bits(STRING_TAG | text as u64));
+    header(append(dest, &[ConcatPartSlot::value(src)])).cast_mut()
+}
+
 fn header(value: f64) -> *const StringHeader {
     let value = JSValue::from_bits(value.to_bits());
     assert!(value.is_string());

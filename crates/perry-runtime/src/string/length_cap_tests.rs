@@ -8,11 +8,11 @@
 
 use super::concat_parts::ConcatPartSlot;
 use super::{
-    MAX_STRING_LENGTH, StringHeader, concat_values, js_string_append_chain,
-    js_string_append_known_heap, js_string_concat, js_string_from_bytes,
-    js_string_from_bytes_with_capacity,
+    MAX_STRING_LENGTH, StringHeader, concat_values, js_string_append_chain, js_string_concat,
+    js_string_from_bytes, js_string_from_bytes_with_capacity,
 };
 use crate::error::{ERROR_KIND_RANGE_ERROR, ErrorHeader};
+use crate::string::append_chain_tests::append_heap_string;
 
 /// A heap string of `text` whose header reports `units` UTF-16 units.
 fn claiming(text: &str, units: usize) -> *mut StringHeader {
@@ -103,10 +103,10 @@ fn concat_chain_throws_past_the_limit() {
 fn append_in_place_throws_past_the_limit() {
     let dest = accumulator("ab", MAX_STRING_LENGTH - 1);
     let src = js_string_from_bytes(b"c".as_ptr(), 1);
-    let grown = js_string_append_known_heap(dest, src);
+    let grown = append_heap_string(dest, src);
     assert_eq!(grown, dest, "in-place arm");
     assert_eq!(units(grown), MAX_STRING_LENGTH);
-    assert_invalid_string_length(|| js_string_append_known_heap(grown, src));
+    assert_invalid_string_length(|| append_heap_string(grown, src));
     assert_eq!(
         units(grown),
         MAX_STRING_LENGTH,
@@ -119,7 +119,7 @@ fn append_growth_throws_past_the_limit() {
     // Shared (refcount 0) dest: the growth arm, which writes the new header itself.
     let dest = claiming("ab", MAX_STRING_LENGTH);
     let src = js_string_from_bytes(b"c".as_ptr(), 1);
-    assert_invalid_string_length(|| js_string_append_known_heap(dest, src));
+    assert_invalid_string_length(|| append_heap_string(dest, src));
 }
 
 #[test]

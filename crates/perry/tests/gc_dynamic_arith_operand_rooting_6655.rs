@@ -23,7 +23,7 @@
 //!
 //! Coverage: `js_dynamic_{mul,sub,div,mod,pow,shr,shl,bitand,bitor,bitxor,ushr}`,
 //! `js_numeric_step`, `abstract_relational` behind `js_rel_{lt,gt,le,ge}`, and
-//! `js_string_concat_value` / `js_value_concat_string`.
+//! the string concatenation.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -301,9 +301,8 @@ console.log("failures:", failures);
     );
 }
 
-/// `js_string_concat_value` / `js_value_concat_string` hold the raw
-/// `*const StringHeader` operand across `string_storage_alloc` (fast path) and
-/// across `js_jsvalue_to_string`'s user `toString` (slow path).
+/// The string operand is live while the other operand's `toString` runs and
+/// while the result is allocated.
 #[test]
 fn string_concat_operands_survive_forced_evacuation() {
     let dir = tempfile::tempdir().expect("tempdir");

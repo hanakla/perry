@@ -1,3 +1,4 @@
+use super::super::concat::fast_itoa_u32;
 use super::*;
 use crate::value::{JSValue, STRING_TAG};
 
@@ -232,65 +233,6 @@ fn a_result_cell_is_zero_past_its_text() {
             unsafe { std::slice::from_raw_parts(string.cast::<u8>().add(used), payload - used) };
         assert!(tail.iter().all(|b| *b == 0), "{digits}: {tail:?}");
     }
-}
-
-#[test]
-fn literal_value_box_matches_the_fused_value_box() {
-    use super::super::concat::js_string_concat_value_box;
-    let prefixes: [(&'static str, f64); 4] = [
-        ("k", heap("k")),
-        ("item-", heap("item-")),
-        ("user_id_", heap("user_id_")),
-        ("abcd", heap("abcd")),
-    ];
-    let values = [
-        0.0,
-        7.0,
-        42.0,
-        99_999.0,
-        100_000.0,
-        750_000.0,
-        4_294_967_295.0,
-        4_294_967_296.0,
-        -1.0,
-        -0.0,
-        1.5,
-        f64::NAN,
-        f64::INFINITY,
-        1e21,
-    ];
-    for (text, prefix_box) in prefixes {
-        let prefix = (prefix_box.to_bits() & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader;
-        for (v, eligible) in values
-            .iter()
-            .flat_map(|v| [(*v, 0), (*v, CONCAT_LIT_MEMO_ELIGIBLE)])
-        {
-            let meta = text.len() as u64 | ((text.len() as u64) << 32) | eligible;
-            let new = js_string_concat_lit_value_box(text.as_ptr(), meta, v);
-            let old = js_string_concat_value_box(prefix, v);
-            assert_eq!(
-                JSValue::from_bits(new.to_bits()).is_short_string(),
-                JSValue::from_bits(old.to_bits()).is_short_string(),
-                "{text}+{v}: inline/heap representation"
-            );
-            let text_of = |boxed: f64| -> Vec<u8> {
-                let bits = boxed.to_bits();
-                if JSValue::from_bits(bits).is_short_string() {
-                    let mut buf = [0u8; crate::value::SHORT_STRING_MAX_LEN];
-                    let len = JSValue::from_bits(bits).short_string_to_buf(&mut buf);
-                    buf[..len].to_vec()
-                } else {
-                    bytes((bits & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader)
-                }
-            };
-            assert_eq!(text_of(new), text_of(old), "{text}+{v}");
-        }
-    }
-    // A non-number takes the ToString arm.
-    let meta = 1u64 | (1u64 << 32);
-    let joined = js_string_concat_lit_value_box(b"k".as_ptr(), meta, heap("tail"));
-    let ptr = (joined.to_bits() & 0x0000_FFFF_FFFF_FFFF) as *const StringHeader;
-    assert_eq!(bytes(ptr), b"ktail");
 }
 
 #[test]

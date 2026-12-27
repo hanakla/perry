@@ -1,7 +1,4 @@
-//! String method and concatenation lowering.
-//!
-//! Contains `lower_string_method`, `lower_string_self_append`,
-//! `lower_string_coerce_concat`, and `lower_string_concat`.
+//! String method lowering.
 
 use anyhow::{Result, bail};
 use perry_hir::Expr;

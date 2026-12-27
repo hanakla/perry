@@ -476,9 +476,6 @@ pub(crate) fn is_definitely_string_expr(ctx: &FnCtx<'_>, e: &Expr) -> bool {
 /// therefore selects a *lowering*, never an *answer*.
 ///
 /// The places that must NOT use it, and why:
-/// - the `l ^ r` arm of `+` lowers through `js_string_concat_value` /
-///   `js_value_concat_string`, which take an already-unboxed `StringHeader*`
-///   and cannot tell a lie from a string;
 /// - the N-way chain fold formats each part as a string, so an all-declared
 ///   chain of numbers would concatenate where the spec adds;
 /// - the `Map` string-key fast paths in `expr::math_simple` key a lookup on

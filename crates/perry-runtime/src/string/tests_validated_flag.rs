@@ -1,6 +1,7 @@
 //! One encoding/count proof is shared by string producers and regex binding.
 //! Unknown input is the negative control for every combining writer.
 use super::*;
+use crate::string::append_chain_tests::append_heap_string;
 
 #[cfg(feature = "regex-engine")]
 #[test]
@@ -75,7 +76,7 @@ fn append_and_append_chain_recompute_the_proof_for_the_written_payload() {
         unsafe {
             (*dest).refcount = 1;
         }
-        let appended = js_string_append_known_heap(dest, piece);
+        let appended = append_heap_string(dest, piece);
         assert_eq!(appended, dest, "the test needs the in-place path");
         assert_eq!(carries(appended), known);
 

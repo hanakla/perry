@@ -107,7 +107,7 @@ pub extern "C" fn js_number_to_string(value: f64) -> *mut StringHeader {
 /// moment it comes back, so a `*mut StringHeader` return made every one of
 /// them pay for a heap string even for a three-byte answer — or, inside
 /// 0..256, a thread-local cache probe. `"" + n` never did: its
-/// `js_string_concat_value_box` packs a result of at most
+/// concatenation packs a result of at most
 /// `SHORT_STRING_MAX_LEN` bytes into an SSO immediate. This gives the other
 /// three spellings the same arm: every integer in `-9999..=99999`, `NaN`, and
 /// short fractions like `"0.5"` / `"-1.5"` come back as SSO bits with no
