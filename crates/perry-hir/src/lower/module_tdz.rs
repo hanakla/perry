@@ -994,6 +994,11 @@ pub(crate) fn remove_checks(module: &mut Module) {
 /// whole body has run: it keeps none. Top-level code and class bodies do not
 /// depend on importers and are left as they are.
 pub fn apply_outside_cycles(module: &mut Module) {
+    // The body of a module with a top-level `await` is a function by now, and
+    // `init` holds its declarations alone: no index says when one has run.
+    if module.async_init_function.is_some() {
+        return;
+    }
     // A check right after its own declarator never throws; outside a cycle no
     // importer reads the binding before it, so it needs no sentinel either.
     let mut index = 1;
