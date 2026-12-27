@@ -855,7 +855,7 @@ pub fn expected_argument_count(params: &[Param]) -> u32 {
     params
         .iter()
         .take_while(|p| {
-            (p.default.is_none() || p.optional)
+            p.default.is_none()
                 && !p.is_rest
                 && p.arguments_object.is_none()
                 && !crate::cap_fields::is_cap_field_name(&p.name)
