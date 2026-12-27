@@ -331,7 +331,7 @@ fn emit_copy(
     };
     let slots = ctx.func.alloca_entry(I64);
     let undefined = double_literal(f64::from_bits(TAG_UNDEFINED));
-    let in_place = in_place(ctx.target_triple);
+    let in_place = false && in_place(ctx.target_triple);
     let site = if in_place {
         site_global(ctx)
     } else {
