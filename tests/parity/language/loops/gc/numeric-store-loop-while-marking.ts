@@ -103,10 +103,24 @@ function overwrite(boxes: any): void {
     }
   }
 }
+// A getter in the table runs once for each store, whether a collection marks or not.
+let reads = 0;
+const getterBoxes: any = Array.from({ length: PER }, () => new Box());
+function overwriteByGetter(boxes: any): void {
+  const K: any = ["a", "v"];
+  Object.defineProperty(K, "1", { get: () => { reads++; return "v"; } });
+  for (let r = 0; r < 40; r++) {
+    for (let j = 0; j < 100; j++) {
+      const o = boxes[j];
+      o[K[r % 2]] = r + j;
+    }
+  }
+}
 function move(g: number): void {
   const boxes = groupsOf(chain)[g];
   for (let k = 0; k < PER; k++) copyInto(boxes[k], cells[g * PER + k]);
   overwrite(boxes);
+  overwriteByGetter(getterBoxes);
 }
 
 let lost = 0;
@@ -136,7 +150,7 @@ async function main(): Promise<void> {
     churn();
     check();
   }
-  console.log('moved', moved, 'lost', lost, survivors.length, sum);
+  console.log('moved', moved, 'lost', lost, survivors.length, sum, 'reads', reads);
 }
 main();
 export {};

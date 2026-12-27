@@ -1371,11 +1371,12 @@ fn object_array_numeric_write_slots(
 
 /// #6812 (w12): preflight for the TABLE-DRIVEN write lane
 /// (`o[K[idx]] = v`). Validates the key table (live array, length covers
-/// the proven index range, first `required_len` entries are strings),
-/// materializes each entry to a stable heap string (SSO elements allocate,
-/// so the array/table/keys are rooted across materialization), then runs
-/// the SAME receiver-prefix proof as the numeric guard via
-/// `object_array_numeric_write_slots` — spill lanes included. On success,
+/// the proven index range, no entry can be a getter, first `required_len`
+/// entries are strings), materializes each entry to a stable heap string
+/// (SSO elements allocate, so the array/table/keys are rooted across
+/// materialization), then runs the SAME receiver-prefix proof as the
+/// numeric guard via `object_array_numeric_write_slots` — spill lanes
+/// included. On success,
 /// writes each resolved lane into `out_lanes` in the emitter's encoding
 /// (`(slot + 1) | spill_flag`) and returns 1.
 #[unsafe(no_mangle)]
@@ -1402,7 +1403,14 @@ pub extern "C" fn js_object_array_keytable_write_guard(
     {
         return 0;
     }
-    if unsafe { (*(kt_addr as *const crate::array::ArrayHeader)).length } < required_len {
+    let table = kt_addr as *const crate::array::ArrayHeader;
+    // A getter of an entry, its own or inherited through a hole, runs once for
+    // each store of the loop, so this check must not read such a table.
+    if unsafe {
+        (*table).length < required_len
+            || crate::array::array_has_element_accessors_resolved(table)
+            || crate::array::array_index_fast_path_invalid_for(kt_gc._reserved)
+    } {
         return 0;
     }
     let scope = crate::gc::RuntimeHandleScope::new();
