@@ -289,6 +289,11 @@ pub(crate) fn invalid_view() -> ! {
     )
 }
 
+/// The element count of a cell that is neither detached nor out of bounds.
+pub(crate) unsafe fn live_length(addr: usize) -> Option<usize> {
+    checked_length(addr).ok()
+}
+
 /// ValidateTypedArray distinguishes an invalid view from a live empty one.
 pub(crate) unsafe fn validated_length(addr: usize) -> usize {
     checked_length(addr).unwrap_or_else(|_| invalid_view())

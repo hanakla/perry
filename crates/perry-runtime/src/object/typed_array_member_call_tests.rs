@@ -3,7 +3,9 @@
 //! structure read behind `js_typed_array_subarray_call`, one check per link
 //! against its declared layout) and the by-name
 //! dispatcher's relinked-view arm (`relinked_byte_view_call`).
-use super::{declared_method_receiver, js_typed_array_subarray_call, SUBARRAY};
+use super::{
+    declared_method_receiver, js_typed_array_set_call, js_typed_array_subarray_call, SUBARRAY,
+};
 use crate::typedarray::{js_typed_array_new, KIND_INT16, KIND_INT32};
 use crate::value::JSValue;
 
@@ -118,6 +120,31 @@ fn a_plain_subarray_admits_its_receiver_once_and_materializes_nothing() {
             assert!(store::bag(ta as usize).is_null());
         }
     }
+}
+
+/// `set` admits its receiver and its source once each and copies between the
+/// byte kinds and a Node `Buffer`, on either side, as between any other kinds.
+#[test]
+fn a_set_admits_each_operand_once() {
+    use crate::buffer::{buffer_alloc, header::test_byte_cell_proofs, store};
+    use crate::typedarray::{js_typed_array_get, js_typed_array_set_from, KIND_UINT8};
+    let ta = js_typed_array_new(KIND_INT16 as i32, 4.0);
+    let same = js_typed_array_new(KIND_INT16 as i32, 2.0);
+    crate::typedarray::js_typed_array_set(same, 0, 300.0);
+    unsafe { js_typed_array_set_call(boxed(ta), boxed(same), 0.0, 2) };
+    let before = test_byte_cell_proofs();
+    unsafe { js_typed_array_set_call(boxed(ta), boxed(same), 1.0, 2) };
+    assert_eq!(test_byte_cell_proofs() - before, 2);
+    assert_eq!(js_typed_array_get(ta, 1), 300.0);
+
+    let bytes = js_typed_array_new(KIND_UINT8 as i32, 2.0);
+    let buffer = buffer_alloc(2);
+    unsafe { store::set_length(buffer as usize, 2) };
+    let pair = crate::typedarray::js_typed_array_subarray(ta, 0, 0.0, 1, 2.0);
+    js_typed_array_set_from(buffer.cast(), boxed(pair), 0.0);
+    js_typed_array_set_from(bytes, boxed(buffer), 0.0);
+    assert_eq!(crate::buffer::js_buffer_get(buffer, 1), 44);
+    assert_eq!(js_typed_array_get(bytes, 1), 44.0);
 }
 
 /// A bag with other keys (`.buffer` was read, an expando) keeps the by-name

@@ -1,0 +1,1 @@
+`set` of a `Uint8Array` or a `Buffer` is the function of every typed-array kind. An offset or a source that does not fit throws `RangeError: offset is out of bounds` without a `code`, also for an array-like of infinite `length`, a detached or out-of-bounds operand names `%TypedArray%.prototype.set`, and a `DataView` source copies nothing, as in Node.
