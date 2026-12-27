@@ -1,31 +1,36 @@
 //! Shared synchronous IteratorClose and yield* abrupt protocol operations.
 use super::{is_object_like_value, throw_iterator_result_not_object};
 
-#[inline(never)]
-fn call_protocol(iter_value: f64, arg: Option<f64>, name: &[u8]) -> Option<f64> {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let iter = scope.root_nanbox_f64(iter_value);
-    let arg = arg.map(|value| scope.root_nanbox_f64(value));
-    let key = crate::string::js_string_from_bytes_longlived(name.as_ptr(), name.len() as u32);
-    let ret = crate::object::js_object_get_field_by_name_f64(
+/// GetMethod(iter, name): `None` when the property is nullish.
+fn protocol_method(iter: &crate::gc::RuntimeHandle<'_>, name: &'static [u8]) -> Option<f64> {
+    let key = crate::string::static_key_atom(name);
+    let method = crate::object::js_object_get_field_by_name_f64(
         crate::value::js_nanbox_get_pointer(iter.get_nanbox_f64())
             as *const crate::object::ObjectHeader,
         key,
     );
     if matches!(
-        ret.to_bits(),
+        method.to_bits(),
         crate::value::TAG_UNDEFINED | crate::value::TAG_NULL
     ) {
         return None;
     }
-    if !crate::proxy::is_callable_function(ret) {
+    if !crate::proxy::is_callable_function(method) {
         crate::closure::throw_not_callable();
     }
-    let method = scope.root_nanbox_f64(ret);
-    let args = [arg.as_ref().map_or(0.0, |arg| arg.get_nanbox_f64())];
+    Some(method)
+}
+
+/// Call(method, iter, « arg »), whose result must be an Object.
+fn call_protocol_method(
+    iter: &crate::gc::RuntimeHandle<'_>,
+    method: f64,
+    arg: Option<&crate::gc::RuntimeHandle<'_>>,
+) -> f64 {
+    let args = [arg.map_or(0.0, |arg| arg.get_nanbox_f64())];
     let result = unsafe {
         crate::closure::native_call_value_this(
-            method.get_nanbox_f64(),
+            method,
             crate::closure::JsThis::from_f64(iter.get_nanbox_f64()),
             if arg.is_some() {
                 args.as_ptr()
@@ -38,14 +43,57 @@ fn call_protocol(iter_value: f64, arg: Option<f64>, name: &[u8]) -> Option<f64> 
     if !is_object_like_value(result) {
         throw_iterator_result_not_object();
     }
-    Some(result)
+    result
+}
+
+#[inline(never)]
+fn call_protocol(iter: f64, arg: f64, name: &'static [u8]) -> Option<f64> {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let iter = scope.root_nanbox_f64(iter);
+    let arg = scope.root_nanbox_f64(arg);
+    let method = protocol_method(&iter, name)?;
+    Some(call_protocol_method(&iter, method, Some(&arg)))
+}
+
+/// The `return` that a sync generator inherits, when nothing before
+/// `%GeneratorPrototype%` on its chain has a property.
+unsafe fn generator_inherited_return(iter: f64) -> Option<f64> {
+    let header = crate::value::addr_class::pointer_value_header(iter.to_bits())?;
+    if crate::gc_type_is_not_object!(header.obj_type) {
+        return None;
+    }
+    let iter = crate::value::js_nanbox_get_pointer(iter) as *const crate::object::ObjectHeader;
+    let holder = crate::object::sync_generator_next_owner(iter)?;
+    crate::runtime_state_key!(b"return").read_own(holder.cast_mut())
+}
+
+/// IteratorClose of an iterator that is not done (ECMA-262 7.4.11). It drops
+/// the result of `return`, so a sync generator whose `return` is the intrinsic
+/// one is resumed directly: its `finally` blocks run, and no IteratorResult is
+/// made of what they yield or return.
+#[inline(never)]
+fn close_iterator(iter: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let iter = scope.root_nanbox_f64(iter);
+    let method = unsafe { generator_inherited_return(iter.get_nanbox_f64()) }
+        .or_else(|| protocol_method(&iter, b"return"));
+    let Some(method) = method else {
+        return;
+    };
+    let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+    let resumed = unsafe {
+        crate::object::resume_intrinsic_sync_step(iter.get_nanbox_f64(), method, undefined)
+    };
+    if resumed.is_none() {
+        call_protocol_method(&iter, method, None);
+    }
 }
 
 fn iterator_close_if_not_done(iter: f64, done: f64) -> f64 {
     if crate::value::js_is_truthy(done) == 0
         && !unsafe { crate::object::collection_iterator_has_no_return(iter) }
     {
-        call_protocol(iter, None, b"return");
+        close_iterator(iter);
     }
     f64::from_bits(crate::value::TAG_UNDEFINED)
 }
@@ -106,7 +154,7 @@ fn iterator_delegate_kind(iter: f64, next: f64) -> f64 {
 fn iterator_delegate_return(iter: f64, value: f64) -> f64 {
     // Undefined is an absence sentinel; a present method returning undefined
     // instead throws in call_protocol. Unfinished results retain identity.
-    call_protocol(iter, Some(value), b"return")
+    call_protocol(iter, value, b"return")
         .unwrap_or_else(|| f64::from_bits(crate::value::TAG_UNDEFINED))
 }
 
@@ -115,11 +163,7 @@ fn iterator_delegate_throw(iter: f64, error: f64) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
     let iter = scope.root_nanbox_f64(iter);
     let error = scope.root_nanbox_f64(error);
-    if let Some(result) = call_protocol(
-        iter.get_nanbox_f64(),
-        Some(error.get_nanbox_f64()),
-        b"throw",
-    ) {
+    if let Some(result) = call_protocol(iter.get_nanbox_f64(), error.get_nanbox_f64(), b"throw") {
         return result;
     }
     iterator_close_if_not_done(
