@@ -384,7 +384,8 @@ pub(crate) fn schedule_verdict(
 ) -> Result<String, String> {
     let summary = format!(
         "[gc-schedule] forced_collections={forced} copying_minors={cycles} \
-         moved_objects={moved} loop_polls={loop_polls}"
+         moved_objects={moved} loop_polls={loop_polls} walk={:?}",
+        crate::closure::walk_counts()
     );
     let cause = if forced == 0 {
         Some("no safepoint ever forced a collection")

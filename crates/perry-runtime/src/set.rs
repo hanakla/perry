@@ -2015,7 +2015,16 @@ fn js_set_foreach_impl(
                 }
                 continue;
             }
+            let before = [cb.to_bits(), this_v.as_f64().to_bits()];
             crate::closure::call_loop_callback(cb, &direct, this_v, args);
+            crate::closure::note_walk_call(
+                direct.is_some(),
+                [
+                    set_handle.get_raw_const_ptr::<SetHeader>() != set,
+                    callback_handle.get_nanbox_f64().to_bits() != before[0],
+                    this_handle.get_nanbox_f64().to_bits() != before[1],
+                ],
+            );
         }
     }
     let set = set_handle.get_raw_const_ptr::<SetHeader>();

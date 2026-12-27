@@ -271,6 +271,46 @@ impl DirectCall3 {
     }
 }
 
+/// Measurement only: calls that enter the body directly and calls through the
+/// general value call, then the calls of each kind that returned with the
+/// collection, the callback or the receiver moved.
+pub(crate) static WALK_COUNTS: [std::sync::atomic::AtomicU64; 8] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+
+/// Measurement only: one finished call. `moved` is (collection, callback, receiver).
+pub(crate) fn note_walk_call(direct: bool, moved: [bool; 3]) {
+    let kind = usize::from(!direct);
+    for (i, moved) in moved.into_iter().enumerate() {
+        WALK_COUNTS[2 + 3 * kind + i]
+            .fetch_add(u64::from(moved), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Measurement only: the counts so far.
+pub(crate) fn walk_counts() -> [u64; 8] {
+    std::array::from_fn(|i| WALK_COUNTS[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Measurement only: prints the counts as rows of `row`, and starts again from zero.
+pub(crate) fn print_walk_counts(row: u32) {
+    let names = [
+        "direct",
+        "general",
+        "direct_collection_moved",
+        "direct_callback_moved",
+        "direct_receiver_moved",
+        "general_collection_moved",
+        "general_callback_moved",
+        "general_receiver_moved",
+    ];
+    for (name, count) in names.iter().zip(&WALK_COUNTS) {
+        println!(
+            "row{row}_{name} {}",
+            count.swap(0, std::sync::atomic::Ordering::Relaxed)
+        );
+    }
+}
+
 /// One call of a `forEach` callback, for which [`DirectCall3::resolve_value`]
 /// returned `direct`: into that body, else through the general value call.
 ///
@@ -283,6 +323,7 @@ pub(crate) unsafe fn call_loop_callback(
     this: crate::closure::JsThis,
     args: [f64; 3],
 ) {
+    WALK_COUNTS[usize::from(direct.is_none())].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(direct) = direct {
         let closure = crate::value::JSValue::from_bits(callback.to_bits()).as_pointer();
         direct.call(closure, this, args[0], args[1], args[2]);
