@@ -728,7 +728,7 @@ fn registered_root_operands_are_reloaded_rather_than_rooted() {
 // concat read the string's pre-move address: an empty line, exit code 0.
 
 /// An operand that is statically NUMERIC *and* can collect, so `"lit" + it`
-/// takes the fused `js_string_concat_value_box` path — the exact expression form
+/// takes the `js_string_concat_parts` path — the exact expression form
 /// #7114 was reported against.
 ///
 /// A non-`Add` `Expr::Binary` is numeric by construction (`is_numeric_expr`),
@@ -818,14 +818,15 @@ fn init_ir_slices_only_the_function_under_test() {
     );
 }
 
+/// The store of an ASCII source literal into its operand slot.
+const LITERAL_OPERAND: &str =
+    "store i64 ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_";
+
 /// `"acc:" + <allocating numeric>` — the reported shape.
 ///
-/// The invariant: **no operand register may outlive a collection point.** The
-/// literal is not rooted (it does not need to be — it is already a registered
-/// root and can never be swept), so the only thing that makes it correct is
-/// that its `load` is emitted BELOW the sibling that collects.
+/// The invariant: **no operand register may outlive a collection point.**
 #[test]
-fn string_literal_concat_operand_is_re_derived_below_the_allocating_sibling() {
+fn string_literal_concat_operand_is_a_constant_below_the_allocating_sibling() {
     let ir = ir_for(
         "concat_reload.ts",
         vec![Stmt::Expr(Expr::Binary {
@@ -840,73 +841,16 @@ fn string_literal_concat_operand_is_re_derived_below_the_allocating_sibling() {
     // IR, and count-anchored, so "the concat" and "the sibling's allocation"
     // are unambiguous rather than "whichever matched first".
     let f = init_ir(&ir);
-    let handle = "load double, ptr @concat_reload_ts_.str.";
-    // JST slice 3: an ASCII source-literal prefix reaches the runtime as its
-    // rodata address and lengths (`js_string_concat_lit_value_box`), a
-    // link-time constant. There is no register holding the literal to go
-    // stale across the sibling's collection point, so the invariant below
-    // holds by construction; assert that form directly.
-    if f.contains("call double @js_string_concat_lit_value_box(") {
-        assert_eq!(
-            f.matches("call double @js_string_concat_lit_value_box(")
-                .count(),
-            1,
-            "exactly one fused string+value concat in @main:\n{f}"
-        );
-        assert_eq!(object_allocation_count(f), 1, "{f}");
-        assert!(
-            f.contains(
-                "@js_string_concat_lit_value_box(i64 ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_"
-            ),
-            "the literal must travel as a constant image address, never a \
-             register that a collection could leave stale:\n{f}"
-        );
-        assert_no_temp_rooting(f, "a constant operand needs no slot");
-        return;
-    }
+    // An ASCII source literal reaches the runtime as the address of its rodata,
+    // a link-time constant: no register holds it across the collection point.
     assert_eq!(
-        f.matches("call double @js_string_concat_value_box(")
-            .count(),
+        f.matches("call double @js_string_concat_parts(").count(),
         1,
-        "exactly one fused string+value concat in @main:\n{f}"
+        "exactly one concatenation in @main:\n{f}"
     );
-    assert_eq!(
-        object_allocation_count(f),
-        1,
-        "exactly one allocating sibling in @main:\n{f}"
-    );
-    assert_eq!(
-        f.matches(handle).count(),
-        2,
-        "the literal's handle must be loaded TWICE in @main: once where the \
-         operand is lowered, and once re-derived below the collection point. \
-         One load is the #7114 bug; three means something else is re-lowering \
-         it:\n{f}"
-    );
-
-    let concat = f.find("call double @js_string_concat_value_box(").unwrap();
-    let alloc = last_object_allocation(&f[..concat])
-        .unwrap_or_else(|| panic!("the sibling must allocate before the concat:\n{f}"));
-    let handle_load = f[..concat]
-        .rfind(handle)
-        .unwrap_or_else(|| panic!("the literal must come from its handle global:\n{f}"));
-
-    assert!(
-        handle_load > alloc,
-        "#7114: the handle load that feeds the concat must sit BELOW the \
-         allocating sibling. Loading it above and masking the cached register \
-         below is what made `console.log(\"acc:\" + run(1e7))` print an empty \
-         line — the handle global is a registered root that an evacuating \
-         cycle REWRITES, and the pre-call register keeps the pre-move \
-         address:\n{f}"
-    );
-
-    assert_no_temp_rooting(
-        f,
-        "#7114: a registered root already has liveness; all it was missing is \
-         the re-derivation, which is the load that was going to be emitted \
-         anyway — so it must cost no slot",
-    );
+    assert_eq!(object_allocation_count(f), 1, "{f}");
+    assert!(f.contains(LITERAL_OPERAND), "{f}");
+    assert_no_temp_rooting(f, "a constant operand needs no slot");
 }
 
 /// The gate. Nothing after the literal can collect, so nothing may move, so the
@@ -935,31 +879,14 @@ fn string_literal_concat_operand_is_not_re_derived_when_nothing_collects() {
     );
 
     let f = init_ir(&ir);
-    // As in the re-derive test above: an ASCII literal prefix reaches the
-    // fused concat as a constant image address. The operand's own lowering
-    // leaves one load of the handle, which nothing uses.
-    if f.contains("call double @js_string_concat_lit_value_box(") {
-        assert!(
-            f.contains(
-                "@js_string_concat_lit_value_box(i64 ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_"
-            ),
-            "the literal travels as a constant image address:\n{f}"
-        );
-        assert_eq!(
-            f.matches("load double, ptr @concat_noreload_ts_.str.")
-                .count(),
-            1,
-            "the literal's handle is not loaded again:\n{f}"
-        );
-        assert_no_temp_rooting(f, "#7114 gate: nothing collects, so no rooting at all");
-        return;
-    }
+    // The operand's own lowering leaves one load of the handle, which nothing
+    // uses.
+    assert!(f.contains(LITERAL_OPERAND), "{f}");
     assert_eq!(
         f.matches("load double, ptr @concat_noreload_ts_.str.")
             .count(),
         1,
-        "a comparison over two immediates runs no user code and allocates \
-         nothing, so the literal must be loaded exactly once:\n{f}"
+        "the literal's handle is not loaded again:\n{f}"
     );
     assert_no_temp_rooting(f, "#7114 gate: nothing collects, so no rooting at all");
 }
@@ -1112,21 +1039,12 @@ fn wtf8_literal_operand_is_re_derived_under_native_lowering() {
         .find(|(_, rhs)| rhs.starts_with(WTF8_HANDLE_LOAD))
         .map(|(reg, _)| reg.trim().to_string())
         .expect("the operand is lowered (its handle loaded) before the sibling");
-    let concat_arg =
-        perry_codegen::testing::temp_slots::call_operands(f, "js_string_concat_value_box")
-            .and_then(|ops| ops.into_iter().next())
-            .expect("the positive check found the concat");
-    let sabotaged: String = f
-        .lines()
-        .map(|l| {
-            if l.contains("@js_string_concat_value_box(") {
-                l.replacen(&format!("i64 {concat_arg},"), &format!("i64 {stale},"), 1)
-            } else {
-                l.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let concat_arg = first_concat_operand(f).expect("the positive check found the concat");
+    let sabotaged = f.replacen(
+        &format!("store i64 {concat_arg}, "),
+        &format!("store i64 {stale}, "),
+        1,
+    );
     assert_ne!(
         sabotaged, f,
         "the sabotage must actually rewrite the concat"
@@ -1158,6 +1076,15 @@ const WTF8_HANDLE_LOAD: &str = "load double, ptr @wtf8_operand_ts_.str.";
 /// as the `i64` literal the pooled temp slot is stored with.
 const REMAT_MARK_I64: i64 = 0x7FFC_0000_0000_4D52_u64 as i64;
 
+/// The register stored as the first operand of the concatenation. A value is
+/// stored right before its `-1` mark.
+fn first_concat_operand(f: &str) -> Option<String> {
+    let lines: Vec<&str> = f.lines().map(str::trim).collect();
+    let mark = lines.iter().position(|l| l.starts_with("store i64 -1, "))?;
+    let stored = lines[..mark].last()?.strip_prefix("store i64 ")?;
+    Some(stored.split_once(',')?.0.to_string())
+}
+
 /// #7114's re-derivation discharge, checked on the value the concat receives:
 ///
 /// 1. the operand reaches its slot BEFORE the allocating sibling, as the remat
@@ -1170,8 +1097,8 @@ fn wtf8_operand_is_re_derived(f: &str) -> Result<(), String> {
     if object_allocation_count(f) != 1 {
         return Err("expected exactly one allocating sibling in @main".into());
     }
-    if f.matches("@js_string_concat_value_box(").count() != 1 {
-        return Err("expected exactly one fused string+value concat in @main".into());
+    if f.matches("@js_string_concat_parts(").count() != 1 {
+        return Err("expected exactly one concatenation in @main".into());
     }
     let lines: Vec<&str> = f.lines().map(str::trim).collect();
     let alloc = lines
@@ -1180,7 +1107,7 @@ fn wtf8_operand_is_re_derived(f: &str) -> Result<(), String> {
         .expect("just counted it");
     let concat = lines
         .iter()
-        .position(|l| l.contains("@js_string_concat_value_box("))
+        .position(|l| l.contains("@js_string_concat_parts("))
         .expect("just counted it");
     if concat < alloc {
         return Err("the concat must consume the operand after the sibling ran".into());
@@ -1211,9 +1138,7 @@ fn wtf8_operand_is_re_derived(f: &str) -> Result<(), String> {
             reg.starts_with('%').then_some((reg.trim(), (i, rhs)))
         })
         .collect();
-    let arg = perry_codegen::testing::temp_slots::call_operands(f, "js_string_concat_value_box")
-        .and_then(|ops| ops.into_iter().next())
-        .ok_or("the concat has no string operand")?;
+    let arg = first_concat_operand(f).ok_or("the concat has no string operand")?;
     let mut stack = vec![arg];
     let mut seen = std::collections::HashSet::new();
     let mut handle_loads = Vec::new();

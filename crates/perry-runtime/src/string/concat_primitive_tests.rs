@@ -171,8 +171,11 @@ fn boxed_numeric_concat_preserves_the_inline_capacity_boundary() {
             0.5,
             f64::NAN,
         ] {
-            let expected = bytes(js_string_concat_value(prefix.get_raw_const_ptr(), value));
-            let result = js_string_concat_value_box(prefix.get_raw_const_ptr(), value);
+            let head = prefix.get_raw_const_ptr::<StringHeader>();
+            let mut expected = bytes(head);
+            expected.extend(js_format_f64(value).into_bytes());
+            let head = f64::from_bits(STRING_TAG | head as u64);
+            let result = js_string_concat_box(head, value);
             if expected.len() > crate::value::SHORT_STRING_MAX_LEN {
                 assert!(!JSValue::from_bits(result.to_bits()).is_short_string());
             }

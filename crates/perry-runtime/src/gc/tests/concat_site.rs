@@ -9,7 +9,7 @@
 use super::super::*;
 use super::support::*;
 use crate::string::{CONCAT_SITE_SLOTS, js_string_concat_site_value, js_string_from_bytes};
-use crate::value::{POINTER_MASK, STRING_TAG};
+use crate::value::{POINTER_MASK, STRING_TAG, js_nanbox_string};
 
 fn fresh_table() -> &'static mut [u64; CONCAT_SITE_SLOTS] {
     // Leaked on purpose: a filled slot's address becomes a GC root, and the
@@ -43,7 +43,7 @@ fn global_root_count() -> usize {
 fn test_site_slot_is_filled_once_and_answers_identically() {
     let _guard = CopyingNurseryTestGuard::new(0);
     let table = fresh_table();
-    let prefix = js_string_from_bytes(b"field_".as_ptr(), 6);
+    let prefix = js_nanbox_string(js_string_from_bytes(b"field_".as_ptr(), 6) as i64);
 
     let roots_before = global_root_count();
     let first = js_string_concat_site_value(table.as_mut_ptr(), prefix, 7.0);
@@ -90,7 +90,7 @@ fn test_site_slot_is_filled_once_and_answers_identically() {
         "-0 selects slot 0, as JS prints it"
     );
 
-    let short_prefix = js_string_from_bytes(b"k".as_ptr(), 1);
+    let short_prefix = js_nanbox_string(js_string_from_bytes(b"k".as_ptr(), 1) as i64);
     let sso_table = fresh_table();
     let roots_before = global_root_count();
     let sso = js_string_concat_site_value(sso_table.as_mut_ptr(), short_prefix, 4.0);
@@ -127,7 +127,7 @@ fn test_site_slot_is_filled_once_and_answers_identically() {
 fn test_filled_slot_is_rewritten_by_a_copied_minor() {
     let _guard = CopyingNurseryTestGuard::new(1);
     let table = fresh_table();
-    let prefix = js_string_from_bytes(b"field_".as_ptr(), 6);
+    let prefix = js_nanbox_string(js_string_from_bytes(b"field_".as_ptr(), 6) as i64);
 
     let handle = js_string_concat_site_value(table.as_mut_ptr(), prefix, 7.0);
     let old_addr = (handle.to_bits() & POINTER_MASK) as usize;

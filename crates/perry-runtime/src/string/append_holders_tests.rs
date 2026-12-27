@@ -1,15 +1,16 @@
-//! `js_string_append_known_heap` grows only a refcount-1 string in place. A holder never
+//! An append grows only a refcount-1 string in place. A holder never
 //! sees one: the compiled read of the append target that hands the string on
 //! marks it held (codegen `demote_extracted_string_binding`), so the runtime
 //! stores mark nothing.
 
-use super::{StringHeader, js_string_append_known_heap, js_string_from_bytes, string_data};
+use super::{StringHeader, js_string_from_bytes, string_data};
+use crate::string::append_chain_tests::append_heap_string;
 
 /// The growth arm's result: a fresh refcount-1 accumulator with spare capacity.
 fn accumulator() -> *mut StringHeader {
     let a = js_string_from_bytes(b"a".as_ptr(), 1);
     let b = js_string_from_bytes(b"b".as_ptr(), 1);
-    let acc = js_string_append_known_heap(a, b);
+    let acc = append_heap_string(a, b);
     assert_eq!(
         unsafe { (*acc).refcount },
         1,
@@ -24,7 +25,7 @@ fn text(s: *const StringHeader) -> Vec<u8> {
 }
 
 fn grow(acc: *mut StringHeader) -> *mut StringHeader {
-    js_string_append_known_heap(acc, js_string_from_bytes(b"cd".as_ptr(), 2))
+    append_heap_string(acc, js_string_from_bytes(b"cd".as_ptr(), 2))
 }
 
 #[test]

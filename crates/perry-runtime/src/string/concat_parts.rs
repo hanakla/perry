@@ -60,14 +60,6 @@ fn lit_units(meta: u64) -> u32 {
     ((meta >> 32) & 0x7FFF_FFFF) as u32
 }
 
-/// `js_string_concat_lit_value_box` only: the literal's own header would pass
-/// `concat_formatted_number`'s memo admission. Today a literal that lives in
-/// the program image carries static header flags (`perry_image_literal_*`),
-/// which fail that test, so the memo is consulted for a literal prefix only in
-/// a build whose literals are created at run time. Codegen knows which build it
-/// is emitting and sets this bit accordingly; the runtime does not guess.
-pub const CONCAT_LIT_MEMO_ELIGIBLE: u64 = 1 << 63;
-
 crate::cteval!(pure);
 /// The string of `n` operands, inline when it is at most five ASCII bytes and
 /// a fresh shared (`refcount == 0`) heap string otherwise.

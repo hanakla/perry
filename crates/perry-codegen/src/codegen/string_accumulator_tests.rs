@@ -180,7 +180,7 @@ fn operand_forms() -> Vec<(&'static str, Expr)> {
     ]
 }
 
-const APPEND: &str = "call i64 @js_string_append_known_heap(";
+const APPEND: &str = "call double @js_string_append_chain(";
 const DEMOTE: &str = "call void @js_string_addref_if_heap_string(";
 
 #[test]

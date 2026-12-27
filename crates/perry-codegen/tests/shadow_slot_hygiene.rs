@@ -1435,8 +1435,8 @@ fn declared_string_lie_self_append_module() -> Module {
 /// Phase 3a invariants (default flag state, `PERRY_CANONICAL_STR_LOCALS` on):
 /// a canonical-Str local keeps EXACTLY the pre-phase GC protocol — same
 /// double slot, same `js_shadow_slot_bind` — while the string ops tag-
-/// dispatch inline. The `+=` hot arm calls `js_string_append_known_heap` on raw
-/// handles with no `js_get_string_pointer_unified` in it, and `.length`
+/// dispatch inline. The `+=` hot arm calls `js_string_append_chain` with no
+/// `js_get_string_pointer_unified` in it, and `.length`
 /// drops the generic GC-type-byte tower for the 3-arm tag dispatch.
 #[test]
 fn canonical_str_local_keeps_shadow_binding_and_tag_dispatched_ops() {
@@ -1454,7 +1454,7 @@ fn canonical_str_local_keeps_shadow_binding_and_tag_dispatched_ops() {
     );
 
     // `+=` selected the canonical tag-dispatched shape, and its proven-heap
-    // arm appends raw handles without the opaque unified unbox. Locate the
+    // arm appends without the opaque unified unbox. Locate the
     // BLOCK DEFINITIONS (lines ending in ':'), not the branch-operand label
     // references.
     fn block_def_offset(fn_ir: &str, prefix: &str) -> usize {
@@ -1468,13 +1468,13 @@ fn canonical_str_local_keeps_shadow_binding_and_tag_dispatched_ops() {
         }
         panic!("expected a '{prefix}…:' block definition in:\n{fn_ir}");
     }
-    let heap_arm_start = block_def_offset(fn_ir, "strapp.heap");
+    let heap_arm_start = block_def_offset(fn_ir, "strapp.append");
     let heap_arm_end =
-        heap_arm_start + block_def_offset(&fn_ir[heap_arm_start + 1..], "strapp.rnotheap") + 1;
+        heap_arm_start + block_def_offset(&fn_ir[heap_arm_start + 1..], "strapp.other") + 1;
     let heap_arm = &fn_ir[heap_arm_start..heap_arm_end];
     assert!(
-        heap_arm.contains("call i64 @js_string_append_known_heap"),
-        "heap arm must call js_string_append_known_heap directly:\n{heap_arm}"
+        heap_arm.contains("call double @js_string_append_chain"),
+        "heap arm must call js_string_append_chain directly:\n{heap_arm}"
     );
     assert!(
         !heap_arm.contains("js_get_string_pointer_unified"),
@@ -1511,7 +1511,7 @@ fn declared_string_self_append_keeps_dynamic_lie_arm() {
     );
 
     assert!(
-        fn_ir.contains("call i64 @js_string_append_known_heap"),
+        fn_ir.contains("call double @js_string_append_chain"),
         "a real heap-string destination must retain the in-place append arm:\n{fn_ir}"
     );
     assert!(

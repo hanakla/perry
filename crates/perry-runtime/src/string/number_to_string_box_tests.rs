@@ -215,13 +215,13 @@ fn coercion_box_twins_match_their_pointer_originals_on_other_primitives() {
 fn empty_prefix_concat_packs_short_integers_and_prints_the_rest_unchanged() {
     // `"" + n`: the integer arm covers negatives; everything else takes the general arm. The
     // text must be the pointer path's in every case.
-    let empty = js_string_from_bytes(b"".as_ptr(), 0);
+    let empty = boxed_heap(js_string_from_bytes(b"".as_ptr(), 0));
     let mut values: Vec<f64> = EDGES.to_vec();
     values.extend((-10_050..=-9_950).map(|n| n as f64));
     values.extend((99_950..=100_050).map(|n| n as f64));
     for value in values {
-        let boxed = super::concat::js_string_concat_value_box(empty, value);
-        let expected = heap_bytes(super::concat::js_string_concat_value(empty, value));
+        let boxed = js_string_concat_box(empty, value);
+        let expected = js_format_f64(value).into_bytes();
         assert_eq!(boxed_bytes(boxed), expected, "{:016x}", value.to_bits());
         let integral_sso = value.fract() == 0.0 && (-9_999.0..=99_999.0).contains(&value);
         if integral_sso {
