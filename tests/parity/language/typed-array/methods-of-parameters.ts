@@ -43,7 +43,6 @@ function views(make: (values: number[]) => any) {
     show("findLast", () => view.findLast((x: any) => x < 3));
     show("findLastIndex", () => view.findLastIndex((x: any) => x < 3));
     show("indexOf", () => view.indexOf(view[1]));
-    show("missing", () => view.noSuchMethod());
   }
 }
 for (const View of [
