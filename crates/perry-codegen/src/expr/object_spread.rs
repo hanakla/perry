@@ -206,8 +206,8 @@ fn store_after(
     slots: &Slots,
     after: &[(&str, &Expr)],
 ) -> Result<()> {
-    // A copy the emitted code made is young and no cycle marks while nothing
-    // collects: its slots owe no barrier until then.
+    // A copy the emitted code made is young while nothing collects: its slots
+    // owe no barrier until then (see [`COPY`]'s definition).
     let mut young = true;
     for (at, (key, value)) in after.iter().enumerate() {
         young &= !rooting::operand_may_collect(ctx, value);
@@ -598,7 +598,7 @@ fn emit_first(
     let fields = field(ctx, &raw, 24);
     for (at, value) in before.iter().enumerate() {
         let slot = ctx.block().gep(DOUBLE, &fields, &[(I64, &at.to_string())]);
-        // GC_STORE_AUDIT(INIT): an unpublished nursery birth outside a cycle.
+        // GC_STORE_AUDIT(INIT): an unpublished nursery birth.
         ctx.block().store(DOUBLE, value, &slot);
     }
     let from = field(ctx, &object, 16);
@@ -637,7 +637,10 @@ fn in_place(target: &str) -> bool {
 
 /// Define [`COPY`]: the handle of the finished copy, or 0. The source is an
 /// object of the ordinary kind ([`KIND_MASK`]) whose shape has the step, and
-/// the search ends at an empty row (`SpreadEdges`). The nursery's limit is zero while a cycle marks.
+/// the search ends at an empty row (`SpreadEdges`). The copy owes no
+/// barrier: it is young, a marking cycle takes what it finds above a block's
+/// TAMS as live, and the values stay reachable from the source until a store
+/// logs them.
 fn publish_copy(ctx: &mut FnCtx<'_>) {
     if ctx.pending_helpers.iter().any(|f| f.name == COPY) {
         return;
@@ -815,7 +818,7 @@ prefix_copy:
   %p_from = getelementptr i64, ptr %prefix, i64 %p
   %p_bits = load i64, ptr %p_from
   %p_to = getelementptr i64, ptr %fields, i64 %p
-  ; GC_STORE_AUDIT(INIT): an unpublished nursery birth outside a cycle.
+  ; GC_STORE_AUDIT(INIT): an unpublished nursery birth.
   store i64 %p_bits, ptr %p_to
   %p_next = add i64 %p, 1
   %p_more = icmp ult i64 %p_next, %prefix_count
@@ -832,7 +835,7 @@ order_copy:
   %o_from = getelementptr i64, ptr %from, i64 %o
   %o_bits = load i64, ptr %o_from
   %o_to = getelementptr i64, ptr %to, i64 %o
-  ; GC_STORE_AUDIT(INIT): an unpublished nursery birth outside a cycle.
+  ; GC_STORE_AUDIT(INIT): an unpublished nursery birth.
   store i64 %o_bits, ptr %o_to
   %o_next = add i64 %o, 1
   %o_more = icmp ult i64 %o_next, %count
@@ -871,7 +874,7 @@ map_copy:
   %m_bits = load i64, ptr %m_from
   %m_slot = and i64 %m_rest, 255
   %m_to = getelementptr i64, ptr %fields, i64 %m_slot
-  ; GC_STORE_AUDIT(INIT): an unpublished nursery birth outside a cycle.
+  ; GC_STORE_AUDIT(INIT): an unpublished nursery birth.
   store i64 %m_bits, ptr %m_to
   %m_rest_next = lshr i64 %m_rest, 8
   %m_next = add i64 %m, 1
