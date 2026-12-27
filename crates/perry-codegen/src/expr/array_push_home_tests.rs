@@ -65,3 +65,10 @@ fn a_spec_ordered_push_takes_the_inline_store() {
         assert!(branch.trim_start().starts_with("br i1 %"), "{branch}\n{ir}");
     }
 }
+
+/// Losing the test for a plain Number changes no output, only the speed.
+#[test]
+fn a_dynamic_push_tests_for_a_live_number() {
+    let ir = module_ir("export function f(a: any[], v: any): void { a.push(v); }");
+    assert!(ir.contains("\napush.pointer_layout.kind.number"), "{ir}");
+}
