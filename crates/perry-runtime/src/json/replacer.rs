@@ -159,12 +159,14 @@ unsafe fn apply_to_json_lookup(value: f64) -> ToJson<f64> {
                 }
             };
         }
-        // Plain JS objects, and the cells that keep properties in a bag, carry a
-        // `toJSON` worth probing (a cell's resolves through [[Get]]); buffers
-        // and other native layouts don't, and probing them would walk an
-        // unrelated layout.
-        if (crate::gc_type_is_object!(gc_obj_type(ptr))
-            || super::stringify_proxy::keeps_properties_in_bag(gc_obj_type(ptr)))
+        // A cell that keeps its properties in a bag: the verdict is handed to
+        // its own walk, as a proxy's is.
+        if super::stringify_proxy::keeps_properties_in_bag(gc_obj_type(ptr)) {
+            return super::stringify_proxy::to_json(value);
+        }
+        // Plain JS objects carry a `toJSON` worth probing; buffers and other
+        // native layouts don't, and probing them would walk an unrelated layout.
+        if crate::gc_type_is_object!(gc_obj_type(ptr))
             && !crate::buffer::is_registered_buffer(ptr as usize)
         {
             return match object_get_to_json(ptr) {
