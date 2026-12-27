@@ -1,0 +1,1 @@
+Template literals and string `+` chains write their text once, where the new string will be, and a result of at most five ASCII characters takes no heap storage. One path serves every number of operands and every length.
