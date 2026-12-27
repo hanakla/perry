@@ -515,3 +515,79 @@ fn nanboxed_receivers_are_returned_unchanged() {
         );
     }
 }
+
+/// A bare typed array, Buffer, Map or Set answers a method as its tagged value
+/// does: the entry gives the word its tag, and no later step reads a bare one.
+#[test]
+fn bare_byte_cells_and_collections_answer_as_their_tagged_values() {
+    crate::gc::initialize_runtime_fixture();
+    crate::feature_hooks::js_runtime_install_collection_dispatch();
+    crate::typedarray_hook_slots::install();
+    // The addresses below are held outside every root.
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let tagged = |addr: usize| crate::value::js_nanbox_pointer(addr as i64);
+    let call = |receiver: f64, name: &str, args: &[f64]| unsafe {
+        crate::object::js_native_call_method(
+            receiver,
+            name.as_ptr().cast(),
+            name.len(),
+            args.as_ptr(),
+            args.len(),
+        )
+    };
+    let truth = f64::from_bits(crate::value::TAG_TRUE);
+
+    let typed = || {
+        let mut source = crate::array::js_array_alloc(3);
+        for value in [3.0, 1.0, 2.0] {
+            source = crate::array::js_array_push_f64(source, value);
+        }
+        crate::typedarray::js_typed_array_new(
+            crate::typedarray::KIND_FLOAT64 as i32,
+            tagged(source as usize),
+        )
+    };
+    let map = crate::map::js_map_alloc(0);
+    crate::map::js_map_set(map, 1.0, 5.0);
+    let set = crate::set::js_set_alloc(0);
+    crate::set::js_set_add(set, 6.0);
+    let buffer = crate::buffer::js_buffer_alloc(2, 7);
+    let cases: [(&str, usize, &str, &[f64], f64); 6] = [
+        ("a Float64Array", typed() as usize, "at", &[0.0], 3.0),
+        ("a Buffer", buffer as usize, "readUInt8", &[1.0], 7.0),
+        ("a Map", map as usize, "get", &[1.0], 5.0),
+        ("a Map", map as usize, "has", &[1.0], truth),
+        ("a Set", set as usize, "has", &[6.0], truth),
+        (
+            "a Set",
+            set as usize,
+            "has",
+            &[7.0],
+            f64::from_bits(crate::value::TAG_FALSE),
+        ),
+    ];
+    for (what, addr, name, args, expected) in cases {
+        assert_bare_premise(addr, what);
+        let answer = call(bare(addr), name, args);
+        assert_eq!(
+            answer.to_bits(),
+            expected.to_bits(),
+            "{name} of bare {what}"
+        );
+        assert_eq!(
+            answer.to_bits(),
+            call(tagged(addr), name, args).to_bits(),
+            "{name} of {what}"
+        );
+    }
+
+    let receivers: [&dyn Fn(usize) -> f64; 2] = [&bare, &tagged];
+    for receiver in receivers {
+        let array = typed();
+        assert_bare_premise(array as usize, "a Float64Array");
+        let sorted = call(receiver(array as usize), "sort", &[]);
+        assert_eq!(sorted.to_bits(), tagged(array as usize).to_bits());
+        let elements = [0, 1, 2].map(|i| crate::typedarray::js_typed_array_get(array, i));
+        assert_eq!(elements, [1.0, 2.0, 3.0]);
+    }
+}
