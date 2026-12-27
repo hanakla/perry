@@ -169,18 +169,6 @@ pub(super) unsafe fn cell_get(
             Err(true) => {}
             Err(false) => return hole(),
         }
-        // The cell's own [[Prototype]], a subclass's or one that
-        // `Object.setPrototypeOf` gave it, is its bag's record
-        // (`prototype_chain::holder_prototype`).
-        let record = crate::meta_read!(crate::meta_obj_runtime_born!(bag as *mut _));
-        if !record.is_null() && (*record).prototype != 0 {
-            let link = (*record).prototype;
-            let proto = (link & POINTER_MASK) as usize;
-            if link & TAG_MASK != POINTER_TAG || proto < perry_abi::RECEIVER_HANDLE_FLOOR {
-                return hole();
-            }
-            return chain_from::<false>(dir, std::ptr::null(), proto as *const _, key_bits, hash);
-        }
     }
     family.read(dir, key_bits, hash)
 }
