@@ -1,216 +1,197 @@
-//! In-place / fresh-allocation string append (`js_string_append`).
+//! Append to a string that one binding owns (`s += x`, `s = s + a + b`).
+//!
+//! A string with `refcount == 1` has one owner, so its text can grow in place.
+//! A string that does not fit is copied once into a cell of twice its length,
+//! so a loop that builds a string copies each byte a constant number of times.
 
+use super::concat::{canonicalize_surrogate_pairs, copy_bytes_small};
+use super::concat_boundary::canonicalize_concat_boundary;
+use super::concat_parts::{
+    checked_length, finish, js_string_concat_parts, lit_blen, word_text, write_operands,
+    ConcatPartSlot, RootedTexts, Written, FITS, MAX_PARTS,
+};
 use super::*;
+use crate::value::JSValue;
 
-/// True if the final WTF-8 unit of `bytes` is a lone HIGH surrogate
-/// (`ED A0..AF ..`), matching the encoding `canonicalize_surrogate_pairs` uses.
-/// `0xED` is always a 3-byte lead (never a continuation), so `bytes[n-3] == 0xED`
-/// means the last code unit starts there.
-#[inline]
-fn ends_with_lone_high_surrogate(bytes: &[u8]) -> bool {
-    let n = bytes.len();
-    n >= 3 && bytes[n - 3] == 0xED && (0xA0..=0xAF).contains(&bytes[n - 2])
-}
-
-/// True if the first WTF-8 unit of `bytes` is a lone LOW surrogate (`ED B0..BF ..`).
-#[inline]
-fn starts_with_lone_low_surrogate(bytes: &[u8]) -> bool {
-    bytes.len() >= 3 && bytes[0] == 0xED && (0xB0..=0xBF).contains(&bytes[1])
-}
-
-/// Append a string to another string in-place if possible.
-/// Returns the (possibly new) string pointer.
-///
-/// When capacity is exceeded, allocates a fresh string and copies both
-/// dest and src content into it. This avoids gc_realloc entirely, which
-/// prevents stale-pointer issues when the conservative GC scanner misses
-/// pointers in caller-saved registers. The old string becomes garbage and
-/// is collected in the next GC cycle.
+/// The first of `n` operands with the others appended. The first is an owner
+/// read of the binding that the result is assigned to.
 #[unsafe(no_mangle)]
-pub extern "C" fn js_string_append(
-    dest: *mut StringHeader,
-    src: *const StringHeader,
-) -> *mut StringHeader {
-    if !is_valid_string_ptr(dest as *const StringHeader) {
-        // If dest is invalid, just duplicate src
-        if !is_valid_string_ptr(src) {
-            return js_string_from_bytes(ptr::null(), 0);
-        }
-        let scope = crate::gc::RuntimeHandleScope::new();
-        let src_handle = scope.root_string_ptr(src);
-        let src_blen = unsafe { (*src).byte_len };
-        // `across_const` pairs the allocating call with the re-read, so the
-        // source pointer cannot be bound stale in between (#7341).
-        let (new_ptr, src) = src_handle.across_const::<StringHeader, _>(|| {
-            js_string_from_bytes_with_capacity(ptr::null(), 0, src_blen)
-        });
-        if is_valid_string_ptr(src) {
-            unsafe {
-                let src_data = string_data(src);
-                let new_data = (new_ptr as *mut u8).add(std::mem::size_of::<StringHeader>());
-                ptr::copy_nonoverlapping(src_data, new_data, src_blen as usize);
-                (*new_ptr).byte_len = src_blen;
-                (*new_ptr).utf16_len = (*src).utf16_len;
-                // Preserve the lone-surrogate flag on the duplicate so later
-                // concats/appends still canonicalize correctly. (#6728)
-                (*new_ptr).flags = (*src).flags
-                    & (STRING_FLAG_HAS_LONE_SURROGATES
-                        | STRING_FLAG_JSON_ESCAPE_FREE
-                        | STRING_FLAG_WTF8_VALIDATED);
-            }
-        }
-        return new_ptr;
+pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -> f64 {
+    debug_assert!((2..=MAX_PARTS as i32).contains(&n));
+    // SAFETY: codegen passes `n` initialized slots.
+    let slots = unsafe { std::slice::from_raw_parts(parts, n as usize) };
+    let first = JSValue::from_bits(slots[0].word);
+    // An empty string is not worth a reserve: most stay short. A value of
+    // another kind is behind a wrong annotation.
+    if !first.is_string()
+        || !is_valid_string_ptr(first.as_string_ptr())
+        || unsafe { (*first.as_string_ptr()).byte_len } == 0
+    {
+        return js_string_concat_parts(parts, n);
     }
-
-    if !is_valid_string_ptr(src) {
-        return dest;
-    }
-
-    // Self-append (s += s): must allocate fresh to avoid reading from
-    // memory that is being written to.
-    if std::ptr::eq(dest, src) {
-        return js_string_concat(dest as *const StringHeader, src);
-    }
-
-    // These identity cases cannot allocate or collect, so handle them before
-    // opening a runtime handle scope. In particular, short-lived accumulators
-    // commonly append exactly one freshly-concatenated (shared) suffix to the
-    // shared empty string; rooting both operands just to return `src` was most
-    // of #8486's residual overhead.
-    unsafe {
-        if (*src).byte_len == 0 {
-            return dest;
-        }
-        // Do not reuse a uniquely-owned source: storing it into `dest` would
-        // create an unrecorded alias while leaving refcount=1, allowing a
-        // later append through either binding to mutate the other.
-        if (*dest).byte_len == 0 && (*src).refcount != 1 {
-            return src as *mut StringHeader;
-        }
-    }
-
-    unsafe {
-        let dest_blen = (*dest).byte_len;
-        let src_blen = (*src).byte_len;
-
-        // Both arms below write the header directly, so they bypass the check
-        // in `init_string_header`. Bounded units also bound bytes (<= 3 per
-        // unit), so `new_blen` and the growth arm's `new_blen * 2` stay in u32.
-        super::check_string_length((*dest).utf16_len as usize + (*src).utf16_len as usize);
-        let new_blen = dest_blen + src_blen;
-
-        // A high→low surrogate pair can only newly form at the dest|src join
-        // (both operands are already canonical), so detect it in O(1) from the
-        // boundary bytes: ordinary appends never pay for a whole-string scan;
-        // only an actual straddling pair triggers canonicalization below. Without it,
-        // `s += hi; s += lo` would keep two lone 3-byte WTF-8 surrogates instead of the astral
-        // char's 4-byte UTF-8, corrupting emoji built up code-unit-by-code-unit (#6728).
-        let flag_bits = combine_string_flags((*dest).flags, (*src).flags)
-            & (STRING_FLAG_HAS_LONE_SURROGATES | STRING_FLAG_WTF8_VALIDATED);
-        let boundary_pair = {
-            let d = std::slice::from_raw_parts(
-                (dest as *const u8).add(std::mem::size_of::<StringHeader>()),
-                dest_blen as usize,
-            );
-            let s = std::slice::from_raw_parts(string_data(src), src_blen as usize);
-            ends_with_lone_high_surrogate(d) && starts_with_lone_low_surrogate(s)
-        };
-
-        // In-place append optimization: if dest is uniquely owned (refcount==1)
-        // and has enough capacity, append directly without allocation.
-        // This turns O(n^2) string building loops into amortized O(n).
-        // No allocation happens in this arm, so it runs with no handle scope
-        // and no roots: the unconditional two-root setup used to cost ~37% of
-        // an `s += "ab"` accumulator loop (`sample`), all of it for the arm
-        // that cannot collect. The growth arm below opens its own scope.
-        if (*dest).refcount == 1 && new_blen <= (*dest).capacity {
-            let dest_data = (dest as *mut u8).add(std::mem::size_of::<StringHeader>());
-            let src_data_ptr = string_data(src);
-            super::concat::copy_bytes_small(
-                src_data_ptr,
-                dest_data.add(dest_blen as usize),
-                src_blen as usize,
-            );
-            (*dest).byte_len = new_blen;
-            (*dest).utf16_len += (*src).utf16_len;
-            (*dest).flags = flag_bits;
-            return if boundary_pair {
-                // Merge the straddling pair (usually returns a new, smaller
-                // string; rare, so the in-place win still holds in general).
-                super::concat::canonicalize_surrogate_pairs(dest)
-            } else {
-                dest // Same pointer, no allocation!
-            };
-        }
-
-        // Allocate fresh with 2x capacity for future in-place appends.
-        // Perry aliases strings through `let x = y` (pointer copy), so in-place
-        // mutation of shared strings would corrupt other references.
-        // We do NOT use gc_realloc here because the conservative GC scanner
-        // may have already swept the dest string (pointer in a caller-saved
-        // register that setjmp/stack-walk didn't capture). Fresh allocation
-        // is safe: old string becomes garbage for the next GC cycle.
-        let new_cap = (new_blen * 2).max(32);
-        let scope = crate::gc::RuntimeHandleScope::new();
-        let dest_handle = scope.root_string_ptr(dest as *const StringHeader);
-        let src_handle = scope.root_string_ptr(src);
-        let new_ptr = js_string_from_bytes_with_capacity(ptr::null(), 0, new_cap);
-        let dest = dest_handle.get_raw_mut_ptr::<StringHeader>();
-        let src = src_handle.get_raw_const_ptr::<StringHeader>();
-
-        // Copy old dest content
-        let new_data = (new_ptr as *mut u8).add(std::mem::size_of::<StringHeader>());
-        let dest_data = (dest as *const u8).add(std::mem::size_of::<StringHeader>());
-        ptr::copy_nonoverlapping(dest_data, new_data, dest_blen as usize);
-
-        // Copy src content after dest content
-        let src_data_ptr = string_data(src);
-        ptr::copy_nonoverlapping(
-            src_data_ptr,
-            new_data.add(dest_blen as usize),
-            src_blen as usize,
-        );
-        (*new_ptr).byte_len = new_blen;
-        (*new_ptr).utf16_len = (*dest).utf16_len + (*src).utf16_len;
-        (*new_ptr).flags = flag_bits;
-
-        // Mark as uniquely owned — the caller (codegen) is about to assign
-        // this pointer to a single variable, so in-place append is safe next time.
-        (*new_ptr).refcount = 1;
-
-        if boundary_pair {
-            super::concat::canonicalize_surrogate_pairs(new_ptr)
-        } else {
-            new_ptr
-        }
-    }
+    append_in_place(slots)
+        .or_else(|| {
+            let capacity = with_reserve(total_room(slots)?);
+            let cell = string_storage_alloc_no_collect(capacity as u32)?;
+            // SAFETY: the cell has the capacity, and nothing has moved.
+            Some(unsafe { write_owned(slots, cell, capacity) })
+        })
+        .unwrap_or_else(|| append_collecting(slots))
 }
 
-/// Append entry point for codegen paths that already tag-checked both handles
-/// as heap strings. It keeps the defensive helper as the sole implementation
-/// for every mutating or allocating case, but lets the common non-allocating
-/// identities avoid repeating generic raw-pointer validation (#8486).
-///
-/// # Safety contract
-///
-/// Both pointers must be valid `StringHeader` handles. Callers may establish
-/// this only from a live `STRING_TAG` value (or a runtime string coercion), and
-/// must preserve the usual GC rooting requirements across operand evaluation.
+/// `dest` with `src` appended. Both are valid heap strings.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_append_known_heap(
     dest: *mut StringHeader,
     src: *const StringHeader,
 ) -> *mut StringHeader {
-    if std::ptr::eq(dest, src) {
-        return js_string_append(dest, src);
-    }
     unsafe {
         if (*src).byte_len == 0 {
             return dest;
         }
+        // A source with an owner would get a second one here, and an append
+        // through either would change the other.
         if (*dest).byte_len == 0 && (*src).refcount != 1 {
             return src as *mut StringHeader;
         }
+        // Both kinds are known here, so the text is copied without asking.
+        let grown = grow_in_place(dest, true, |text, room| {
+            let len = (*src).byte_len as usize;
+            (len <= room).then(|| {
+                copy_bytes_small(string_data(src), text, len);
+                Written {
+                    len,
+                    units: (*src).utf16_len as usize,
+                    flags: (*src).flags,
+                }
+            })
+        });
+        if let Some(grown) = grown {
+            return grown;
+        }
     }
-    js_string_append(dest, src)
+    let strings = [dest, src.cast_mut()]
+        .map(|string| ConcatPartSlot::value(f64::from_bits(JSValue::string_ptr(string).bits())));
+    let joined = js_string_append_chain(strings.as_ptr(), 2);
+    let value = JSValue::from_bits(joined.to_bits());
+    if value.is_string() {
+        return value.as_string_ptr() as *mut StringHeader;
+    }
+    js_string_materialize_to_heap(joined)
+}
+
+/// Write the operands behind the text of the first one. `None`: it has another
+/// owner or no room, or an operand is not text.
+#[inline(always)]
+fn append_in_place(slots: &[ConcatPartSlot]) -> Option<f64> {
+    let dest = JSValue::from_bits(slots[0].word).as_string_ptr() as *mut StringHeader;
+    // SAFETY: `dest` is a valid heap string.
+    let joined = unsafe {
+        grow_in_place(dest, slots.len() == 2, |text, room| {
+            write_operands(&slots[1..], text, room)
+        })?
+    };
+    Some(f64::from_bits(JSValue::string_ptr(joined).bits()))
+}
+
+/// Let `write` put text behind the text of `dest`, and make it part of `dest`.
+/// `None`: `dest` has another owner, or `write` found no room.
+///
+/// `write` can read `dest` itself: its text is in front of the bytes that are
+/// written, and its header does not change before.
+///
+/// # Safety
+/// `dest` is a valid heap string, and `write` stays in the room it is given.
+#[inline(always)]
+unsafe fn grow_in_place(
+    dest: *mut StringHeader,
+    one_operand: bool,
+    write: impl FnOnce(*mut u8, usize) -> Option<Written>,
+) -> Option<*mut StringHeader> {
+    if (*dest).refcount != 1 {
+        return None;
+    }
+    let len = (*dest).byte_len as usize;
+    let room = (*dest).capacity as usize - len;
+    let written = write(string_data(dest).cast_mut().add(len), room)?;
+    let units = (*dest).utf16_len as usize + written.units;
+    // Throws while the header still describes the old text.
+    super::check_string_length(units);
+    (*dest).byte_len = (len + written.len) as u32;
+    (*dest).utf16_len = units as u32;
+    (*dest).flags = combine_string_flags((*dest).flags, written.flags);
+    // Only an operand with a lone surrogate can complete a pair. One operand
+    // can do so only where it meets the old text.
+    Some(if written.flags & STRING_FLAG_HAS_LONE_SURROGATES == 0 {
+        dest
+    } else if one_operand {
+        canonicalize_concat_boundary(dest, len as u32)
+    } else {
+        canonicalize_surrogate_pairs(dest)
+    })
+}
+
+/// The room to give an operand's text: exact for a literal and a heap string,
+/// an upper bound for the kinds that need no conversion. `None`: another kind.
+#[inline(always)]
+fn text_room(operand: ConcatPartSlot) -> Option<usize> {
+    if operand.is_literal() {
+        return Some(lit_blen(operand.part_meta) as usize);
+    }
+    let value = JSValue::from_bits(operand.word);
+    if value.is_string() {
+        let header = value.as_string_ptr();
+        return is_valid_string_ptr(header).then(|| unsafe { (*header).byte_len } as usize);
+    }
+    if value.is_number() {
+        return Some(32);
+    }
+    (value.is_short_string() || word_text(value).is_some()).then_some(9)
+}
+
+/// [`text_room`] of all operands together.
+#[inline(always)]
+fn total_room(slots: &[ConcatPartSlot]) -> Option<usize> {
+    let mut room = 0;
+    for slot in slots {
+        room += text_room(*slot)?;
+    }
+    Some(room)
+}
+
+/// The capacity of a copy that later appends grow in place.
+#[inline(always)]
+fn with_reserve(room: usize) -> usize {
+    (room * 2).max(32)
+}
+
+/// Write the operands into a new cell with one owner.
+///
+/// # Safety
+/// `cell` is a fresh string cell of `capacity` bytes, which cover every operand.
+#[inline(always)]
+unsafe fn write_owned(
+    slots: &[ConcatPartSlot],
+    (header, text): (*mut StringHeader, *mut u8),
+    capacity: usize,
+) -> f64 {
+    let written = write_operands(slots, text, capacity).expect(FITS);
+    finish(header, &written, capacity, 1)
+}
+
+/// An operand needs the shared ToString, or the open block has no room.
+#[cold]
+#[inline(never)]
+fn append_collecting(slots: &[ConcatPartSlot]) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let rooted = RootedTexts::new(&scope, slots);
+    let texts = &rooted.current()[..slots.len()];
+    if let Some(joined) = append_in_place(texts) {
+        return joined;
+    }
+    let capacity = with_reserve(checked_length(texts));
+    let cell = string_storage_alloc(capacity as u32);
+    // SAFETY: the cell has the capacity. The texts are read after the
+    // allocation, which can move them.
+    unsafe { write_owned(&rooted.current()[..slots.len()], cell, capacity) }
 }

@@ -99,7 +99,7 @@ fn invalid_raw_bytes_cannot_gain_proof_from_matching_lengths_or_concat() {
         unsafe {
             (*dest).refcount = 1;
         }
-        let appended = js_string_append(dest, raw);
+        let appended = js_string_append_known_heap(dest, raw);
         assert_eq!(dest, appended, "control must reach in-place append");
         assert!(!proven(appended));
     }
