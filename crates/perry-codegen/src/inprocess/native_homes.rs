@@ -14,6 +14,9 @@ use llvm_sys::{core::*, prelude::*, LLVMOpcode, LLVMTypeKind};
 /// its address. No runtime registration or side table is involved.
 use crate::gc_map::HOME_RANGE_ID;
 
+/// On the empty `asm` that holds the merged homes. Inlining moves it with them.
+const HOLDS_HOMES: &[u8] = b"perry-holds-homes";
+
 // Short live ranges are cheaper as ordinary SSA statepoint roots. A native
 // home amortizes its volatile stores/reloads over a longer collecting span.
 // This selects a location within statepoints, never another rooting backend.
@@ -449,6 +452,9 @@ fn merge_before_optimization(
             0,
         );
         LLVMAddCallSiteAttribute(escape, llvm_sys::LLVMAttributeFunctionIndex, leaf);
+        let (name, len) = (HOLDS_HOMES.as_ptr().cast(), HOLDS_HOMES.len() as u32);
+        let holds = LLVMCreateStringAttribute(context, name, len, c"".as_ptr(), 0);
+        LLVMAddCallSiteAttribute(escape, llvm_sys::LLVMAttributeFunctionIndex, holds);
         for (slot, _) in slots {
             LLVMInstructionEraseFromParent(slot);
         }
@@ -605,6 +611,15 @@ unsafe fn publish_with_builder(
                                     .starts_with(b"llvm.experimental.gc.statepoint.")
                             {
                                 points.push(raw);
+                            }
+                            let (name, len) = (HOLDS_HOMES.as_ptr().cast(), HOLDS_HOMES.len());
+                            let index = llvm_sys::LLVMAttributeFunctionIndex;
+                            let holds =
+                                LLVMGetCallSiteStringAttribute(raw, index, name, len as u32);
+                            let is_home = |home| slots.iter().any(|(slot, _)| *slot == home);
+                            if !holds.is_null() && !is_home(LLVMGetOperand(raw, 0)) {
+                                let name = function.get_name();
+                                return Err(anyhow!("the GC roots of {name:?} lost their mark"));
                             }
                         }
                         _ => {}
