@@ -670,15 +670,6 @@ pub(crate) fn string_value_is_runtime_guaranteed(ctx: &FnCtx<'_>, e: &Expr) -> b
     }
 }
 
-/// The expression reads as a string to `is_definitely_string_expr`, but the
-/// only evidence is a declared type or a receiver-blind name guess (#7837).
-///
-/// The string mirror of `numeric_proof_is_declared_only` (#7773/#7831), and
-/// the same policy: **a static type selects a lowering, never an answer.**
-pub(crate) fn string_proof_is_declared_only(ctx: &FnCtx<'_>, e: &Expr) -> bool {
-    is_definitely_string_expr(ctx, e) && !string_value_is_runtime_guaranteed(ctx, e)
-}
-
 /// Resolve the declared type of `<object>.<field>` when `object` is a
 /// known user class or interface that declares (or inherits) a field
 /// named `field`. Returns `None` when the receiver isn't a tracked

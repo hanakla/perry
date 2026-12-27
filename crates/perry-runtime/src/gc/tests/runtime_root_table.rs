@@ -114,7 +114,6 @@ fn golden_registrations() -> Vec<Golden> {
     out.push(golden!(crate::string::scan_utf16_index_roots_mut));
     out.push(Golden::Hook);
     out.push(golden!(small_int_cache_mutable_root_scanner));
-    out.push(golden!(concat_memo_mutable_root_scanner));
     out.push(golden!(pin::scan_pinned_object_roots_mut));
     out.push(golden!(crate::buffer::pool::scan_pool_roots_mut));
     out.push(golden!(

@@ -1840,7 +1840,6 @@ POLL_CAPABLE_RUNTIME = {
     "js_proxy_construct", "js_proxy_revocable",
     "js_regexp_construct",
     "js_request_new_from_init", "js_request_new_from_input",
-    "js_string_concat_value",
     "js_string_normalize", "js_string_pad_fill", "js_string_repeat",
     # The `_dyn` half of the replace family. The block comment above deferred
     # these as "a separate coverage decision with their own hit count"; the
@@ -1910,25 +1909,9 @@ POLL_CAPABLE_RUNTIME = {
     #       reads the caller's options object and writes the result)
     "js_builtin_subclass_construct",
     "js_tls_create_secure_context", "js_tls_secure_context_new",
-    # Fourth wave. #8965 added `js_string_concat_value_box` on 2026-08-28 —
-    # AFTER #8823 cleared the third wave — and the audit went red again the
-    # same day, which is the recurrence this list is designed to catch rather
-    # than a new kind of problem.
-    #
-    # It is the exact analogue of `js_string_concat_box` above: an SSO fast arm
-    # that returns content-stable bits, then `js_string_concat_value(prefix,
-    # value)` as the fallback (string/concat.rs:496) — and that callee is
-    # already listed. So the entry is an omission at introduction, not a
-    # judgement call.
-    "js_string_concat_value_box",
-    # #9514's per-site concat cache: `js_string_concat_site_value` calls
-    # `js_string_concat_value_box` on its miss path, so it can allocate and
-    # re-enter a moving minor exactly like its callee (the #7616 shape).
-    "js_string_concat_site_value",
-    # `js_string_concat_parts` converts and allocates when the open block has
-    # no room; `js_string_concat_lit_value_box` is the literal-prefix twin of
-    # `js_string_concat_value_box`.
-    "js_string_concat_parts", "js_string_concat_lit_value_box",
+    # The site cache calls `js_string_concat_box` on its miss path, and both
+    # that and `js_string_concat_parts` allocate when the open block has no room.
+    "js_string_concat_site_value", "js_string_concat_parts",
     # `js_private_brand_add` is the referent-with-no-name that NEITHER audit can
     # ask for: `--audit-poll-reach` only walks symbols `ALLOC_RE` matches, and
     # `js_private_brand_add` matches no alloc/new/create convention, so the one

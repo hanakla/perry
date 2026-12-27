@@ -949,12 +949,6 @@
       "why": "A cfg(test) per-thread integer count of bounded decoder calls, used to assert linear work through the public character-access API. It never stores a heap address."
     },
     {
-      "file": "crates/perry-runtime/src/string/concat.rs",
-      "name": "CONCAT_MEMO_TAGS",
-      "verdict": "not_a_gc_pointer",
-      "why": "#9391 admission doorkeeper: one hash tag byte per CONCAT_MEMO slot, so a concat result must be observed twice before it earns a rooted entry. A [u8; 512] of plain bytes derived from a splitmix64-finalized hash — never an address, so the collector never sees a pointer here. The admitted strings live in CONCAT_MEMO, which scan_concat_memo_roots_mut visits."
-    },
-    {
       "file": "crates/perry-runtime/src/string/format.rs",
       "name": "POW10_FIXED",
       "verdict": "not_a_gc_pointer",

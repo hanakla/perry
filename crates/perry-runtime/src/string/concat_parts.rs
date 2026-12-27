@@ -6,16 +6,8 @@
 //! One function, [`write_operands`], writes the text. It writes to where the
 //! result will stay: the free end of the open nursery block, or a cell that
 //! was allocated first when the block has no room.
-//!
-//! `js_string_concat_lit_value_box` is the two-operand `"literal" + number`
-//! form and consults the process concat memo exactly where
-//! `concat_formatted_number` does.
 
-use super::concat::{
-    CONCAT_MEMO_MAX_BYTES, canonicalize_surrogate_pairs, concat_memo_admit, concat_memo_insert,
-    concat_memo_lookup, concat_memo_note_hit, concat_memo_should_probe, concat_memo_slot_and_tag,
-    copy_bytes_small, fast_itoa_u32, format_number_into, js_string_concat,
-};
+use super::concat::{canonicalize_surrogate_pairs, copy_bytes_small, format_number_into};
 use super::*;
 use crate::value::{
     JSValue, SHORT_STRING_LEN_SHIFT, SHORT_STRING_MAX_LEN, SHORT_STRING_TAG, TAG_FALSE, TAG_NULL,
@@ -87,6 +79,11 @@ pub extern "C" fn js_string_concat_parts(parts: *const ConcatPartSlot, n: i32) -
     // SAFETY: codegen passes `n` initialized slots.
     let slots = unsafe { std::slice::from_raw_parts(parts, (n.max(0) as usize).min(MAX_PARTS)) };
     concat_in_open_block(slots).unwrap_or_else(|| concat_collecting(slots))
+}
+
+/// [`js_string_concat_parts`] for two values.
+pub(crate) fn concat_pair(l: f64, r: f64) -> f64 {
+    js_string_concat_parts([l, r].map(ConcatPartSlot::value).as_ptr(), 2)
 }
 
 /// [`js_string_concat_parts`] for operands that are all values.
@@ -305,128 +302,6 @@ unsafe fn finish(header: *mut StringHeader, written: &Written) -> f64 {
         header
     };
     f64::from_bits(JSValue::string_ptr(string).bits())
-}
-
-/// NaN-box-returning `"literal" + value` for a non-empty ASCII source literal,
-/// the literal-operand twin of `js_string_concat_value_box`: the same answers
-/// (SSO immediate for an exact-u32 result of at most five ASCII bytes, heap
-/// `STRING_TAG` otherwise), the same memo consultation, minus the per-call
-/// validation of a prefix codegen already knows. The literal is ASCII, so
-/// `meta`'s UTF-16 length equals its byte length; bit 63 is
-/// [`CONCAT_LIT_MEMO_ELIGIBLE`].
-#[unsafe(no_mangle)]
-pub extern "C" fn js_string_concat_lit_value_box(lit: *const u8, meta: u64, value: f64) -> f64 {
-    super::growing::switched(concat_lit_value_box(lit, meta, value))
-}
-
-#[inline(always)]
-fn concat_lit_value_box(lit: *const u8, meta: u64, value: f64) -> f64 {
-    let prefix_blen = lit_blen(meta) as usize;
-    let bits = value.to_bits();
-    if crate::value::JSValue::from_bits(bits).is_number() {
-        let mut num_buf = [0u8; 32];
-        let exact_u32 = (0.0..=u32::MAX as f64).contains(&value) && (value as u32) as f64 == value;
-        let num_len = if exact_u32 {
-            fast_itoa_u32(value as u32, &mut num_buf)
-        } else {
-            format_number_into(value, &mut num_buf)
-        };
-        // Same admission as `js_string_concat_value_box`: only an exact u32
-        // can become an inline string.
-        if exact_u32
-            && prefix_blen < crate::value::SHORT_STRING_MAX_LEN
-            && prefix_blen + num_len <= crate::value::SHORT_STRING_MAX_LEN
-        {
-            let mut sso = [0u8; crate::value::SHORT_STRING_MAX_LEN];
-            unsafe {
-                copy_bytes_small(lit, sso.as_mut_ptr(), prefix_blen);
-                copy_bytes_small(num_buf.as_ptr(), sso.as_mut_ptr().add(prefix_blen), num_len);
-            }
-            return f64::from_bits(
-                crate::value::JSValue::short_string_unchecked(&sso[..prefix_blen + num_len]).bits(),
-            );
-        }
-        let ptr = concat_literal_formatted_number(lit, meta, &num_buf, num_len);
-        return f64::from_bits(crate::value::js_nanbox_string(ptr as i64).to_bits());
-    }
-    // Not a number: ToString the value first (it may run user code and
-    // collect), root that text, then build the prefix string and join.
-    let value_str = crate::value::js_jsvalue_to_string(value);
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let value_handle = scope.root_string_ptr(value_str);
-    let prefix = crate::string::js_string_from_bytes_known_utf16(
-        lit,
-        prefix_blen as u32,
-        lit_units(meta),
-        STRING_FLAG_WTF8_VALIDATED,
-    );
-    let joined = value_handle.with_const_ptr::<StringHeader, _>(|value_handle_ptr| {
-        js_string_concat(prefix, value_handle_ptr)
-    });
-    f64::from_bits(crate::value::js_nanbox_string(joined as i64).to_bits())
-}
-
-/// `concat_formatted_number` for a literal prefix: the identical memo
-/// protocol, with the prefix facts (ASCII, no surrogates, length) taken from
-/// codegen instead of validated per call.
-fn concat_literal_formatted_number(
-    lit: *const u8,
-    meta: u64,
-    num_buf: &[u8; 32],
-    num_len: usize,
-) -> *mut StringHeader {
-    let prefix_blen = lit_blen(meta) as usize;
-    let total_blen = prefix_blen + num_len;
-    let memoizable = meta & CONCAT_LIT_MEMO_ELIGIBLE != 0
-        && total_blen <= CONCAT_MEMO_MAX_BYTES as usize
-        && concat_memo_should_probe();
-    let mut memo_buf = [0u8; CONCAT_MEMO_MAX_BYTES as usize];
-    let mut memo_slot = 0usize;
-    let mut memo_admitted = false;
-    if memoizable {
-        unsafe {
-            copy_bytes_small(lit, memo_buf.as_mut_ptr(), prefix_blen);
-            copy_bytes_small(
-                num_buf.as_ptr(),
-                memo_buf.as_mut_ptr().add(prefix_blen),
-                num_len,
-            );
-        }
-        let bytes = &memo_buf[..total_blen];
-        let (slot, tag) = concat_memo_slot_and_tag(bytes);
-        memo_slot = slot;
-        let hit = concat_memo_lookup(memo_slot, bytes);
-        if !hit.is_null() {
-            concat_memo_note_hit();
-            return hit;
-        }
-        memo_admitted = concat_memo_admit(memo_slot, tag);
-    }
-    // Prefer the open nursery block; a refusal needs no root because the
-    // prefix is rodata and the digits are on the stack.
-    super::check_string_length(total_blen);
-    let (result, data) = match string_storage_alloc_no_collect(total_blen as u32) {
-        Some(allocated) => allocated,
-        None => string_storage_alloc(total_blen as u32),
-    };
-    unsafe {
-        // `concat_formatted_number` copies the prefix header's flags; a source
-        // literal's are the validated proof alone.
-        init_string_header(
-            result,
-            total_blen as u32,
-            total_blen as u32,
-            total_blen as u32,
-            0,
-            STRING_FLAG_WTF8_VALIDATED,
-        );
-        copy_bytes_small(lit, data, prefix_blen);
-        copy_bytes_small(num_buf.as_ptr(), data.add(prefix_blen), num_len);
-    }
-    if memoizable && memo_admitted {
-        concat_memo_insert(memo_slot, result);
-    }
-    result
 }
 
 #[cfg(test)]

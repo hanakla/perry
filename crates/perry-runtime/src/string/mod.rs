@@ -225,14 +225,11 @@ pub(crate) use compare::{
     compare_primitive_strings, js_string_key_bytes, js_string_key_matches,
     js_string_key_matches_bytes, key_bytes_equal, utf16_cmp_bytes,
 };
-pub use concat::{
-    js_string_add_value, js_string_append_chain, js_string_concat, js_string_concat_box,
-    js_string_concat_value, js_value_add_string, js_value_concat_string, scan_concat_memo_roots,
-    scan_concat_memo_roots_mut,
-};
+pub use concat::{js_string_append_chain, js_string_concat, js_string_concat_box};
+pub(crate) use concat_parts::concat_pair;
 #[cfg(test)]
 use concat_parts::concat_values;
-pub use concat_parts::{js_string_concat_lit_value_box, js_string_concat_parts};
+pub use concat_parts::js_string_concat_parts;
 pub use concat_site::{CONCAT_SITE_SLOTS, js_string_concat_site_value};
 pub(crate) use format::ascii_char_string;
 pub(crate) use format::js_format_f64;
@@ -263,6 +260,7 @@ pub(crate) fn canonical_key(name: &[u8]) -> *mut StringHeader {
 }
 #[cfg(feature = "regex-engine")]
 pub use crate::regex::hooked::{js_string_split_js, js_string_split_n};
+pub(crate) use format::number_to_string_box;
 #[cfg(test)]
 pub(crate) use format::{
     debug_assert_small_string_caches_not_minor_relevant, test_write_small_int_cache_slot,
@@ -271,7 +269,6 @@ pub use format::{
     js_number_to_exponential, js_number_to_fixed, js_number_to_precision, js_number_to_string,
     js_number_to_string_box, scan_small_int_cache_roots, scan_small_int_cache_roots_mut,
 };
-pub(crate) use format::{number_to_string_box, small_integer_sso_bits};
 pub use html::{
     js_string_anchor, js_string_big, js_string_blink, js_string_bold, js_string_fixed,
     js_string_fontcolor, js_string_fontsize, js_string_italics, js_string_link, js_string_small,

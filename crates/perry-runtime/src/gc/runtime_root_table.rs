@@ -172,7 +172,6 @@ const S2C: &[MutableRootScannerEntry] = &[
 ];
 const S3A: &[MutableRootScannerEntry] = &[
     entry!(small_int_cache_mutable_root_scanner),
-    entry!(concat_memo_mutable_root_scanner),
     // A pinned object is a root: its holder is an external reference the
     // collector cannot see. Found through the block / malloc-registry pin
     // summaries the pin setters maintain (gc/pin.rs, arena/pinned.rs).

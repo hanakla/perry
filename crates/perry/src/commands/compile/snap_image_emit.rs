@@ -172,8 +172,6 @@ const PRISTINE: &[&str] = &[
     "perry_runtime::object::prop_plan::READ_PLAN_CACHE",
     "perry_runtime::string::intern::INTERN_TABLE",
     "perry_runtime::json::stringify_record_output::KEY_PREFIX_CACHE",
-    "perry_runtime::string::concat::CONCAT_MEMO",
-    "perry_runtime::string::concat::CONCAT_MEMO_TAGS",
     "perry_runtime::builtins::arithmetic::TYPEOF_CACHE",
     "perry_runtime::regex::perex_cache::REGEX_CACHE",
     "perry_runtime::object::canonical_keys::CANONICAL_KEYS",
