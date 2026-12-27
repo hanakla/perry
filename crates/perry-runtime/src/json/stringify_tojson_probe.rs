@@ -657,13 +657,40 @@ unsafe fn class_holders_lack_to_json(ptr: *const u8) -> bool {
 /// Once its constructor property is cached, even a dirty verdict is recomputed
 /// with direct reads only; class/prototype overrides still decline normally.
 pub(super) unsafe fn to_json_definitely_absent_without_gc(ptr: *const u8) -> bool {
-    if !object_is_plain_record(ptr as *const crate::ObjectHeader)
-        || (OBJECT_PROTO_TOJSON_STATE.with(|c| c.get()) == PROTO_TOJSON_DIRTY
-            && CACHED_OBJECT_PROTO_BITS.with(|c| c.get()) == 0)
-    {
+    if !object_is_plain_record(ptr as *const crate::ObjectHeader) || object_proto_is_cold() {
         return false;
     }
     to_json_definitely_absent(ptr)
+}
+
+/// Can the question of `Object.prototype` allocate, its first lookup still to come?
+#[inline]
+fn object_proto_is_cold() -> bool {
+    OBJECT_PROTO_TOJSON_STATE.with(|c| c.get()) == PROTO_TOJSON_DIRTY
+        && CACHED_OBJECT_PROTO_BITS.with(|c| c.get()) == 0
+}
+
+/// Is `ptr`, the value of a member, a plain record or a plain array that no
+/// `toJSON` can reach? `false` sends the caller to the lookup. Allocates nothing.
+///
+/// # Safety
+/// `ptr` is the payload of a pointer value, above the handle band.
+pub(super) unsafe fn plain_member_lacks_to_json(ptr: *const u8) -> bool {
+    let Some(header) = crate::value::addr_class::try_read_gc_header(ptr as usize) else {
+        return false;
+    };
+    if header.gc_flags & crate::gc::GC_FLAG_FORWARDED != 0 {
+        return false;
+    }
+    if crate::gc_type_is_object!(header.obj_type) {
+        return to_json_definitely_absent_without_gc(ptr);
+    }
+    let arr = ptr as *const crate::ArrayHeader;
+    crate::gc_type_is_array!(header.obj_type)
+        && !crate::array::array_has_named_layout(arr)
+        && !object_proto_is_cold()
+        && !array_chain_may_have_to_json(arr)
+        && !object_proto_may_have_to_json()
 }
 
 /// Could `ptr` (a validated `GC_TYPE_OBJECT`) resolve a `toJSON` from
