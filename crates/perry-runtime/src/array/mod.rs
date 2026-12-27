@@ -135,7 +135,7 @@ mod dense_move_tests;
 #[cfg(test)]
 mod dynamic_numeric_key_tests;
 #[cfg(test)]
-mod forwarding_tests;
+pub(crate) mod forwarding_tests;
 #[cfg(test)]
 mod from_primitive_tests;
 #[cfg(test)]

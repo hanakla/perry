@@ -406,7 +406,6 @@ fn try_alloc_block(
     let _ = injectable;
     let kind = super::region::kind_for(generation, size);
     if let Some(data) = block_pool_take(size) {
-        unsafe { super::region::advise(data, size, kind) };
         return Some(ArenaBlock {
             extent_kind: kind,
             data,
