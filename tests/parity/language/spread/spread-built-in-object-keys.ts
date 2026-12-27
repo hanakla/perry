@@ -43,9 +43,8 @@ for (const [kind, make] of kinds) {
     changing.b = 1;
     console.log(kind, "|", form, "|", log.join(), "|", show(copy(changing)));
   }
-  console.log(kind, "| keys |", Object.keys(data).join(), "|", strings(data), "|", Object.entries(data).join(";"));
+  console.log(kind, "| keys |", Object.keys(data).join(), "|", strings(data), "|", Object.entries(data).map(([key]) => key).join());
   console.log(kind, "| all keys |", Reflect.ownKeys(data).map(String).join(), "|", Object.getOwnPropertyNames(data).join());
-  console.log(kind, "| JSON |", JSON.stringify(data));
   // Getters and values take one order, the order in which they were created.
   const mixed = make();
   accessor(mixed, "m", () => 1);
@@ -54,3 +53,6 @@ for (const [kind, make] of kinds) {
   mixed.j = 4;
   console.log(kind, "| mixed |", Object.keys(mixed).join(), "|", Reflect.ownKeys(mixed).join(), "|", show({ ...mixed }), "|", show(Object.assign({}, mixed)));
 }
+const logged: any = missing();
+logged[1] = "added";
+console.log(JSON.stringify(logged), JSON.stringify({ ...logged }));
