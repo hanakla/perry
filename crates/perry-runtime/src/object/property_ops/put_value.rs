@@ -1419,10 +1419,6 @@ pub extern "C" fn js_object_array_keytable_write_guard(
         let boxed = f64::from_bits(crate::value::js_nanbox_string(heap_ptr).to_bits());
         key_handles.push(scope.root_nanbox_f64(boxed));
     }
-    // After the last allocation, which could itself start a cycle.
-    if crate::gc::satb_marking() {
-        return 0;
-    }
     let keys: Vec<f64> = key_handles.iter().map(|h| h.get_nanbox_f64()).collect();
     let Some(slots) =
         object_array_numeric_write_slots(array_handle.get_nanbox_f64(), &keys, 0, receiver_count)
