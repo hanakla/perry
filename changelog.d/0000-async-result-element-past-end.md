@@ -1,0 +1,1 @@
+An async function that returned an element past the end of a number array settled with `NaN`, and `await a[i]` resumed with `NaN`; both now give `undefined`. A class field or an array element that is declared `number` and holds another value also reaches the caller as that value, with no conversion to a number.
