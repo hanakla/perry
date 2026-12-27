@@ -395,7 +395,9 @@ unsafe fn declared_chain_call(
         );
     }
     if crate::buffer::is_registered_buffer(addr) {
-        crate::typedarray_hook_slots::buffer_dispatch()(addr, name, rooted)
+        Some(crate::typedarray_hook_slots::buffer_dispatch()(
+            addr, name, rooted,
+        ))
     } else {
         crate::typedarray_hook_slots::dispatch_typed_array_method(
             addr as *mut TypedArrayHeader,

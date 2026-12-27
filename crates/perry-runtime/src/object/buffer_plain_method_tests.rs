@@ -10,8 +10,7 @@ fn boxed<T>(ptr: *mut T) -> f64 {
 }
 
 fn call(recv: f64, name: &str, args: &[f64]) -> Option<f64> {
-    let key = super::MethodKey::bytes(name.as_bytes());
-    unsafe { try_plain_buffer_method(recv, &key, name, args.as_ptr(), args.len()) }
+    unsafe { try_plain_buffer_method(recv, name, args.as_ptr(), args.len()) }
 }
 
 #[test]
