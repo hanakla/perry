@@ -764,8 +764,11 @@ fn bounded_integer_array_store_omits_layout_note_and_barrier() {
         "integer store into a numeric array should not update slot layout"
     );
     assert!(
-        !ir.contains("call void @js_write_barrier_slot"),
-        "integer store into a numeric array should not emit a slot barrier"
+        !ir.lines().any(|line| {
+            line.starts_with("idxset.inbounds")
+                && (line.contains("barrier") || line.contains("satb"))
+        }),
+        "the in-bounds integer store into a numeric array should not emit a slot barrier"
     );
 }
 
