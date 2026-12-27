@@ -1,48 +1,34 @@
-//! An element read that no proof puts in bounds may be `undefined`, also when
-//! only a proof about the array's value says that its elements are Numbers.
+//! Which proof makes the element read of an async generator a Number.
 use crate::expr::class_field_barrier_tests::ir_opts;
 
-/// The IR of a module whose async generator yields `value` after a suspension,
-/// where `own` has no declared type.
-fn ir(value: &str) -> String {
-    let source = format!(
-        "async function* f(i: number) {{\n\
-           yield 0;\n\
-           const own = [10, 20, 30];\n\
-           yield {value};\n\
-         }}\n\
-         f(5).next().then((r) => console.log(r));\n"
-    );
+fn probe(name: &str, body: &str, group: bool) -> String {
+    let source = format!("{body}\nf(5).next().then((r: any) => console.log(r));\n");
     let ast = perry_parser::parse_typescript(&source, "main.ts").unwrap();
     let mut m = perry_hir::lower_module(&ast, "main.ts", "main.ts").unwrap();
+    perry_transform::inline_finally_into_returns(&mut m);
+    perry_transform::lower_async_module_body(&mut m);
     perry_transform::transform_async_to_generator(&mut m);
     perry_transform::transform_generators(&mut m);
-    String::from_utf8(crate::compile_module(&m, ir_opts()).unwrap()).expect("LLVM IR is UTF-8")
-}
-
-fn calls(ir: &str, symbol: &str) -> usize {
-    ir.lines()
-        .filter(|l| !l.starts_with("declare") && l.contains(symbol))
-        .count()
-}
-
-#[test]
-fn a_test_against_undefined_of_an_element_that_may_be_absent_is_emitted() {
-    let equalities = |value: &str| calls(&ir(value), "icmp eq i64");
-    assert!(equalities("own[i] === undefined") > equalities("(own[i], false)"));
-    assert_eq!(
-        equalities("Math.sqrt(i) === undefined"),
-        equalities("(Math.sqrt(i), false)"),
-        "a Number is never undefined"
-    );
+    if group {
+        crate::scope_env::group_scope_boxes(&mut m);
+    }
+    crate::expr::dispatch::SEEN.lock().unwrap().clear();
+    let ir = String::from_utf8(crate::compile_module(&m, ir_opts()).unwrap()).unwrap();
+    let count = |t: &str| ir.lines().filter(|l| !l.starts_with("declare") && l.contains(t)).count();
+    let seen = crate::expr::dispatch::SEEN.lock().unwrap().join("\n    ");
+    format!("## {name} group={group}: coerce={} fabs={} icmp_eq={}\n    {seen}\n", count("@js_number_coerce("), count("@llvm.fabs"), count("icmp eq i64"))
 }
 
 #[test]
-fn a_math_operand_that_may_be_absent_is_converted() {
-    let conversions = |value: &str| calls(&ir(value), "@js_number_coerce(");
-    assert!(conversions("Math.abs(own[i])") > conversions("own[i]"));
-    assert_eq!(
-        conversions("Math.abs(own.length)"),
-        conversions("own.length")
-    );
+fn proof_source() {
+    let mut out = String::new();
+    for group in [false, true] {
+        for (name, value) in [("test", "own[i] === undefined"), ("abs", "Math.abs(own[i])"), ("read", "own[i]"), ("minus", "own[i] - 1")] {
+            out += &probe(name, &format!("async function* f(i: number) {{ yield 0; const own = [10, 20, 30]; yield {value}; }}"), group);
+        }
+        out += &probe("return", "async function* f(i: number) { yield 0; const own = [10, 20, 30]; return own[i] === undefined; }", group);
+        out += &probe("typed return", "async function* f(i: number): any { yield 0; const own = [10, 20, 30]; return own[i] === undefined; }", group);
+        out += &probe("branch", "async function* f(i: number) { yield 0; const own = [10, 20, 30]; if (own[i] === undefined) yield 1; else yield 2; }", group);
+    }
+    panic!("PROOF SOURCE\n{out}");
 }

@@ -952,7 +952,28 @@ pub(crate) fn inert_math_enabled() -> bool {
 }
 
 /// The operand lowers to a plain double by construction.
+#[cfg(test)]
+pub(crate) static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 pub(crate) fn math_operand_is_proven_number(ctx: &FnCtx<'_>, expr: &Expr) -> bool {
+    #[cfg(test)]
+    if let Expr::IndexGet { object, .. } = expr {
+        if let Expr::LocalGet(id) = object.as_ref() {
+            let line = format!(
+                "local {id}: numeric={} may_return={} hint={:?} proof={:?} num_array={} view={} captured={} boxed={} reassigned={}",
+                is_numeric_expr(ctx, expr),
+                crate::type_analysis::expr_may_return_boxed_value_from_raw_f64_fallback(ctx, expr),
+                ctx.local_types.get(id),
+                ctx.stable_local_type_proof(id),
+                ctx.native_facts.num_array_local(*id).is_some(),
+                ctx.receiver_descriptors.buffer_view(id).is_some(),
+                ctx.closure_captures.contains_key(id),
+                ctx.boxed_vars.contains(id),
+                ctx.reassigned_locals.contains(id),
+            );
+            SEEN.lock().unwrap().push(line);
+        }
+    }
     is_numeric_expr(ctx, expr)
         && !crate::type_analysis::expr_may_return_boxed_value_from_raw_f64_fallback(ctx, expr)
 }
