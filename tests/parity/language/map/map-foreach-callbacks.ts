@@ -1,7 +1,7 @@
 // The callbacks of Map.prototype.forEach and Set.prototype.forEach: a plain one
 // with its arguments and its receiver, and those whose call does more than enter
-// a body: a rest parameter, a bound function, a method given a receiver, a Proxy
-// and a class.
+// a body: a rest parameter, `arguments`, a bound function, a method given a
+// receiver, a Proxy, a builtin and a class.
 const map = new Map<number, string>([[1, "a"], [2, "b"]]);
 const set = new Set<number>([1, 2]);
 const calls: unknown[] = [];
@@ -16,12 +16,32 @@ console.log(calls.splice(0).join());
 
 map.forEach((...args) => { calls.push(args.length); });
 set.forEach((...args) => { calls.push(args.length); });
+map.forEach(function () { calls.push(arguments.length); });
 map.forEach(((tag: string, v: string) => { calls.push(tag + v); }).bind(null, "bound") as any);
 const holder = { tag: "h", method(this: any, v: unknown) { calls.push(`${v}${this?.tag}`); } };
 map.forEach(holder.method);
 map.forEach(holder.method, { tag: "given" });
 map.forEach(new Proxy((v: unknown) => calls.push(`proxy${v}`), {}) as any);
 console.log(calls.join());
+
+// A builtin callback.
+const pushed: unknown[] = [];
+map.forEach(pushed.push as any, pushed);
+set.forEach(pushed.push as any, pushed);
+console.log(pushed.length, pushed[2] === map, pushed[8] === set);
+map.forEach(Math.abs as any);
+set.forEach(Math.abs as any);
+
+// A forEach that is its own callback never enters a compiled body, and still
+// throws a RangeError when the stack runs out.
+const own = new Map<any, any>();
+own.set(own, own.forEach);
+try {
+  own.forEach(own.forEach, own);
+  console.log("no overflow");
+} catch (e) {
+  console.log(e instanceof RangeError);
+}
 
 class NotCallable {}
 try {
