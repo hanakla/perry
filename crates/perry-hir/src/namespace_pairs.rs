@@ -135,7 +135,7 @@ fn pick(e: &mut Expr, proven: Arms<'_>) {
     } = e
     {
         // `aliases` names value calls, and only their offsets.
-        if *byte_offset != 0 && is_value_callee(callee) {
+        if *byte_offset != 0 {
             if let Some(member) = proven.aliases.get(byte_offset) {
                 if let Some(rewritten) = alias_call(member, callee, args) {
                     *e = rewritten;
