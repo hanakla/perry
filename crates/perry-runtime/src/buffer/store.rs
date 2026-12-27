@@ -382,6 +382,36 @@ pub(crate) unsafe fn data(addr: usize) -> *mut u8 {
     }
 }
 
+/// Whether the first store of `owning` into a view born by this call owes no
+/// barrier. A byte cell is never young ([`super::header::alloc_cell`]), so the
+/// edge is no old-to-young one, and a birth during a marking cycle owes the
+/// snapshot no log (`gc_note_cycle_birth`). A host collector keeps its own
+/// rules, and a native arena owner is no byte cell.
+#[inline(always)]
+unsafe fn newborn_link_is_quiet(owning: usize) -> bool {
+    #[cfg(feature = "external-gc")]
+    if crate::gc::host_active() {
+        return false;
+    }
+    crate::gc::is_byte_family_type((*header(owning)).obj_type)
+}
+
+/// The view of `length` elements of the typed array `source` from its element
+/// `begin`. `None` when `source` no longer reaches that far or is detached:
+/// the constructor steps decide what that is.
+pub(crate) unsafe fn subview(
+    source: usize,
+    begin: u32,
+    length: u32,
+    tracking: bool,
+) -> Option<*mut BufferHeader> {
+    let live = checked_length(source).ok()?;
+    (begin as usize + length as usize <= live).then(|| {
+        let offset = begin * element_size(source) as u32;
+        new_view((*header(source)).obj_type, source, offset, length, tracking)
+    })
+}
+
 pub(crate) fn new_view(
     brand: u8,
     source: usize,
@@ -412,11 +442,13 @@ pub(crate) fn new_view(
         if tracking && (brand & 0x1f == 14 || super::is_resizable_buffer(owning)) {
             (*header(cell as usize))._reserved |= crate::codegen_abi::BYTES_LENGTH_TRACKING;
         }
-        crate::gc::runtime_write_barrier_slot(
-            cell as usize,
-            std::ptr::addr_of!((*cell).link) as usize,
-            owning as u64,
-        );
+        if !newborn_link_is_quiet(owning) {
+            crate::gc::runtime_write_barrier_slot(
+                cell as usize,
+                std::ptr::addr_of!((*cell).link) as usize,
+                owning as u64,
+            );
+        }
         cell
     }
 }

@@ -6,29 +6,13 @@
 //! complete operation.
 
 use super::ObjectHeader;
-use crate::typedarray_hook_slots::TypedArrayHeader;
+use crate::typedarray_hook_slots::{TypedArrayCell, TypedArrayHeader};
 use crate::value::{POINTER_MASK, POINTER_TAG};
 
 /// The intrinsic prototype of typed-array element kind `kind`, if the realm
 /// has bound it.
 pub(crate) fn kind_prototype(kind: u8) -> Option<usize> {
-    use super::BuiltinConstructorIdentity as I;
-    use crate::typedarray as k;
-    let identity = match kind {
-        k::KIND_INT8 => I::Int8Array,
-        k::KIND_UINT8 => I::Uint8Array,
-        k::KIND_UINT8_CLAMPED => I::Uint8ClampedArray,
-        k::KIND_INT16 => I::Int16Array,
-        k::KIND_UINT16 => I::Uint16Array,
-        k::KIND_INT32 => I::Int32Array,
-        k::KIND_UINT32 => I::Uint32Array,
-        k::KIND_FLOAT16 => I::Float16Array,
-        k::KIND_FLOAT32 => I::Float32Array,
-        k::KIND_FLOAT64 => I::Float64Array,
-        k::KIND_BIGINT64 => I::BigInt64Array,
-        k::KIND_BIGUINT64 => I::BigUint64Array,
-        _ => return None,
-    };
+    let identity = crate::typedarray::species::kind_identity(kind)?;
     let addr = crate::array::intrinsic_prototype_addr_if_bound(identity);
     (addr != 0).then_some(addr)
 }
@@ -101,19 +85,25 @@ unsafe fn own_data(obj: usize, key: &[u8]) -> Option<Option<u64>> {
     Some((value != crate::value::TAG_HOLE).then_some(value))
 }
 
-/// `(kind, kind prototype)` of the typed array `addr` when its
-/// `[[Prototype]]` is its kind's intrinsic prototype and it has no own named
-/// property: both live only in the cell's property bag (`buffer::store`), so
-/// a cell without one has neither.
-///
-/// # Safety
-/// `addr` is any address.
-unsafe fn default_chain(addr: usize) -> Option<(u8, usize)> {
-    let kind = crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
-    if !crate::buffer::store::bag(addr).is_null() {
+/// `value` as an admitted typed-array cell. A Node `Buffer` is none.
+#[inline(always)]
+fn typed_array_cell(value: f64) -> Option<TypedArrayCell> {
+    let bits = value.to_bits();
+    if bits & !POINTER_MASK != POINTER_TAG {
         return None;
     }
-    Some((kind, kind_prototype(kind)?))
+    TypedArrayCell::admit((bits & POINTER_MASK) as usize)
+}
+
+/// The typed array `value` when it has no property bag (`buffer::store`): it
+/// has no own named property and no `[[Prototype]]` of its own, both of which
+/// live only there.
+///
+/// # Safety
+/// `value` is any NaN-boxed value.
+#[inline(always)]
+unsafe fn bagless_typed_array(value: f64) -> Option<TypedArrayCell> {
+    typed_array_cell(value).filter(|cell| crate::buffer::store::bag(cell.addr()).is_null())
 }
 
 fn typed_array_prototype() -> Option<usize> {
@@ -122,57 +112,13 @@ fn typed_array_prototype() -> Option<usize> {
     (addr != 0).then_some(addr)
 }
 
-/// The typed array `recv` when `Get(recv, "set")` is `%TypedArray%.prototype.set`,
-/// read from structure. Link by link:
-///
-/// * `recv` is on its default chain ([`default_chain`]), so it has no own
-///   `set` and its prototype is its kind's intrinsic prototype;
-/// * that prototype has no own `set` and links to `%TypedArray%.prototype`;
-/// * `%TypedArray%.prototype` holds `set` as own data, and the value is the
-///   realm's `%TypedArray%.prototype.set` function.
-///
-/// GC leaf: it allocates nothing on the heap and runs no code.
-///
-/// # Safety
-/// `recv` is any NaN-boxed value.
-pub(crate) unsafe fn builtin_set_receiver(recv: f64) -> Option<*mut TypedArrayHeader> {
-    let bits = recv.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return None;
-    }
-    let addr = (bits & POINTER_MASK) as usize;
-    let (_, kind_proto) = default_chain(addr)?;
-    let ta_proto = typed_array_prototype()?;
-    let key = b"set";
-    if own_data(kind_proto, key)? != None
-        || prototype_link(kind_proto)? != POINTER_TAG | ta_proto as u64
-    {
-        return None;
-    }
-    let method_bits = own_data(ta_proto, key)??;
-    if method_bits & !POINTER_MASK != POINTER_TAG {
-        return None;
-    }
-    let closure = (method_bits & POINTER_MASK) as *const crate::closure::ClosureHeader;
-    let info = crate::closure::closure_info(closure)?;
-    let set_thunk: extern "C" fn(
-        *const crate::closure::ClosureHeader,
-        crate::closure::JsThis,
-        f64,
-        f64,
-        f64,
-    ) -> f64 = super::typed_array_proto_thunks::ta_set_thunk;
-    (info.code == set_thunk as *const u8).then_some(addr as *mut TypedArrayHeader)
-}
-
 /// R-UNBORN-CALL: whether `Get(recv, name)` is a builtin METHOD of the
 /// typed array `recv`'s chain while its kind prototype is unborn, so the
 /// caller runs its native body without the `Get` (which would birth the
 /// family). Link by link, in the realm the `Get` reads (this realm's
 /// intrinsic slots, as `typed_array_instance_prototype`):
 ///
-/// * `recv` is on its default chain ([`default_chain`]'s cell test) and not
-///   a Node `Buffer` (whose `[[Prototype]]` is `Buffer.prototype`);
+/// * `recv` is on its default chain ([`bagless_typed_array`]);
 /// * its kind prototype is UNBORN, so it holds exactly its declared keys
 ///   (`runtime_layouts::<KIND>_ARRAY_PROTOTYPE`) and links to
 ///   `%TypedArray%.prototype` as declared; a born kind prototype answers
@@ -190,17 +136,9 @@ pub(crate) unsafe fn builtin_set_receiver(recv: f64) -> Option<*mut TypedArrayHe
 /// `recv` is any NaN-boxed value.
 pub(crate) unsafe fn unborn_chain_builtin_method(recv: f64, name: &[u8]) -> bool {
     use crate::object::runtime_layouts::{declared_key, DeclaredKey};
-    let bits = recv.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return false;
-    }
-    let addr = (bits & POINTER_MASK) as usize;
-    let Some(kind) = crate::typedarray_hook_slots::lookup_typed_array_kind(addr) else {
+    let Some(kind) = bagless_typed_array(recv).map(|cell| cell.kind()) else {
         return false;
     };
-    if !crate::buffer::store::bag(addr).is_null() || crate::buffer::is_node_buffer(addr) {
-        return false;
-    }
     if kind_prototype(kind).is_some() {
         return false;
     }
@@ -246,24 +184,21 @@ pub(crate) unsafe fn unborn_chain_builtin_method(recv: f64, name: &[u8]) -> bool
     }
 }
 
-/// `(address, kind)` of `value` when it is a typed-array cell without a
-/// property bag (`buffer::store`): it has no own named property and no
-/// `[[Prototype]]` of its own (a subclass instance, a relinked view), both of
-/// which live only there. A Node `Buffer`, whose `[[Prototype]]` is
-/// `Buffer.prototype`, is none.
+/// The typed array `value` when it has neither an own `key` nor a
+/// `[[Prototype]]` of its own (a subclass instance, a relinked view), so
+/// `Get(value, key)` starts at its kind's intrinsic prototype. Both live only
+/// in the cell's property bag (`buffer::store`), which may also hold other
+/// keys, such as the materialized `ArrayBuffer`.
 ///
 /// # Safety
 /// `value` is any NaN-boxed value.
 #[inline(always)]
-unsafe fn bagless_typed_array(value: f64) -> Option<(usize, u8)> {
-    let bits = value.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return None;
-    }
-    let addr = (bits & POINTER_MASK) as usize;
-    let kind = crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
-    (crate::buffer::store::bag(addr).is_null() && !crate::buffer::is_node_buffer(addr))
-        .then_some((addr, kind))
+unsafe fn typed_array_inheriting(value: f64, key: &[u8]) -> Option<TypedArrayCell> {
+    use crate::buffer::store;
+    let cell = typed_array_cell(value)?;
+    let bag = store::bag(cell.addr());
+    (bag.is_null() || store::bag_lacks_each(bag, [key, store::PROTOTYPE_KEY.as_bytes()]))
+        .then_some(cell)
 }
 
 /// R-DECL-CALL: whether the prototype chain of typed-array kind `kind` holds a
@@ -314,10 +249,10 @@ unsafe fn declared_chain_method(kind: u8, name: &[u8]) -> bool {
 
 /// R-DECL-CALL at the by-name method call: `recv.name(args)` for a typed array
 /// whose structure says `Get(recv, name)` is the builtin
-/// ([`bagless_typed_array`], [`declared_chain_method`]) runs that builtin's
+/// ([`typed_array_inheriting`], [`declared_chain_method`]) runs that builtin's
 /// body, entered as the method tower enters it after its probes. None of the
-/// probes skipped claims such a receiver: it has no own property, accessor or
-/// `[[Prototype]]`, and it is no primitive, handle, function or class
+/// probes skipped claims such a receiver: it has no own `name` and no
+/// `[[Prototype]]` of its own, and it is no primitive, handle, function or class
 /// instance. `None` for every other receiver: the caller's complete path.
 ///
 /// # Safety
@@ -330,11 +265,11 @@ pub(crate) unsafe fn try_declared_chain_call(
     args_ptr: *const f64,
     args_len: usize,
 ) -> Option<f64> {
-    let (addr, kind) = bagless_typed_array(recv)?;
-    declared_chain_call(recv, addr, kind, name, args_ptr, args_len)
+    let cell = typed_array_inheriting(recv, name.as_bytes())?;
+    declared_chain_call(recv, cell, name, args_ptr, args_len)
 }
 
-/// [`try_declared_chain_call`] for the bag-less typed array `recv` at `addr`.
+/// [`try_declared_chain_call`] for the typed array `recv`, admitted as `cell`.
 ///
 /// The body may run program code (a species constructor) and allocate, while
 /// the argument buffer is no GC root and the caller may hold the receiver only
@@ -356,12 +291,11 @@ pub(crate) unsafe fn try_declared_chain_call(
 /// does not change which method this call runs.
 ///
 /// # Safety
-/// As [`try_declared_chain_call`]; `addr` and `kind` are `recv`'s.
+/// As [`try_declared_chain_call`].
 #[inline(never)]
 unsafe fn declared_chain_call(
     recv: f64,
-    addr: usize,
-    kind: u8,
+    cell: TypedArrayCell,
     name: &str,
     args_ptr: *const f64,
     args_len: usize,
@@ -378,12 +312,13 @@ unsafe fn declared_chain_call(
     if !args
         .iter()
         .all(|&arg| is_plain_value(arg) || bagless_typed_array(arg).is_some())
-        || !declared_chain_method(kind, name.as_bytes())
+        || !declared_chain_method(cell.kind(), name.as_bytes())
     {
         return None;
     }
     // `addr` stays valid because no byte cell moves; the body reads its
     // arguments from their roots.
+    let addr = cell.addr();
     let scope = crate::gc::RuntimeHandleScope::new();
     scope.root_nanbox_f64(recv);
     debug_assert!(is_non_moving_cell(addr), "a typed-array receiver can move");
@@ -394,7 +329,7 @@ unsafe fn declared_chain_call(
             "a typed-array argument can move"
         );
     }
-    if crate::buffer::is_registered_buffer(addr) {
+    if cell.kind() == crate::typedarray::KIND_UINT8 {
         Some(crate::typedarray_hook_slots::buffer_dispatch()(
             addr, name, rooted,
         ))
@@ -446,27 +381,38 @@ unsafe fn on_declared_layout(obj: usize, word: u32) -> bool {
 pub(crate) struct DeclaredMethod {
     key: &'static [u8],
     position: u32,
-    code: *const u8,
+    code: MethodThunk,
 }
 
-/// `%TypedArray%.prototype.subarray`.
-fn subarray_method() -> DeclaredMethod {
-    const POSITION: u32 = crate::object::runtime_layouts::typed_array_method_position(
-        crate::object::runtime_layouts::atom_hash(b"subarray"),
-    );
-    let thunk: extern "C" fn(
-        *const crate::closure::ClosureHeader,
-        crate::closure::JsThis,
-        f64,
-        f64,
-        f64,
-    ) -> f64 = super::typed_array_proto_thunks::ta_subarray_thunk;
-    DeclaredMethod {
-        key: b"subarray",
-        position: POSITION,
-        code: thunk as *const u8,
+type MethodThunk = extern "C" fn(
+    *const crate::closure::ClosureHeader,
+    crate::closure::JsThis,
+    f64,
+    f64,
+    f64,
+) -> f64;
+
+impl DeclaredMethod {
+    const fn new(key: &'static [u8], code: MethodThunk) -> Self {
+        use crate::object::runtime_layouts::{atom_hash, typed_array_method_position};
+        let position = typed_array_method_position(atom_hash(key));
+        DeclaredMethod {
+            key,
+            position,
+            code,
+        }
     }
 }
+
+/// `%TypedArray%.prototype.set`.
+pub(crate) const SET: DeclaredMethod =
+    DeclaredMethod::new(b"set", super::typed_array_proto_thunks::ta_set_thunk);
+
+/// `%TypedArray%.prototype.subarray`.
+const SUBARRAY: DeclaredMethod = DeclaredMethod::new(
+    b"subarray",
+    super::typed_array_proto_thunks::ta_subarray_thunk,
+);
 
 /// The key list (its first `logical_key_count` slots) and the descriptor of
 /// the ordinary prototype `obj` when its shape alone lists its own string
@@ -567,11 +513,9 @@ unsafe fn declared_method_value(obj: usize, method: &DeclaredMethod) -> Option<u
 /// `%TypedArray%.prototype` builtin, read from structure with each link's
 /// declared layout (`runtime_layouts::typed_array_prototypes`). Link by link:
 ///
-/// * `recv` has no own key and no `[[Prototype]]` of its own: its property
-///   bag (`buffer::store`), if it has one, holds neither (it may hold the
-///   view's internal keys, such as its materialized `ArrayBuffer`), and it is
-///   not a Node `Buffer` (whose `[[Prototype]]` is `Buffer.prototype`); so its
-///   prototype is its kind's intrinsic prototype;
+/// * `recv` has no own key and no `[[Prototype]]` of its own
+///   ([`typed_array_inheriting`]), so its prototype is its kind's intrinsic
+///   prototype;
 /// * that prototype, unborn, holds its declaration, which lacks the key
 ///   (proven when `method.position` is evaluated) and links to
 ///   `%TypedArray%.prototype`; born, it holds exactly its declared keys at
@@ -587,29 +531,12 @@ unsafe fn declared_method_value(obj: usize, method: &DeclaredMethod) -> Option<u
 ///
 /// # Safety
 /// `recv` is any NaN-boxed value.
-unsafe fn declared_method_receiver(
+pub(crate) unsafe fn declared_method_receiver(
     recv: f64,
     method: &DeclaredMethod,
 ) -> Option<*mut TypedArrayHeader> {
-    let bits = recv.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return None;
-    }
-    let addr = (bits & POINTER_MASK) as usize;
-    let kind = crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
-    let bag = crate::buffer::store::bag(addr);
-    if !bag.is_null()
-        && !crate::buffer::store::bag_lacks_each(
-            bag,
-            [method.key, crate::buffer::store::PROTOTYPE_KEY.as_bytes()],
-        )
-    {
-        return None;
-    }
-    // A Node `Buffer` is a Uint8Array cell (its brand needs a cell proof).
-    if kind == crate::typedarray::KIND_UINT8 && crate::buffer::is_node_buffer(addr) {
-        return None;
-    }
+    let cell = typed_array_inheriting(recv, method.key)?;
+    let kind = cell.kind();
     let ta_proto = typed_array_prototype();
     if let Some(kind_proto) = kind_prototype(kind) {
         let ta_proto = ta_proto?;
@@ -627,7 +554,7 @@ unsafe fn declared_method_receiver(
         }
     }
     let Some(ta_proto) = ta_proto else {
-        return Some(addr as *mut TypedArrayHeader);
+        return Some(cell.ptr());
     };
     if on_declared_layout(
         ta_proto,
@@ -636,7 +563,7 @@ unsafe fn declared_method_receiver(
         // Every declared slot still holds its birth fill: the key at
         // `method.position` is the method's builtin (`typed_array_method_position`
         // proved the position from the declaration).
-        return Some(addr as *mut TypedArrayHeader);
+        return Some(cell.ptr());
     }
     let method_bits = declared_method_value(ta_proto, method)?;
     if method_bits & !POINTER_MASK != POINTER_TAG {
@@ -644,7 +571,7 @@ unsafe fn declared_method_receiver(
     }
     let closure = (method_bits & POINTER_MASK) as *const crate::closure::ClosureHeader;
     let info = crate::closure::closure_info(closure)?;
-    (info.code == method.code).then_some(addr as *mut TypedArrayHeader)
+    (info.code == method.code as *const u8).then_some(cell.ptr())
 }
 
 /// `recv.subarray(begin, end)` at a site the compiler folded to the typed-array
@@ -663,7 +590,7 @@ pub unsafe extern "C-unwind" fn js_typed_array_subarray_call(
     end: f64,
     argc: i32,
 ) -> f64 {
-    if let Some(ta) = declared_method_receiver(recv, &subarray_method()) {
+    if let Some(ta) = declared_method_receiver(recv, &SUBARRAY) {
         let view = crate::typedarray_hook_slots::js_typed_array_subarray(
             ta,
             i32::from(argc >= 1),
@@ -715,11 +642,7 @@ pub(crate) unsafe fn typed_array_has_instance(value: f64, class_id: u32) -> Opti
     if !(first..=last).contains(&class_id) {
         return None;
     }
-    let bits = value.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return None;
-    }
-    let (_, kind_proto) = default_chain((bits & POINTER_MASK) as usize)?;
+    let kind_proto = kind_prototype(bagless_typed_array(value)?.kind())?;
     let target = kind_prototype((class_id - first) as u8)?;
     // The chain from `K.prototype`, link by link, while each hop is one of the
     // intrinsics whose link the realm records (a kind prototype or
@@ -842,7 +765,7 @@ pub(crate) unsafe fn typed_array_constructor_has_instance(
 
 /// `recv.set(source, offset)` at a site the compiler folded to the typed-array
 /// copy (an Array- or TypedArray-typed receiver): the copy when
-/// `Get(recv, "set")` is `%TypedArray%.prototype.set` ([`builtin_set_receiver`]),
+/// `Get(recv, "set")` is `%TypedArray%.prototype.set` ([`declared_method_receiver`]),
 /// else the ordinary method call of whatever `Get(recv, "set")` is, with the
 /// site's `argc` arguments (a user `set` on the receiver, its kind prototype
 /// or a relinked chain; on an Array, the missing method's TypeError).
@@ -856,7 +779,7 @@ pub unsafe extern "C-unwind" fn js_typed_array_set_call(
     offset: f64,
     argc: i32,
 ) -> f64 {
-    if let Some(ta) = builtin_set_receiver(recv) {
+    if let Some(ta) = declared_method_receiver(recv, &SET) {
         let offset = if argc > 1 { offset } else { 0.0 };
         return crate::typedarray_hook_slots::js_typed_array_set_from(ta, source, offset);
     }

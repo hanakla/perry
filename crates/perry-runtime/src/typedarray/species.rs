@@ -94,7 +94,7 @@ pub(crate) unsafe fn realm_default(kind: u8) -> bool {
 
 /// The realm family of element `kind`: `%Int8Array%` ... `%BigUint64Array%`.
 #[inline]
-fn kind_identity(kind: u8) -> Option<crate::object::BuiltinConstructorIdentity> {
+pub(crate) fn kind_identity(kind: u8) -> Option<crate::object::BuiltinConstructorIdentity> {
     use super::{
         KIND_BIGINT64, KIND_BIGUINT64, KIND_FLOAT16, KIND_FLOAT32, KIND_FLOAT64, KIND_INT16,
         KIND_INT32, KIND_INT8, KIND_UINT16, KIND_UINT32, KIND_UINT8, KIND_UINT8_CLAMPED,

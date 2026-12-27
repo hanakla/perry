@@ -307,8 +307,12 @@ pub extern "C" fn js_typed_array_fill(
     }
 }
 
-/// Subarray shares the backing buffer. Its constructor checks the original
-/// byte offset even when the public byteOffset getter reports zero.
+/// Subarray shares the backing buffer. `ta` is null or a typed array that the
+/// caller admitted. The default species of a live receiver takes the view
+/// directly; its `ArrayBuffer` is materialized only for a constructor that
+/// receives it: a program's species, or the intrinsic one that decides the
+/// error of a detached or out-of-bounds receiver (it checks the original byte
+/// offset even when the public byteOffset getter reports zero).
 #[unsafe(no_mangle)]
 pub extern "C" fn js_typed_array_subarray(
     ta: *const TypedArrayHeader,
@@ -318,7 +322,7 @@ pub extern "C" fn js_typed_array_subarray(
     end: f64,
 ) -> *mut TypedArrayHeader {
     let ta = clean_ta_ptr(ta);
-    if ta.is_null() || lookup_typed_array_kind(ta as usize).is_none() {
+    if ta.is_null() {
         return typed_array_alloc(KIND_FLOAT64, 0);
     }
     // `begin`'s conversion can collect: `end` is read from its root, and the
@@ -361,18 +365,24 @@ pub extern "C" fn js_typed_array_subarray(
         // 23.2.3.30: SpeciesCreate(O, « buffer, beginByteOffset, newLength »).
         // A subarray is a VIEW sharing the backing buffer (default and custom).
         let choice = species::species_constructor(ta as usize, kind);
+        // #10873 (ES2024): a subarray of a length-tracking view taken WITHOUT an
+        // `end` is itself length-tracking — it is constructed with no length.
+        let tracking = (has_end == 0
+            || crate::value::JSValue::from_bits(end.get_nanbox_u64()).is_undefined())
+            && crate::typedarray_view::is_view_length_tracking(ta as usize);
+        if let species::SpeciesChoice::Default = choice
+            && let Some(view) =
+                crate::buffer::store::subview(ta as usize, b as u32, count, tracking)
+        {
+            return view.cast();
+        }
         let elem = elem_size_for_kind(kind) as u32;
         let buffer = crate::typedarray_view::js_typed_array_backing_buffer(ta);
         let byte_offset =
             crate::buffer::view::lookup(ta as usize).map_or(0, |v| v.offset) + (b as u32) * elem;
         let buffer_val = crate::value::js_nanbox_pointer(buffer as i64);
         let off_val = byte_offset as f64;
-        // #10873 (ES2024): a subarray of a length-tracking view taken WITHOUT an
-        // `end` is itself length-tracking — it is constructed with no length.
-        let end_absent =
-            has_end == 0 || crate::value::JSValue::from_bits(end.get_nanbox_u64()).is_undefined();
-        let len_val = if end_absent && crate::typedarray_view::is_view_length_tracking(ta as usize)
-        {
+        let len_val = if tracking {
             f64::from_bits(crate::value::TAG_UNDEFINED)
         } else {
             count as f64

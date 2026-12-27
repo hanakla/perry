@@ -1,0 +1,1 @@
+`subarray`, `set` and the by-name calls of a typed array's methods check their receiver once, and `subarray` no longer creates an `ArrayBuffer` object that the program does not read. `subarray` of a detached or out-of-bounds `Uint8Array` throws the errors of the other kinds.
