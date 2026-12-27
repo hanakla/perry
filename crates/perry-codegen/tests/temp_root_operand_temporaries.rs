@@ -332,7 +332,7 @@ fn map_set_with_a_non_allocating_value_emits_no_rooting_calls() {
 
 // ---------------------------------------------------------------- #6971 ----
 
-/// `s.concat(x)` lowers to a fused `js_string_concat_chain` call (#8450): the receiver
+/// `s.concat(x)` lowers to a fused `js_string_concat_parts` call (#8450): the receiver
 /// and every argument are each rooted in their OWN slot, then re-read into a scratch
 /// array right before the single chain call. This pins that invariant directly with
 /// `assert_rooted_across`.
@@ -380,23 +380,23 @@ fn concat_accumulator_is_rooted_and_written_back() {
     });
     let chain_line = f
         .lines()
-        .position(|line| line.contains("@js_string_concat_chain("))
-        .expect("this test's whole point is a js_string_concat_chain call");
+        .position(|line| line.contains("@js_string_concat_parts("))
+        .expect("this test's whole point is a js_string_concat_parts call");
     // #8450 fuses the receiver + args into a scratch array passed by pointer,
     // so the call's own operands are just `(ptr, i32)` — the rooted re-read
-    // shows up one level removed, in the `store double %v, ptr %slot` that
+    // shows up one level removed, in the `store i64 %bits, ptr %slot` that
     // fills the array. Any of those stored values deriving from a load out of
     // the rooted slot proves the fused call consumes the re-read, not the
     // stale producer register.
     let fed_from_reread = f
         .lines()
         .take(chain_line)
-        .filter_map(|line| line.trim().strip_prefix("store double ")?.split(',').next())
+        .filter_map(|line| line.trim().strip_prefix("store i64 ")?.split(',').next())
         .any(|reg| derives_from_slot_load(f, reg.trim(), 6));
     assert!(
         fed_from_reread,
         "the concat argument (rooted in {slot}) must be re-read before it is \
-         stored into the js_string_concat_chain scratch array — otherwise the \
+         stored into the js_string_concat_parts scratch array — otherwise the \
          array holds the stale pre-collection register (#6971/#8450):\n{f}"
     );
 }

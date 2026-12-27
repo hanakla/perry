@@ -3339,10 +3339,6 @@
       "name": "STATIC_PLUGINS"
     },
     {
-      "file": "crates/perry-runtime/src/string/concat.rs",
-      "name": "CONCAT_CHAIN_NO_COLLECT_HITS"
-    },
-    {
       "file": "crates/perry-runtime/src/symbol.rs",
       "name": "TEST_DISABLE_SYMBOL_MAGIC_SCREEN"
     },

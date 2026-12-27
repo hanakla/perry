@@ -120,7 +120,8 @@ fn slice_concat_and_chain_preserve_exact_proof_and_surrogate_units() {
         crate::value::js_nanbox_string(high as i64),
         crate::value::js_nanbox_string(low as i64),
     ];
-    let chain = js_string_concat_chain(parts.as_ptr(), 2);
+    let chain = concat_values(&parts);
+    let chain = crate::value::JSValue::from_bits(chain.to_bits()).as_string_ptr();
     assert!(proven(chain));
     assert_eq!(unsafe { header_str_checked(chain) }, Some("🙂"));
     let boxed = js_string_concat_box(parts[0], parts[1]);

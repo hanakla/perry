@@ -14,10 +14,7 @@ fn bytes(s: *const StringHeader) -> Vec<u8> {
 }
 
 fn value(v: f64) -> ConcatPartSlot {
-    ConcatPartSlot {
-        word: v.to_bits(),
-        part_meta: CONCAT_PART_VALUE,
-    }
+    ConcatPartSlot::value(v)
 }
 
 /// A literal operand over `text`, which must outlive the call.
@@ -28,12 +25,28 @@ fn literal(text: &'static str) -> ConcatPartSlot {
     }
 }
 
+/// The result as a heap string, checked to be inline exactly when it can be.
 fn parts_call(parts: &[ConcatPartSlot]) -> *mut StringHeader {
-    js_string_concat_parts(parts.as_ptr(), parts.len() as i32)
+    let result = js_string_concat_parts(parts.as_ptr(), parts.len() as i32);
+    let string = js_jsvalue_to_string(result);
+    let text = bytes(string);
+    assert_eq!(
+        JSValue::from_bits(result.to_bits()).is_short_string(),
+        text.len() <= SHORT_STRING_MAX_LEN && text.is_ascii(),
+        "{text:?}"
+    );
+    string
 }
 
-fn chain_call(values: &[f64]) -> *mut StringHeader {
-    super::super::concat::js_string_concat_chain(values.as_ptr(), values.len() as i32)
+/// The same text by one pairwise concatenation after another.
+fn pairwise(values: &[f64]) -> *mut StringHeader {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let joined = scope.root_string_ptr(js_string_from_str(""));
+    for &value in values {
+        let text = js_jsvalue_to_string(value);
+        joined.set_raw_const_ptr(js_string_concat(joined.get_raw_const_ptr(), text));
+    }
+    joined.get_raw_mut_ptr()
 }
 
 fn same_string(a: *const StringHeader, b: *const StringHeader) {
@@ -50,7 +63,7 @@ fn same_string(a: *const StringHeader, b: *const StringHeader) {
 }
 
 #[test]
-fn parts_agree_with_the_chain_on_every_value_kind() {
+fn parts_agree_with_pairwise_concatenation() {
     let numbers = [
         0.0,
         -0.0,
@@ -78,9 +91,9 @@ fn parts_agree_with_the_chain_on_every_value_kind() {
         f64::MAX,
     ];
     for number in numbers {
-        let literal_chain = chain_call(&[heap("item-"), number, heap(";")]);
+        let reference = pairwise(&[heap("item-"), number, heap(";")]);
         let literal_parts = parts_call(&[literal("item-"), value(number), literal(";")]);
-        same_string(literal_parts, literal_chain);
+        same_string(literal_parts, reference);
     }
     // Heap, inline and empty operands around a number.
     let operands: [f64; 6] = [
@@ -93,13 +106,13 @@ fn parts_agree_with_the_chain_on_every_value_kind() {
     ];
     for operand in operands {
         let a = parts_call(&[literal("x"), value(operand), value(42.0), literal("y")]);
-        let b = chain_call(&[heap("x"), operand, 42.0, heap("y")]);
+        let b = pairwise(&[heap("x"), operand, 42.0, heap("y")]);
         same_string(a, b);
     }
 }
 
 #[test]
-fn other_value_kinds_take_the_general_arm_with_chain_results() {
+fn values_that_are_not_text_are_converted() {
     let others = [
         f64::from_bits(0x7FFC_0000_0000_0001),
         f64::from_bits(0x7FFC_0000_0000_0002),
@@ -110,7 +123,7 @@ fn other_value_kinds_take_the_general_arm_with_chain_results() {
     ];
     for other in others {
         let a = parts_call(&[literal("<"), value(other), literal(">")]);
-        let b = chain_call(&[heap("<"), other, heap(">")]);
+        let b = pairwise(&[heap("<"), other, heap(">")]);
         same_string(a, b);
     }
 }
@@ -118,7 +131,7 @@ fn other_value_kinds_take_the_general_arm_with_chain_results() {
 #[test]
 fn literal_and_value_boundaries_around_surrogates() {
     // A lone high surrogate in a heap operand followed by a lone low one joins
-    // into the astral scalar, exactly as the chain's canonicalization does.
+    // into the astral scalar.
     let high = js_string_from_wtf8_bytes([0xED, 0xA0, 0xBD].as_ptr(), 3);
     let low = js_string_from_wtf8_bytes([0xED, 0xB8, 0x80].as_ptr(), 3);
     let high_box = f64::from_bits(STRING_TAG | high as u64);
@@ -137,7 +150,7 @@ fn literal_and_value_boundaries_around_surrogates() {
         unsafe { (*lone).flags } & STRING_FLAG_HAS_LONE_SURROGATES,
         0
     );
-    let reference = chain_call(&[heap("a"), high_box, heap("b")]);
+    let reference = pairwise(&[heap("a"), high_box, heap("b")]);
     same_string(lone, reference);
     // Multi-byte literals carry their own UTF-16 length.
     let wide = parts_call(&[literal("é€😀"), value(1.0), literal("😀")]);
@@ -161,57 +174,64 @@ fn empty_literals_and_32_parts() {
         });
     }
     assert_eq!(bytes(parts_call(&slots)), expected.as_bytes());
-    // Counts that select each scratch size.
-    for count in [2, 4, 5, 8, 9, 31] {
+    for count in 0..=32 {
         let slots = vec![literal("z"); count];
         assert_eq!(bytes(parts_call(&slots)), vec![b'z'; count]);
     }
 }
 
 #[test]
-fn very_long_results_cross_the_copy_thresholds() {
-    for len in [15usize, 16, 17, 31, 32, 33, 4096, 100_000] {
+fn results_of_any_length_keep_every_operand() {
+    // Past 16 KiB the result no longer goes into the open block.
+    for len in [15, 16, 17, 4096, 16_100, 16_300, 16_384, 100_000] {
         let text = "q".repeat(len);
         let long = heap(&text);
         let a = parts_call(&[literal("item-"), value(long), literal(";"), value(7.0)]);
         assert_eq!(unsafe { (*a).byte_len } as usize, len + 5 + 1 + 1);
         let out = bytes(a);
         assert!(out.starts_with(b"item-q") && out.ends_with(b"q;7"));
+        // The first operand can fit the open block when the next one does not.
+        let twice = parts_call(&[value(long), value(long)]);
+        assert_eq!(bytes(twice), text.repeat(2).as_bytes());
     }
 }
 
 #[test]
-fn a_refused_no_collect_allocation_takes_the_rooted_copy() {
-    // Heap operands must survive a collecting allocation: drive the cold arm
-    // directly with a payload pointer taken before the collection.
+fn operands_survive_a_collecting_allocation() {
     let scope = crate::gc::RuntimeHandleScope::new();
-    let kept = scope.root_string_ptr(js_string_from_str("kept-across-collection"));
-    let boxed = || f64::from_bits(STRING_TAG | kept.get_raw_const_ptr::<StringHeader>() as u64);
-    let slots = [literal("<"), value(boxed()), value(5.0), literal(">")];
-    let mut piece_ptrs: [*const u8; 4] = [std::ptr::null(); 4];
-    let mut piece_lens: [u32; 4] = [0; 4];
-    let text = "kept-across-collection";
-    piece_ptrs[0] = b"<".as_ptr();
-    piece_lens[0] = 1;
-    piece_ptrs[1] = string_data(kept.get_raw_const_ptr::<StringHeader>());
-    piece_lens[1] = text.len() as u32;
-    let five = b"5";
-    piece_ptrs[2] = five.as_ptr();
-    piece_lens[2] = 1;
-    piece_ptrs[3] = b">".as_ptr();
-    piece_lens[3] = 1;
-    let total = 1 + text.len() as u32 + 1 + 1;
-    let result = concat_parts_rooted_copy::<4>(
-        slots.as_ptr(),
-        4,
-        &mut piece_ptrs,
-        &piece_lens,
-        &[0u32; 4],
-        total,
-        total,
-        STRING_FLAG_WTF8_VALIDATED,
-    );
-    assert_eq!(bytes(result), format!("<{text}5>").as_bytes());
+    let kept = scope.root_nanbox_f64(heap("kept-across-collection"));
+    let slots = [
+        literal("<"),
+        value(kept.get_nanbox_f64()),
+        value(5.0),
+        value(inline("é".as_bytes())),
+        literal(">"),
+    ];
+    let result = js_jsvalue_to_string(concat_collecting(&slots));
+    assert_eq!(bytes(result), "<kept-across-collection5é>".as_bytes());
+    assert_eq!(unsafe { (*result).utf16_len }, 26);
+    // A short result is inline here too.
+    let slots = [literal("<"), value(5.0), literal(">")];
+    let short = concat_collecting(&slots);
+    assert_eq!(short.to_bits(), inline(b"<5>").to_bits());
+}
+
+#[test]
+fn a_result_cell_is_zero_past_its_text() {
+    // An operand is written with more room than its text takes, so the bytes
+    // behind the text are not zero by themselves.
+    for digits in 6..14usize {
+        let text = &"12345678901234"[..digits];
+        let string = parts_call(&[value(heap(text)), value(inline(b""))]);
+        let payload = unsafe {
+            let header = string.cast::<u8>().sub(crate::gc::GC_HEADER_SIZE);
+            (*header.cast::<crate::gc::GcHeader>()).size as usize - crate::gc::GC_HEADER_SIZE
+        };
+        let used = STRING_HEADER_SIZE + digits;
+        let tail =
+            unsafe { std::slice::from_raw_parts(string.cast::<u8>().add(used), payload - used) };
+        assert!(tail.iter().all(|b| *b == 0), "{digits}: {tail:?}");
+    }
 }
 
 #[test]
