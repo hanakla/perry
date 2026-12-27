@@ -30,6 +30,7 @@ use perry_hir::Expr;
 use std::cell::Cell;
 
 use super::{lower_expr, FnCtx};
+use crate::lower_call::native::field_head::write_receiver_head;
 use crate::lower_call::property_get::own_override_guard::{
     emit_annotated_array_branch, emit_own_override_branch,
 };
@@ -396,7 +397,16 @@ pub(crate) fn try_lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<Option<Strin
         }
 
         ctx.current_block = generic_idx;
-        let generic_value = emit_generic(ctx, receiver_expr, method, &call.args)?;
+        let mut generic_value = emit_generic(ctx, receiver_expr, method, &call.args)?;
+        if is_native_push {
+            generic_value = rooting::with_rooted_group(ctx, 1, |ctx, group| {
+                let value = group.adopt_emitted(ctx, rooting::Repr::Boxed, &generic_value, true);
+                if let Some(recv) = rooting::materialized_receiver_reread(ctx, key) {
+                    write_receiver_head(ctx, receiver_expr, &recv)?;
+                }
+                Ok(group.reread_emitted(ctx, value))
+            })?;
+        }
         let generic_end = ctx.block().label.clone();
         ctx.block().br(&merge_label);
 
