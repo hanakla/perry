@@ -136,6 +136,28 @@ pub(crate) fn dead_site(ctx: &mut FnCtx<'_>, e: &Expr) {
     );
 }
 
+/// Check mode: `value`, an operand of `+` whose conversion the facts left out
+/// (`ElisionFacts::plain_operands`), is no object and no Symbol.
+pub(crate) fn plain_operand(ctx: &mut FnCtx<'_>, value: &str) {
+    if !enabled() {
+        return;
+    }
+    use perry_hir::ValueKinds as K;
+    covered(Fact::PlainOperand, || serde_json::json!({}));
+    let kinds = K::ALL & !(K::OBJECTS | K::SYMBOL);
+    let expectation = "the operand of `+` is no object and no Symbol";
+    let site = raw_site(ctx, "PlainOperand", Some("+"), &[], expectation);
+    ctx.block().call_void(
+        "perry_verify_facts_value",
+        &[
+            (DOUBLE, value),
+            (I64, &kinds.to_string()),
+            (I64, &site.pointer),
+            (I64, site.len.as_deref().unwrap()),
+        ],
+    );
+}
+
 /// The value of a located read or call is one the facts describe
 /// (`ElisionFacts::value_kinds`): the witness of every fact drawn from the
 /// node the value flows into. A site whose node holds nothing says that it

@@ -10,7 +10,7 @@ use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp};
 
 use crate::lower_string_concat::{
     flatten_string_add_chain, lower_string_coerce_concat, lower_string_concat,
-    lower_string_concat_chain,
+    lower_string_concat_chain, ChainPart,
 };
 use crate::native_value::{
     materialize_small_bigint_pointer_to_js_value, BufferAccessMode, LoweredValue,
@@ -984,11 +984,11 @@ fn dynamic_add_leaf_windows(
 /// So the head pair needs a proof, not an annotation. A chain that fails this
 /// simply falls through to the pairwise lowering, where `js_string_concat_box`
 /// resolves each node from the runtime tags.
-fn chain_fold_is_sound(ctx: &FnCtx<'_>, parts: &[&Expr]) -> bool {
+fn chain_fold_is_sound(ctx: &FnCtx<'_>, parts: &[ChainPart<'_>]) -> bool {
     parts
         .iter()
         .take(2)
-        .any(|p| crate::type_analysis::string_value_is_runtime_guaranteed(ctx, p))
+        .any(|p| crate::type_analysis::string_value_is_runtime_guaranteed(ctx, p.expr))
 }
 
 /// Is this `+` the update of an accumulator whose whole chain is proven to
@@ -1634,7 +1634,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // patterns. Only fires for chains of 3+ parts; smaller
                 // shapes go through the existing pairwise paths.
                 if l_is_str && r_is_str {
-                    if let Some(parts) = flatten_string_add_chain(ctx, left, right) {
+                    if let Some(parts) = flatten_string_add_chain(ctx, expr) {
                         if parts.len() >= 3 && chain_fold_is_sound(ctx, &parts) {
                             return lower_string_concat_chain(ctx, &parts);
                         }

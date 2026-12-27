@@ -62,6 +62,7 @@ mod method_sites;
 pub mod model;
 mod named_lengths;
 pub mod native_effects;
+mod plain_operands;
 mod provenance;
 pub mod pts;
 mod push_fills;
@@ -1923,6 +1924,9 @@ fn compute_act<'a>(
         );
         laps.lap("call-kinds");
     }
+    let sabotage = cfg.sabotage.as_deref() == Some("plainoperand");
+    plain_operands::collect(&g, &mut bindings, sabotage);
+    laps.lap("plain-operands");
     list_caps::collect(&g, &mut bindings, cfg.diagnostics.then_some(&mut rep_probe));
     laps.lap("list-caps");
     if cfg.verify_facts {

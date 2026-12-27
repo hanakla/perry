@@ -410,6 +410,7 @@ def main():
         ("zero-sign-sel-i32-negative", "zerosign", "zero sign"),
         ("birth-image-negative", "birthimage", "birth image"),
         ("string-call-negative", "stringcall", "call kinds"),
+        ("plain-operand-negative", "plainoperand", "value kinds"),
         ("loop-trip-negative", "looptrip", "loop trip bound"),
         # A read the facts call absent is the constant `undefined`: check mode
         # asks the receiver and its chain for the key.

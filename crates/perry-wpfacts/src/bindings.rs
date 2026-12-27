@@ -923,6 +923,10 @@ pub struct ModuleBindings {
     /// zero-sign solve claimed never `-0` over a tolerated operand,
     /// `(byte offset, operator, nest, side mask)` (`zero_absorbs`).
     pub zero_absorbs: Vec<(u32, u8, u8, u8)>,
+    /// The `+` sites with an operand that is never an object nor a Symbol:
+    /// the key of `zero_absorbs` and the mask of those operands (1 left,
+    /// 2 right); sorted (`plain_operands`).
+    pub plain_operands: Vec<((u32, u8, u8), u8)>,
     /// Module-scope bindings (by local id) whose every value is this one
     /// integer Number, sorted (`const_numbers`, N6).
     pub const_numbers: Vec<(u32, i64)>,

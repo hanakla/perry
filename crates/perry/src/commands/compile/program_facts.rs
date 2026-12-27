@@ -1398,6 +1398,7 @@ fn elision_for(
             .iter()
             .map(|&(offset, op, nest, mask)| ((offset, op, nest), mask)),
     );
+    out.plain_operands.extend(mb.plain_operands.iter().copied());
     out.const_numbers.extend(mb.const_numbers.iter().copied());
     out.element_keys.extend(mb.element_keys.iter().copied());
     out.key_signs.extend(mb.key_signs.iter().copied());

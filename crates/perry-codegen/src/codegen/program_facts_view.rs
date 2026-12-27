@@ -552,6 +552,11 @@ pub struct ElisionFacts {
     /// those operands (1 left, 2 right). `verify_facts::zero_sign::absorb`
     /// tests the claim where the operation runs.
     pub zero_absorbs: SiteTable<(u32, u8, u8), u8>,
+    /// The `+` sites, keyed like `zero_absorbs`, with an operand that is never
+    /// an object nor a Symbol: the mask of those operands (1 left, 2 right;
+    /// wpfacts `plain_operands`). `lower_string_concat` converts no such
+    /// operand.
+    pub plain_operands: SiteTable<(u32, u8, u8), u8>,
     /// The families `family_reach` says are never created or observed
     /// (`FamilyReach::never`, a bit per family in table order); 0 without
     /// the fact. Check mode's family claim only: no lowering reads it.
@@ -985,6 +990,7 @@ impl ElisionFacts {
             && self.call_arg_ranges.is_empty()
             && self.number_calls.is_empty()
             && self.call_kinds.is_empty()
+            && self.plain_operands.is_empty()
             && self.element_reads.is_empty()
             && self.field_read_calls.is_empty()
             && self.signatures.is_empty()

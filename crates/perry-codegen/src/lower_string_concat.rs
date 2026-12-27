@@ -189,20 +189,19 @@ fn heap_string_length(ctx: &mut FnCtx<'_>, value: &str) -> String {
     blk.safe_load_i32_from_ptr(&handle)
 }
 
-/// The length of `lhs`, the left side of `s += rhs`, when a part of `rhs` that
-/// `may_run_code` can append to `s` too: `s += (s += "b")`, `s += f()`. That
-/// append grows the string in place, so `lhs` would no longer be the value `s`
-/// had before `rhs`.
+/// The length of `lhs`, the left side of `s += rhs`, when a part of `rhs` can
+/// append to `s` too: `s += (s += "b")`, `s += f()`. That append grows the
+/// string in place, so `lhs` would no longer be the value `s` had before `rhs`.
+/// Each part comes with whether it may run code.
 fn length_before_rhs(
     ctx: &mut FnCtx<'_>,
     id: u32,
     lhs: &str,
-    rhs: &[&Expr],
-    may_run_code: fn(&FnCtx<'_>, &Expr) -> bool,
+    rhs: &[(&Expr, bool)],
 ) -> Option<String> {
     let may_grow = rhs
         .iter()
-        .any(|part| may_run_code(ctx, part) && !operand_keeps_string(ctx, part, id));
+        .any(|(part, runs_code)| *runs_code && !operand_keeps_string(ctx, part, id));
     may_grow.then(|| heap_string_length(ctx, lhs))
 }
 
@@ -244,47 +243,50 @@ fn cut_to_length_before_rhs(
 }
 
 /// Evaluating `part` of an append chain, or converting its value, can collect.
-fn append_part_may_collect(ctx: &FnCtx<'_>, part: &Expr) -> bool {
-    operand_may_collect(ctx, part) || chain_part_needs_default_primitive(ctx, part)
+fn append_part_may_collect(ctx: &FnCtx<'_>, part: ChainPart<'_>) -> bool {
+    operand_may_collect(ctx, part.expr) || chain_part_needs_default_primitive(ctx, part)
 }
 
 /// Lower `str = str + a + b + ...` without allocating the `a + b + ...`
-/// suffix first. The first array element is an owner read of `str`, so it
-/// retains the unique-string bit; the runtime either grows that value in
-/// place or allocates the complete result once.
+/// suffix first. The first of `parts` is `str`. It goes to the runtime as an
+/// owner read, so it retains the unique-string bit; the runtime either grows
+/// that value in place or allocates the complete result once.
 pub(crate) fn lower_string_self_append_chain(
     ctx: &mut FnCtx<'_>,
     local_id: u32,
-    suffix_parts: &[&Expr],
+    parts: &[ChainPart<'_>],
 ) -> Result<String> {
-    debug_assert!(suffix_parts.len() >= 2);
-    debug_assert!(suffix_parts.len() < CONCAT_CHAIN_MAX_PARTS);
+    debug_assert!(parts.len() >= 3);
+    debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
+    let suffix_parts = &parts[1..];
 
     let target = StringAppendTarget::for_local(ctx, local_id)
         .ok_or_else(|| anyhow!("string self-append chain: local {} not in scope", local_id))?;
     let lhs = target.load(ctx)?;
-    let lhs_collects = suffix_parts
+    let suffix: Vec<(&Expr, bool)> = suffix_parts
         .iter()
-        .any(|part| append_part_may_collect(ctx, part));
-    let mut length = length_before_rhs(ctx, local_id, &lhs, suffix_parts, append_part_may_collect);
-    let converts_lhs = chain_part_needs_default_primitive(ctx, &Expr::LocalGet(local_id));
+        .map(|part| (part.expr, append_part_may_collect(ctx, *part)))
+        .collect();
+    let lhs_collects = suffix.iter().any(|(_, collects)| *collects);
+    let mut length = length_before_rhs(ctx, local_id, &lhs, &suffix);
+    let converts_lhs = chain_part_needs_default_primitive(ctx, parts[0]);
+    witness_plain_part(ctx, parts[0], &lhs);
 
     with_rooted_group(ctx, suffix_parts.len() + 1, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs, lhs_collects);
         let mut suffix_roots = Vec::with_capacity(suffix_parts.len());
         for (index, part) in suffix_parts.iter().enumerate() {
-            let later_collects = suffix_parts[index + 1..]
-                .iter()
-                .any(|later| append_part_may_collect(ctx, later));
-            let converts = chain_part_needs_default_primitive(ctx, part);
-            let mut value = lower_expr(ctx, part)?;
+            let later_collects = suffix[index + 1..].iter().any(|(_, collects)| *collects);
+            let converts = chain_part_needs_default_primitive(ctx, *part);
+            let mut value = lower_expr(ctx, part.expr)?;
+            witness_plain_part(ctx, *part, &value);
             // Each `+` converts its operand before the next one is evaluated.
             if converts {
                 value = emit_to_primitive_for_add_tested(ctx, &value, true);
             }
             let protect = later_collects || length.is_some();
             let first = index == 0 && converts_lhs;
-            suffix_roots.push(group.adopt(ctx, part, &value, protect || first));
+            suffix_roots.push(group.adopt(ctx, part.expr, &value, protect || first));
             // The first `+` converts `s` after it has evaluated its right
             // operand, which is a string: `s` is not known to be one.
             if first {
@@ -447,7 +449,7 @@ fn lower_tag_dispatched_str_self_append(
         // coercion + in-place append sequence.
         let lhs_box = target.load(ctx)?;
         let protect_lhs = operand_may_collect(ctx, rhs);
-        let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs], operand_may_collect);
+        let length = length_before_rhs(ctx, local_id, &lhs_box, &[(rhs, protect_lhs)]);
         return with_rooted_group(ctx, 0, |ctx, group| {
             let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
             let mut rhs_box = lower_expr(ctx, rhs)?;
@@ -538,7 +540,7 @@ fn lower_tag_dispatched_str_self_append(
     //                          total: lies delegate to dynamic `+`)
     let lhs_box = target.load(ctx)?;
     let protect_lhs = operand_may_collect(ctx, rhs);
-    let length = length_before_rhs(ctx, local_id, &lhs_box, &[rhs], operand_may_collect);
+    let length = length_before_rhs(ctx, local_id, &lhs_box, &[(rhs, protect_lhs)]);
     with_rooted_group(ctx, 0, |ctx, group| {
         let mut lhs_root = group.adopt_emitted(ctx, Repr::Boxed, &lhs_box, protect_lhs);
         let mut rhs_box = lower_expr(ctx, rhs)?;
@@ -874,6 +876,38 @@ pub(crate) fn lower_string_concat(
 /// realistic CSV / log-line / template chain in user code.
 pub(crate) const CONCAT_CHAIN_MAX_PARTS: usize = 32;
 
+/// One operand of a flattened `a + b + c`.
+#[derive(Clone, Copy)]
+pub(crate) struct ChainPart<'a> {
+    pub expr: &'a Expr,
+    /// The facts: its value is never an object nor a Symbol
+    /// (`ElisionFacts::plain_operands`).
+    plain: bool,
+}
+
+/// The operands of `add`, a `+`, each with what the facts say of it.
+fn add_operands<'a>(
+    ctx: &FnCtx<'_>,
+    add: &Expr,
+    [left, right]: [&'a Expr; 2],
+) -> [ChainPart<'a>; 2] {
+    let mask = crate::verify_facts::zero_sign::binary_site_key(add)
+        .and_then(|key| ctx.wpfacts.plain_operands.get(&key).copied())
+        .unwrap_or(0);
+    [(left, 1), (right, 2)].map(|(expr, side)| ChainPart {
+        expr,
+        plain: mask & side != 0,
+    })
+}
+
+/// Check mode: the value of `part` is what the facts say, where their word is
+/// what leaves its conversion out.
+fn witness_plain_part(ctx: &mut FnCtx<'_>, part: ChainPart<'_>, value: &str) {
+    if part.plain && part_may_need_conversion(ctx, part.expr) {
+        crate::verify_facts::plain_operand(ctx, value);
+    }
+}
+
 /// Try to flatten a left-spine of `Binary { Add }` nodes where every Add
 /// has at least one statically-string operand. Returns the parts in
 /// left-to-right (source-order) order. Returns `None` if the chain is
@@ -881,17 +915,20 @@ pub(crate) const CONCAT_CHAIN_MAX_PARTS: usize = 32;
 /// many parts, or contains an Add node where neither side is statically
 /// string (which would risk numeric semantics under JS spec).
 ///
-/// Caller passes the OUTERMOST Add's children. If the outermost Add's
-/// left child is itself a string-shaped Add, we recurse into it; right
-/// children are always leaves in our flat representation.
+/// Caller passes the OUTERMOST Add. If its left child is itself a
+/// string-shaped Add, we recurse into it; right children are always leaves in
+/// our flat representation.
 pub(crate) fn flatten_string_add_chain<'a>(
     ctx: &FnCtx<'_>,
-    left: &'a Expr,
-    right: &'a Expr,
-) -> Option<Vec<&'a Expr>> {
+    add: &'a Expr,
+) -> Option<Vec<ChainPart<'a>>> {
     use perry_hir::BinaryOp;
 
-    let mut parts: Vec<&Expr> = Vec::with_capacity(8);
+    let Expr::Binary { left, right, .. } = add else {
+        return None;
+    };
+    let [mut cur, right] = add_operands(ctx, add, [left, right]);
+    let mut parts: Vec<ChainPart<'a>> = Vec::with_capacity(8);
     parts.push(right);
 
     // Walk down the left spine. At each step, the current `cur` was the
@@ -899,9 +936,8 @@ pub(crate) fn flatten_string_add_chain<'a>(
     // is string-shaped at the level above. We need each Add we descend
     // INTO to itself be string-shaped (≥1 statically-string operand), so
     // the entire chain has unambiguous string semantics.
-    let mut cur: &Expr = left;
     loop {
-        match cur {
+        match cur.expr {
             Expr::Binary {
                 op: BinaryOp::Add,
                 left: l,
@@ -917,6 +953,7 @@ pub(crate) fn flatten_string_add_chain<'a>(
                     parts.push(cur);
                     break;
                 }
+                let [l, r] = add_operands(ctx, cur.expr, [l, r]);
                 parts.push(r);
                 cur = l;
                 if parts.len() >= CONCAT_CHAIN_MAX_PARTS {
@@ -1015,7 +1052,12 @@ fn chain_part_without_redundant_coerce<'a>(ctx: &FnCtx<'_>, part: &'a Expr) -> &
 /// A template substitution already performs ToString (string hint) while it
 /// is evaluated. An ordinary `+` operand instead needs ToPrimitive(default),
 /// unless its runtime value is already known to be primitive.
-fn chain_part_needs_default_primitive(ctx: &FnCtx<'_>, part: &Expr) -> bool {
+fn chain_part_needs_default_primitive(ctx: &FnCtx<'_>, part: ChainPart<'_>) -> bool {
+    !part.plain && part_may_need_conversion(ctx, part.expr)
+}
+
+/// [`chain_part_needs_default_primitive`] without the word of the facts.
+fn part_may_need_conversion(ctx: &FnCtx<'_>, part: &Expr) -> bool {
     !matches!(part, Expr::StringCoerce(_))
         && !crate::type_analysis::string_value_is_runtime_guaranteed(ctx, part)
         && !crate::expr::expr_produces_non_pointer_bits_by_construction(ctx, part)
@@ -1177,16 +1219,19 @@ fn chain_part_cannot_be_symbol(ctx: &FnCtx<'_>, part: &Expr, literal: bool) -> b
         || crate::expr::expr_produces_non_pointer_bits_by_construction(ctx, part)
 }
 
-pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) -> Result<String> {
-    debug_assert!(parts.len() >= 2);
-    debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
-    let needs_primitive: Vec<bool> = parts
+pub(crate) fn lower_string_concat_chain(
+    ctx: &mut FnCtx<'_>,
+    chain: &[ChainPart<'_>],
+) -> Result<String> {
+    debug_assert!(chain.len() >= 2);
+    debug_assert!(chain.len() <= CONCAT_CHAIN_MAX_PARTS);
+    let needs_primitive: Vec<bool> = chain
         .iter()
-        .map(|part| chain_part_needs_default_primitive(ctx, part))
+        .map(|part| chain_part_needs_default_primitive(ctx, *part))
         .collect();
-    let parts: Vec<&Expr> = parts
+    let parts: Vec<&Expr> = chain
         .iter()
-        .map(|part| chain_part_without_redundant_coerce(ctx, part))
+        .map(|part| chain_part_without_redundant_coerce(ctx, part.expr))
         .collect();
     let parts = parts.as_slice();
     // A literal has no value to convert, root or check: it goes to the runtime
@@ -1200,15 +1245,19 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
         let may_be_symbol: Vec<bool> = parts
             .iter()
             .zip(&is_literal)
-            .map(|(part, literal)| !chain_part_cannot_be_symbol(ctx, part, *literal))
+            .zip(chain)
+            .map(|((part, literal), of)| {
+                !of.plain && !chain_part_cannot_be_symbol(ctx, part, *literal)
+            })
             .collect();
         return with_rooted_group(ctx, parts.len() + 2, |ctx, group| {
             // For the first Add, both operands are evaluated before either is
             // coerced. Later parts are evaluated and coerced one at a time,
             // before the next Add's right operand is evaluated.
             let mut first = Vec::with_capacity(2);
-            for (part, literal) in parts.iter().zip(&is_literal).take(2) {
+            for ((part, literal), of) in parts.iter().zip(&is_literal).zip(chain).take(2) {
                 let raw = lower_expr(ctx, part)?;
+                witness_plain_part(ctx, *of, &raw);
                 if *literal {
                     first.push(None);
                     continue;
@@ -1222,7 +1271,9 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
                     let raw = if i < 2 {
                         group.reread_emitted(ctx, first[i].expect("value part has a root"))
                     } else {
-                        lower_expr(ctx, parts[i])?
+                        let raw = lower_expr(ctx, parts[i])?;
+                        witness_plain_part(ctx, chain[i], &raw);
+                        raw
                     };
                     let value = if needs_primitive[i] {
                         emit_to_primitive_for_add_tested(ctx, &raw, false)
@@ -1275,6 +1326,9 @@ pub(crate) fn lower_string_concat_chain(ctx: &mut FnCtx<'_>, parts: &[&Expr]) ->
     // one allocating interpolation was enough to sweep the parts already
     // lowered. Parts that nothing allocating follows emit no rooting calls.
     with_operands_rooted(ctx, parts, |ctx, lowered| {
+        for (of, value) in chain.iter().zip(lowered) {
+            witness_plain_part(ctx, *of, value);
+        }
         let args: Vec<ConcatPartArg> = parts
             .iter()
             .zip(lowered)

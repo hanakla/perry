@@ -313,6 +313,7 @@ fn with_facts(change: impl FnOnce(&mut crate::ElisionFacts)) -> crate::CompileOp
         int32_inputs: [1].into(),
         call_kinds: [((10, 0), 3)].into(),
         zero_absorbs: [((10, 1, 2), 3)].into(),
+        plain_operands: [((10, 0, 2), 3)].into(),
         quiet_reads: [(10, "k".to_string())].into(),
         method_sites: [((perry_hir::folded_call::Site::Recv(10), "m".to_string()), 1)].into(),
         accessors: [(
@@ -418,6 +419,15 @@ fn the_program_facts_are_read_by_answer() {
             },
             |f| {
                 f.zero_absorbs.insert((10, 1, 2), 1);
+            },
+        ),
+        (
+            |f| assert_eq!(f.plain_operands.get(&(10, 0, 2)), Some(&3)),
+            |f| {
+                f.plain_operands.insert((10, 0, 1), 1);
+            },
+            |f| {
+                f.plain_operands.insert((10, 0, 2), 1);
             },
         ),
         (

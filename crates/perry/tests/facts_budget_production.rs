@@ -383,6 +383,36 @@ fn past_the_memory_limit_the_build_finishes_without_facts() {
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--facts-memory lots"));
 }
 
+/// Without the facts each operand of an append keeps its conversion, also one
+/// that the whole analysis calls plain.
+#[test]
+fn a_stopped_analysis_keeps_the_conversion_of_an_operand() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = r#"const log: string[] = [];
+const item = (name: string): any => ({ valueOf: () => (log.push("valueOf " + name), name), toString: () => "text" });
+const next = (name: string): any => (log.push("read " + name), item(name));
+function objects(n: number): string { let s = ""; for (let i = 0; i < n; i++) s = s + next("a") + next("b"); return s; }
+function plain(names: string[]): string { let s = ""; for (let i = 0; i < names.length; i++) s = s + names[i] + names[0]; return s; }
+console.log(objects(process.argv.length > 0 ? 1 : 2), plain("x y".split(" ")), log.join(", "));
+"#;
+    std::fs::write(dir.path().join("main.ts"), source).unwrap();
+    for (exe, env) in [
+        ("full", None),
+        ("work", Some(("PERRY_FACTS_MAX_WORK", "1"))),
+        ("memory", Some(("PERRY_FACTS_MAX_MEMORY", "0.001"))),
+        ("off", Some(("PERRY_PROGRAM_FACTS", "0"))),
+    ] {
+        let env: Vec<_> = env.into_iter().collect();
+        let out = compile(dir.path(), exe, &env, &[]);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{exe}: {err}");
+        let stopped = err.contains("stopped the whole-program analysis");
+        assert_eq!(stopped, ["work", "memory"].contains(&exe), "{exe}: {err}");
+        let want = "ab xxyx read a, valueOf a, read b, valueOf b\n";
+        assert_eq!(run(dir.path(), exe), want, "{exe}");
+    }
+}
+
 /// Both passes of the analysis run for a program with a module that only a
 /// dynamic import reaches. Whichever of them is stopped, one warning says so.
 #[test]
