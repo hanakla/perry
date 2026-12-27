@@ -76,8 +76,9 @@ crate::cteval!(pure);
 /// throw.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_concat_parts(parts: *const ConcatPartSlot, n: i32) -> f64 {
+    debug_assert!((0..=MAX_PARTS as i32).contains(&n));
     // SAFETY: codegen passes `n` initialized slots.
-    let slots = unsafe { std::slice::from_raw_parts(parts, (n.max(0) as usize).min(MAX_PARTS)) };
+    let slots = unsafe { std::slice::from_raw_parts(parts, n as usize) };
     concat_in_open_block(slots).unwrap_or_else(|| concat_collecting(slots))
 }
 

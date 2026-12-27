@@ -945,10 +945,9 @@ fn chain_part_cannot_be_symbol(ctx: &FnCtx<'_>, part: &Expr, literal: bool) -> b
 
 /// `left + right` where one side is proven to be a string.
 pub(crate) fn lower_string_pair(ctx: &mut FnCtx<'_>, left: &Expr, right: &Expr) -> Result<String> {
-    // `"" + n` is the text of a number, which is built inline when it is short.
-    if matches!(left, Expr::String(text) if text.is_empty())
-        && crate::type_analysis::is_numeric_expr(ctx, right)
-    {
+    // `"" + n`: the text of a small integer is built inline, behind a test of
+    // the value.
+    if matches!(left, Expr::String(text) if text.is_empty()) {
         let value = lower_expr(ctx, right)?;
         return crate::expr::number_to_string_inline::emit_number_to_string_inline(
             ctx,
