@@ -2,8 +2,10 @@
 //! only a proof about the array's value says that its elements are Numbers.
 use crate::expr::class_field_barrier_tests::ir_opts;
 
-/// The IR of a module whose async generator yields `value` after a suspension,
-/// where `own` has no declared type.
+/// The IR of a module whose async generator yields `value` after a suspension.
+/// There `own` has a proof of its value and no declared type. The keys are
+/// literals, because the parameter `i` is no proven Number without the facts
+/// of the program.
 fn ir(value: &str) -> String {
     let source = format!(
         "async function* f(i: number) {{\n\
@@ -29,7 +31,11 @@ fn calls(ir: &str, symbol: &str) -> usize {
 #[test]
 fn a_test_against_undefined_of_an_element_that_may_be_absent_is_emitted() {
     let equalities = |value: &str| calls(&ir(value), "icmp eq i64");
-    assert!(equalities("own[i] === undefined") > equalities("(own[i], false)"));
+    assert_eq!(
+        equalities("own[5] === undefined"),
+        equalities("own[5]") + 1,
+        "the read and one comparison"
+    );
     assert_eq!(
         equalities("Math.sqrt(i) === undefined"),
         equalities("(Math.sqrt(i), false)"),
@@ -40,9 +46,6 @@ fn a_test_against_undefined_of_an_element_that_may_be_absent_is_emitted() {
 #[test]
 fn a_math_operand_that_may_be_absent_is_converted() {
     let conversions = |value: &str| calls(&ir(value), "@js_number_coerce(");
-    assert!(conversions("Math.abs(own[i])") > conversions("own[i]"));
-    assert_eq!(
-        conversions("Math.abs(own.length)"),
-        conversions("own.length")
-    );
+    assert_eq!(conversions("own[5]"), 0);
+    assert_eq!(conversions("Math.abs(own[5])"), 1);
 }
