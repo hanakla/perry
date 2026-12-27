@@ -495,7 +495,7 @@ pub(crate) fn expr_may_return_boxed_value_from_raw_f64_fallback(
                     .as_ref()
                     .is_some_and(crate::typed_shape::type_is_raw_f64_candidate)
         }
-        Expr::IndexGet { object, .. } | Expr::RegionOut { object, .. } => {
+        Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
             // Inside a packed/stable fast clone the guarded read either
             // produces a genuine raw double or side-exits to the slow clone
             // BEFORE the value is consumed — there is no boxed fallback edge
@@ -519,7 +519,7 @@ pub(crate) fn expr_may_return_boxed_value_from_raw_f64_fallback(
             // `is_numeric_expr` then takes its elements for Numbers.
             elements_are_declared_numbers(ctx, object)
                 || (super::numeric::elements_are_numbers(ctx, object)
-                    && crate::expr::oob_nan::element_read_may_be_undefined(ctx, expr))
+                    && !crate::expr::oob_nan::element_is_present(ctx, object, index))
         }
         // Repsel Phase 4a.0: `a || b` / `a && b` / `a ?? b` pass ONE operand
         // value through, so the result carries the boxed-fallback hazard when
