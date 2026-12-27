@@ -8,7 +8,8 @@ use perry_hir::Expr;
 
 use crate::expr::{FnCtx, i32_bool_to_nanbox, lower_expr, nanbox_string_inline, unbox_str_handle};
 use crate::lower_string_concat::{
-    CONCAT_CHAIN_MAX_PARTS, emit_string_concat_chain, str_operand_handle_tag_dispatched,
+    CONCAT_CHAIN_MAX_PARTS, ConcatPartArg, emit_string_concat_parts,
+    str_operand_handle_tag_dispatched,
 };
 use crate::rooting::{
     Arg, EmittedValue, Repr, RootedGroup, open_rooted_group, operand_may_collect,
@@ -1303,11 +1304,11 @@ fn lower_string_method_dispatch(
                     // Store only post-coercion, post-collection re-reads in the
                     // scratch array. A plain alloca is not a GC root.
                     let mut parts = Vec::with_capacity(fused_arg_count + 1);
-                    parts.push(reread_recv(ctx, group, recv));
+                    parts.push(ConcatPartArg::Value(reread_recv(ctx, group, recv)));
                     for part in part_roots {
-                        parts.push(parts_group.reread_emitted(ctx, part));
+                        parts.push(ConcatPartArg::Value(parts_group.reread_emitted(ctx, part)));
                     }
-                    Ok(emit_string_concat_chain(ctx, &parts))
+                    Ok(emit_string_concat_parts(ctx, &parts))
                 })?;
 
                 if fused_arg_count == args.len() {

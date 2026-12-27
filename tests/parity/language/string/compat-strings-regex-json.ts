@@ -160,7 +160,7 @@ crates/perry-runtime/src/string.rs:
   - js_string_compare
   - js_string_concat
   - js_string_concat_box
-  - js_string_concat_chain
+  - js_string_concat_parts
   - js_string_concat_value
   - js_string_ends_with
   - js_string_ends_with_at
