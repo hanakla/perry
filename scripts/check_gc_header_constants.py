@@ -90,6 +90,7 @@ RUNTIME_WANTED = {
     "STRING_IMAGE_MARKER",
     "GC_TYPE_OBJECT",
     "GC_TYPE_MAP",
+    "GC_TYPE_SET",
     "GC_FLAG_ARENA",
     "GC_FLAG_FORWARDED",
     "GC_FLAG_TENURED",
@@ -176,10 +177,12 @@ REGISTRY: list[Restatement] = [
      "field-layout guard: one fused 32-bit mask over all three header bytes"),
 
     # --- other single-bit restatements --------------------------------------
-    ("crates/perry-codegen/src/expr/arrays_finds.rs", "GC_TYPE_MAP",
-     "GC_TYPE_MAP", "Map find fast path: obj_type byte"),
-    ("crates/perry-codegen/src/expr/arrays_finds.rs", "GC_FLAG_FORWARDED",
-     "GC_FLAG_FORWARDED", "Map find fast path: not-forwarded"),
+    ("crates/perry-codegen/src/expr/collection_walk.rs", "GC_TYPE_MAP",
+     "GC_TYPE_MAP", "Map for-of walk: obj_type byte"),
+    ("crates/perry-codegen/src/expr/collection_walk.rs", "GC_TYPE_SET",
+     "GC_TYPE_SET", "Set for-of walk: obj_type byte"),
+    ("crates/perry-codegen/src/expr/collection_walk.rs", "GC_FLAG_FORWARDED",
+     "GC_FLAG_FORWARDED", "Map/Set for-of walk: not-forwarded"),
 ]
 
 # Declared constants this checker deliberately does not anchor, each with the
