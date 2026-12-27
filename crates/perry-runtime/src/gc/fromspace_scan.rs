@@ -251,7 +251,7 @@ unsafe fn scan_object(header: *mut GcHeader, report: &mut FromSpaceScanReport) {
     }
     // The same bound for the two byte-carrying leaves, from their own length
     // fields. A string's bytes past `byte_len` are the in-place append's room
-    // (`js_string_append` allocates twice the length) and a buffer's bytes
+    // (`string/append.rs` allocates twice the length) and a buffer's bytes
     // past `capacity` are allocation padding. Both are written before they
     // are ever read, so until then they hold whatever the previous occupant
     // of the memory left there. Measured on main: tsc's 107 KB `src +=`

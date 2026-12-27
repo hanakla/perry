@@ -158,7 +158,7 @@ fn repeated_trim_reuses_result_without_aliasing_append() {
     );
     assert_eq!(unsafe { (*result).refcount }, 0);
     let suffix = make(b"tail");
-    let appended = js_string_append(source, suffix);
+    let appended = js_string_append_known_heap(source, suffix);
     assert_eq!(payload(source), bytes.as_bytes());
     assert_eq!(payload(appended), format!("{bytes}tail").as_bytes());
     assert_eq!(js_string_trim(source), result);
@@ -166,7 +166,7 @@ fn repeated_trim_reuses_result_without_aliasing_append() {
     let identity = js_string_from_bytes_with_capacity(b"unchanged".as_ptr(), 9, 64);
     assert_eq!(js_string_trim(identity), identity);
     assert_eq!(
-        payload(js_string_append(identity, suffix)),
+        payload(js_string_append_known_heap(identity, suffix)),
         b"unchangedtail"
     );
     assert_eq!(payload(identity), b"unchanged");
