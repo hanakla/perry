@@ -24,8 +24,8 @@ pub(in crate::object) struct ShapeSteps {
     pub(in crate::object) key_adds: super::key_add_edge::KeyAddEdges,
     /// The spread edges: the layouts that copies of
     /// this shape's keys in an object literal are born on. Each keeps its
-    /// target for as long as this shape lives (`spread_targets`), so a site
-    /// that remembers one (`spread::SpreadSite`) needs no check of its own:
+    /// target for as long as this shape lives (`spread_targets`), so a row
+    /// that remembers one (`spread::Spreads`) needs no check of its own:
     /// it answers only for a source on this shape.
     pub(in crate::object) spreads: SpreadEdges,
 }
@@ -33,11 +33,13 @@ pub(in crate::object) struct ShapeSteps {
 /// The static keys of a literal that belong to one spread of it, named by
 /// their constant in the program: `packed` is the address of their bytes, each
 /// name ended by a zero byte, the keys before the spread first.
+#[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct SpreadKeys {
+pub struct SpreadKeys {
     pub(crate) packed: usize,
     /// How many further keys the literal defines (bits 0-15), the keys before
-    /// (16-23) and after the spread (24-31), the bytes at `packed` (32-63).
+    /// (16-23) and after the spread (24-31), the bytes at `packed` (32-47) and
+    /// bits of a hash of them (48-63).
     pub(crate) counts: u64,
 }
 
@@ -82,7 +84,7 @@ impl SpreadKeys {
         if self.packed == 0 {
             return Vec::new();
         }
-        let len = (self.counts >> 32) as usize;
+        let len = (self.counts >> 32) as usize & 0xffff;
         crate::object::packed_key_names(std::slice::from_raw_parts(self.packed as *const u8, len))
     }
 }

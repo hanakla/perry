@@ -228,7 +228,13 @@ pub const fn well_known_symbol_atom_hash(number: u32) -> u64 {
 }
 
 /// `agent_ptrs::PERRY_AGENT_PTRS`: the number of per-agent pointer slots.
-pub const AGENT_PTR_SLOTS: usize = 5 + INTRINSIC_FAMILIES;
+pub const AGENT_PTR_SLOTS: usize = 6 + INTRINSIC_FAMILIES;
+/// The slot after them: this agent's table of the object spreads it made
+/// (`object::spread::SpreadTable`), never null.
+pub const AGENT_PTR_SPREADS: usize = 5 + INTRINSIC_FAMILIES;
+/// The odd factor of a row's hash in that table, which the emitted copy
+/// computes too.
+pub const SPREAD_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
 /// Slot 1: this agent's realm global (the raw object address) once phase A
 /// of its population has bound the core names (`realm_phase`); null before.
 /// A compiled read of a declared data global of [`REALM_CORE_GLOBALS`] loads
@@ -236,7 +242,7 @@ pub const AGENT_PTR_SLOTS: usize = 5 + INTRINSIC_FAMILIES;
 /// null takes the read's ordinary path. A root the collector rewrites when
 /// the global moves (`perry-runtime` `agent_ptrs.rs`).
 pub const AGENT_PTR_GLOBAL_CORE: usize = 1;
-/// The last slot: this agent's realm global once every declared slot is bound
+/// This agent's realm global once every declared slot is bound
 /// (the realm is complete); null before. A compiled read of a
 /// [`REALM_REST_GLOBALS`] name loads its binding object from here.
 pub const AGENT_PTR_GLOBAL_WHOLE: usize = 4 + INTRINSIC_FAMILIES;

@@ -62,6 +62,8 @@ pub static PERRY_AGENT_PTRS: AgentPtrs = AgentPtrs({
     // miss front reads it without a null test.
     slots[AGENT_PTR_SHAPE_DIR] =
         Cell::new(std::ptr::addr_of!(crate::object::shapes::PERRY_EMPTY_SHAPE_DIR) as *const u8);
+    slots[crate::codegen_abi::AGENT_PTR_SPREADS] =
+        Cell::new(std::ptr::addr_of!(crate::object::spread::PERRY_EMPTY_SPREADS) as *const u8);
     // The intrinsic slots (prototypes and namespaces) are never null either:
     // until the realm is sealed they name the pristine stand-in, whose layout
     // word is 0.
@@ -253,4 +255,16 @@ pub extern "C" fn perry_shape_dir_cell() -> *const u8 {
     let dir = crate::object::shapes::ordinary_dir_addr();
     publish(AGENT_PTR_SHAPE_DIR, dir);
     dir
+}
+
+/// The accessor of slot [`AGENT_PTR_SPREADS`](crate::codegen_abi::AGENT_PTR_SPREADS)
+/// for targets where emitted code cannot read the block inline.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_spreads_cell() -> *const u8 {
+    read(crate::codegen_abi::AGENT_PTR_SPREADS)
+}
+
+/// This agent's spread table lives at `table` from now on.
+pub(crate) fn publish_spreads(table: *const u8) {
+    publish(crate::codegen_abi::AGENT_PTR_SPREADS, table);
 }

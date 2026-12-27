@@ -9,14 +9,15 @@
 //! then, which nothing but the collector sees: the literal is not reachable
 //! yet.
 //!
-//! A spread remembers the layouts it met in a global of its own. The one it
-//! met last is copied where the spread is ([`emit_last`]), and [`COPY`] makes
-//! the other copies it knows. Neither calls nor collects: they decline where
-//! the runtime has to allocate or to look.
+//! The site holds no state. The agent has one table of the copies it made
+//! lately (`object::spread::Spreads`). The emitted code looks there for the
+//! source's layout and the literal's keys: where the spread is for the common
+//! source ([`emit_known`]), in [`COPY`] for the others. Neither calls nor
+//! collects: they decline where the runtime has to allocate or to look.
 use anyhow::Result;
 use perry_hir::{Expr, ObjectPart};
 
-use super::{inline_cache_global_name, lower_expr, nanbox_pointer_inline, FnCtx};
+use super::{lower_expr, nanbox_pointer_inline, FnCtx};
 use crate::function::LlFunction;
 use crate::nanbox::{double_literal, TAG_UNDEFINED, TAG_UNDEFINED_I64};
 use crate::rooting::{self, Arg, Repr, RootedAcc};
@@ -26,11 +27,10 @@ use crate::types::{DOUBLE, I1, I32, I64, I8, PTR};
 pub(crate) const COPY: &str = "perry_object_spread_copy";
 /// The most keys a spread takes from either side: the bytes of an `i64`.
 const MAX_KEYS: usize = 8;
-/// `sizeof(perry_runtime::object::spread::SpreadSite)`.
-const SITE_BYTES: u64 = 264;
-/// Its entries (`SpreadWay`) start it, 32 bytes each.
-const WAYS_BYTES: u64 = 256;
-/// The facts of an entry that [`emit_last`] leaves to [`COPY`]: the checks a
+/// A row of the table (`SpreadWay`), and of the row the names of its keys.
+const ROW_SHIFT: u32 = 6;
+const ROW_NAMES: u64 = 32;
+/// The facts of an entry that [`emit_known`] leaves to [`COPY`]: the checks a
 /// source needs (the top bits of `count` and `width`) and keys that do not
 /// follow each other (the top bit of `base`).
 const NOT_PLAIN: u64 = 1 << 39 | 1 << 47 | 1 << 55;
@@ -322,7 +322,14 @@ fn emit_copy(
     let counts = around.room.min(usize::from(u16::MAX)) as u64
         | (around.before.len() as u64) << 16
         | (around.after.len() as u64) << 24
-        | (packed.len() as u64) << 32;
+        | (packed.len() as u64) << 32
+        | (packed
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+            })
+            >> 48)
+            << 48;
     let counts = counts.to_string();
     let values = if before.is_empty() {
         "null".to_string()
@@ -332,11 +339,6 @@ fn emit_copy(
     let slots = ctx.func.alloca_entry(I64);
     let undefined = double_literal(f64::from_bits(TAG_UNDEFINED));
     let in_place = in_place(ctx.target_triple);
-    let site = if in_place {
-        site_global(ctx)
-    } else {
-        "null".to_string()
-    };
     let runtime = |ctx: &mut FnCtx<'_>| {
         ctx.block().call(
             DOUBLE,
@@ -347,7 +349,6 @@ fn emit_copy(
                 (PTR, &names),
                 (I64, &counts),
                 (PTR, &values),
-                (PTR, &site),
                 (PTR, &slots),
             ],
         )
@@ -366,6 +367,11 @@ fn emit_copy(
     }
     publish_copy(ctx);
     let state = crate::expr::load_inline_arena_state(ctx);
+    let table = crate::expr::agent_ptr::emit_agent_ptr_or(
+        ctx,
+        crate::runtime_abi::AGENT_PTR_SPREADS,
+        "@PERRY_EMPTY_SPREADS",
+    );
     let bits = ctx.block().bitcast_double_to_i64(source);
     let (ready, ready_label) = block(ctx, "spread.ready");
     // (the handle, the slots, the block it comes from) of each way here.
@@ -377,7 +383,14 @@ fn emit_copy(
             (fields, ctx.block().load(I32, &word))
         }
         None => {
-            made.push(emit_last(ctx, &bits, before, &site, &state, &ready_label));
+            made.push(emit_known(
+                ctx,
+                &bits,
+                before,
+                (&table, &names, &counts),
+                &state,
+                &ready_label,
+            ));
             (values.clone(), "0".to_string())
         }
     };
@@ -389,9 +402,11 @@ fn emit_copy(
             (I64, &bits),
             (I32, &layout),
             (PTR, &first),
-            (PTR, &site),
+            (PTR, &table),
             (PTR, &state),
             (PTR, &slots),
+            (PTR, &names),
+            (I64, &counts),
         ],
     );
     let copied = ctx.block().icmp_ne(I64, &copy, "0");
@@ -437,14 +452,14 @@ fn store_values(ctx: &mut FnCtx<'_>, values: &[String], to: &str) {
     }
 }
 
-/// The copy of a source on the layout the site met last, after the values
+/// The copy of a source whose layout the table knows, after the values
 /// `before`, in the nursery. Everything else goes on in the block this leaves
 /// current; the copy goes to `ready`.
-fn emit_last(
+fn emit_known(
     ctx: &mut FnCtx<'_>,
     source: &str,
     before: &[String],
-    site: &str,
+    (table, names, counts): (&str, &str, &str),
     state: &str,
     ready: &str,
 ) -> (String, String, String) {
@@ -475,10 +490,28 @@ fn emit_last(
     let layout = field(ctx, &object, 4);
     let layout = ctx.block().load(I32, &layout);
     let layout = ctx.block().zext(I32, &layout, I64);
-    let key = ctx.block().load(I64, site);
+    let mixed = ctx.block().xor(I64, &layout, counts);
+    let hash = (crate::runtime_abi::SPREAD_HASH as i64).to_string();
+    let hash = ctx.block().mul(I64, &mixed, &hash);
+    let hash = ctx.block().lshr(I64, &hash, "32");
+    let mask = ctx.block().load(I64, table);
+    let at = ctx.block().and(I64, &hash, &mask);
+    let at = ctx.block().shl(I64, &at, &ROW_SHIFT.to_string());
+    let first = field(ctx, table, 1 << ROW_SHIFT);
+    let row = ctx.block().gep(I8, &first, &[(I64, &at)]);
+    let row = &row;
+    let key = ctx.block().load(I64, row);
     let same = ctx.block().icmp_eq(I64, &key, &layout);
+    let row_names = field(ctx, row, ROW_NAMES as i64);
+    let row_names = ctx.block().load(PTR, &row_names);
+    let same_names = ctx.block().icmp_eq(PTR, &row_names, names);
+    let row_counts = field(ctx, row, ROW_NAMES as i64 + 8);
+    let row_counts = ctx.block().load(I64, &row_counts);
+    let same_counts = ctx.block().icmp_eq(I64, &row_counts, counts);
+    let same = ctx.block().and(I1, &same, &same_names);
+    let same = ctx.block().and(I1, &same, &same_counts);
     check(ctx, &same, "spread.known");
-    let facts = field(ctx, site, 8);
+    let facts = field(ctx, row, 8);
     let facts = ctx.block().load(I64, &facts);
     let byte = |ctx: &mut FnCtx<'_>, shift: u32| {
         let shifted = ctx.block().lshr(I64, &facts, &shift.to_string());
@@ -535,7 +568,7 @@ fn emit_last(
         // key's.
         ctx.block().store(I64, TAG_UNDEFINED_I64, &slot);
     });
-    let after = field(ctx, site, 16);
+    let after = field(ctx, row, 16);
     let after = ctx.block().load(I64, &after);
     let handle = ctx.block().ptrtoint(&born, I64);
     let end = ctx.block().label.clone();
@@ -550,26 +583,8 @@ fn in_place(target: &str) -> bool {
     super::inline_birth::eligible(target, 0) && !crate::target_layout::target_is_ilp32(target)
 }
 
-/// The memory of one spread (`SpreadSite`). A program with workers has one for
-/// each thread, because layout words are a thread's own.
-fn site_global(ctx: &mut FnCtx<'_>) -> String {
-    let site = ctx.ic_site_counter;
-    ctx.ic_site_counter += 1;
-    let name = format!("@{}_spread", inline_cache_global_name(ctx, site));
-    let tls = if ctx.program_has_worker {
-        "thread_local "
-    } else {
-        ""
-    };
-    ctx.typed_parse_rodata.push(format!(
-        "{name} = private {tls}global [{} x i64] zeroinitializer, align 8",
-        SITE_BYTES / 8
-    ));
-    name
-}
-
 /// Define [`COPY`]: the handle of the finished copy, or 0. The source is an
-/// object of the ordinary kind ([`KIND_MASK`]) on a layout the site knows
+/// object of the ordinary kind ([`KIND_MASK`]) on a layout the table knows
 /// after this prefix layout: one comparison of the header word and one of the
 /// two layout words. The nursery's limit is zero while a cycle marks.
 fn publish_copy(ctx: &mut FnCtx<'_>) {
@@ -583,9 +598,11 @@ fn publish_copy(ctx: &mut FnCtx<'_>) {
             (I64, "%source".into()),
             (I32, "%prefix_layout".into()),
             (PTR, "%prefix".into()),
-            (PTR, "%site".into()),
+            (PTR, "%table".into()),
             (PTR, "%state".into()),
             (PTR, "%slots".into()),
+            (PTR, "%names".into()),
+            (I64, "%counts".into()),
         ],
     );
     f.set_gc_effects(ctx.func.gc_effects());
@@ -612,17 +629,25 @@ layout:
   %high = zext i32 %prefix_layout to i64
   %high_word = shl i64 %high, 32
   %key = or i64 %high_word, %low
-  br label %search
-search:
-  %at = phi i64 [ 0, %layout ], [ %at_next, %other ]
-  %way = getelementptr i8, ptr %site, i64 %at
+  %mixed = xor i64 %key, %counts
+  %product = mul i64 %mixed, {hash}
+  %hash = lshr i64 %product, 32
+  %mask = load i64, ptr %table
+  %index = and i64 %hash, %mask
+  %offset = shl i64 %index, {row_shift}
+  %rows = getelementptr i8, ptr %table, i64 {row_bytes}
+  %way = getelementptr i8, ptr %rows, i64 %offset
   %way_key = load i64, ptr %way
-  %known = icmp eq i64 %way_key, %key
-  br i1 %known, label %found, label %other
-other:
-  %at_next = add i64 %at, 32
-  %more_ways = icmp ult i64 %at_next, {ways_bytes}
-  br i1 %more_ways, label %search, label %miss
+  %same_key = icmp eq i64 %way_key, %key
+  %way_names_at = getelementptr i8, ptr %way, i64 {row_names}
+  %way_names = load ptr, ptr %way_names_at
+  %same_names = icmp eq ptr %way_names, %names
+  %way_counts_at = getelementptr i8, ptr %way_names_at, i64 8
+  %way_counts = load i64, ptr %way_counts_at
+  %same_counts = icmp eq i64 %way_counts, %counts
+  %same_two = and i1 %same_key, %same_names
+  %known = and i1 %same_two, %same_counts
+  br i1 %known, label %found, label %miss
 found:
   %facts_at = getelementptr i8, ptr %way, i64 8
   %facts = load i64, ptr %facts_at
@@ -760,7 +785,10 @@ miss:
 "#,
         pointer_mask = crate::nanbox::POINTER_MASK_I64,
         kind_mask = KIND_MASK,
-        ways_bytes = WAYS_BYTES,
+        hash = crate::runtime_abi::SPREAD_HASH as i64,
+        row_shift = ROW_SHIFT,
+        row_bytes = 1 << ROW_SHIFT,
+        row_names = ROW_NAMES,
         born = BORN,
         optional = 1u64 << 39,
         shadowed = 1u64 << 55,

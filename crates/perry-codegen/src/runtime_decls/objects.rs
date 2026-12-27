@@ -89,6 +89,7 @@ pub fn declare_phase_b_objects(module: &mut LlModule) {
     // site's front operand for `length` and where the agent's own directory
     // is not readable inline (`property_get/generic_dispatch.rs`).
     module.add_external_global("PERRY_EMPTY_SHAPE_DIR", I64);
+    module.add_external_global("PERRY_EMPTY_SPREADS", I64);
     // #5525 follow-up: the process-global typed-array kind cache + the
     // exported from perry-runtime so the codegen
     // can emit a guarded *inline* typed-array element load at the access site
@@ -476,6 +477,7 @@ pub fn declare_phase_b_objects(module: &mut LlModule) {
     module.declare_function("js_process_stdout_on_discard", DOUBLE, &[I64, I64]);
     module.declare_function("js_global_unbuilt_get", DOUBLE, &[I32]);
     module.declare_function("perry_shape_dir_cell", PTR, &[]);
+    module.declare_function("perry_spreads_cell", PTR, &[]);
     // Object model step 5: the unknown-receiver probe (agent directory,
     // receiver payload minus the handle floor, key atom bits, atom hash).
     // A GC leaf; `TAG_HOLE` = declined.
