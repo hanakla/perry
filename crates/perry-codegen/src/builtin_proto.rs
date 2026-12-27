@@ -554,7 +554,7 @@ pub(crate) const BUILTIN_METHODS: &[(&str, usize, u8)] = &[
     ("findLastIndex", 1, 2),
     ("flat", 0, 2),
     ("flatMap", 1, 2),
-    ("forEach", 1, 2),
+    ("forEach", 1, 14),
     ("get", 1, 4),
     ("has", 1, 12),
     ("includes", 0, 1),
