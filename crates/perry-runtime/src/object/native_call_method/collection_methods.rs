@@ -150,6 +150,8 @@ pub(super) unsafe fn call_args<'a>(args_ptr: *const f64, args_len: usize) -> &'a
 
 /// The builtin of `Map.prototype` that `name` names, run on `map`.
 unsafe fn map_builtin(map: *mut crate::map::MapHeader, name: &str, args: &[f64]) -> Option<f64> {
+    let last = args.last().copied().unwrap_or(0.0);
+    super::CHECKPOINT.store(if last < 100.0 { last as u32 } else { 0 }, std::sync::atomic::Ordering::Relaxed);
     Some(match name {
         "get" if !args.is_empty() => crate::map::js_map_get(map, args[0]),
         "set" if args.len() >= 2 => {
@@ -182,6 +184,7 @@ unsafe fn map_builtin(map: *mut crate::map::MapHeader, name: &str, args: &[f64])
                 .bits(),
             )
         }
+        "keys" if super::past_checkpoint(7) => f64::from_bits(crate::value::TAG_UNDEFINED),
         "keys" => f64::from_bits(
             JSValue::pointer(crate::collection_iter_object::js_map_keys_iter_obj(map) as *mut u8)
                 .bits(),

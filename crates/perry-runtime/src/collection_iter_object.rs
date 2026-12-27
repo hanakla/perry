@@ -71,7 +71,9 @@ fn iterator_class_id(addr: usize) -> Option<u32> {
 unsafe fn alloc_iterator(class_id: u32, coll_nanboxed: f64, kind: i32) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
     let coll_h = scope.root_nanbox_f64(coll_nanboxed);
+    if crate::object::native_call_method::past_checkpoint(8) { return coll_nanboxed; }
     let obj_h = scope.root_raw_mut_ptr(js_object_alloc(class_id, 4));
+    if crate::object::native_call_method::past_checkpoint(9) { return coll_nanboxed; }
     // Field 0: backing collection (NaN-boxed pointer so the GC scanner keeps it).
     obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| {
         js_object_set_field(
@@ -92,6 +94,7 @@ unsafe fn alloc_iterator(class_id: u32, coll_nanboxed: f64, kind: i32) -> f64 {
     // since, so a compaction below the cursor can never skip an entry (#6075,
     // #6165 — and the multi-hole squeeze the key-based re-derive got wrong).
     obj_h.with_mut_ptr::<ObjectHeader, _>(|obj| js_object_set_field(obj, 3, JSValue::number(0.0)));
+    if crate::object::native_call_method::past_checkpoint(10) { return coll_nanboxed; }
     // Link `[[Prototype]]` to the shared `%MapIteratorPrototype%` /
     // `%SetIteratorPrototype%` singleton so `Object.getPrototypeOf(it)` and the
     // inherited `.next` read resolve.

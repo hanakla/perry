@@ -89,6 +89,7 @@ unsafe fn call_collection(
     if !plain {
         return None;
     }
+    if super::at_checkpoint(args_ptr, args_len, 6.0) { return Some(f64::from_bits(crate::value::TAG_UNDEFINED)); }
     let args = collection_methods::call_args(args_ptr, args_len);
     if let Some(result) = collection_methods::call_builtin(object, kind, key.text?, args) {
         return Some(result);

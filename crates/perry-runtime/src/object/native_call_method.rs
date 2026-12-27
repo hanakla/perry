@@ -1133,6 +1133,7 @@ unsafe fn native_call_method_tower_keyed(
     args_ptr: *const f64,
     args_len: usize,
 ) -> f64 {
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 4.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     #[cfg(any(test, all(target_os = "wasi", target_env = "p1")))]
     if let Some(result) =
         crate::web_ffi::members::call_method(object, key.bytes, args_ptr, args_len)
@@ -1196,6 +1197,7 @@ unsafe fn native_call_method_tower_keyed(
             return result;
         }
     }
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 5.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // A cell whose kind answers a method by name: no probe below claims it, and
     // each costs more than the method.
     if is_cell {
@@ -2831,3 +2833,15 @@ mod receiver_repr_guard_tests {
 }
 
 pub(crate) mod compiled_target;
+
+/// Measurement only: the last argument of the call is the number `k`.
+#[inline(always)]
+pub(crate) unsafe fn at_checkpoint(args_ptr: *const f64, args_len: usize, k: f64) -> bool {
+    args_len > 0 && !args_ptr.is_null() && *args_ptr.add(args_len - 1) == k
+}
+/// Measurement only: the checkpoint past the point that sees the arguments.
+pub(crate) static CHECKPOINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[inline(always)]
+pub(crate) fn past_checkpoint(k: u32) -> bool {
+    CHECKPOINT.load(std::sync::atomic::Ordering::Relaxed) == k
+}

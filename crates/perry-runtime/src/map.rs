@@ -3340,7 +3340,9 @@ fn js_map_foreach_impl(
     // TypeError *before* iterating (and before any null-map early return).
     // Without this, a non-function callback either silently no-ops or — for a
     // numeric value — is dereferenced as a function pointer and segfaults.
+    if this_arg == 20.0 { return; }
     crate::array::js_validate_array_callback(callback);
+    if this_arg == 21.0 { return; }
     let map = clean_map_ptr(map);
     if map.is_null() || unsafe { (*map).size } == 0 {
         return;
@@ -3348,6 +3350,7 @@ fn js_map_foreach_impl(
     if !map_foreach_is_active(map) {
         unsafe { compact_if_holey(map as *mut MapHeader) };
     }
+    if this_arg == 22.0 { return; }
     let scope = crate::gc::RuntimeHandleScope::new();
     let map_handle = scope.root_raw_const_ptr(map);
     let this_handle = scope.root_nanbox_f64(this_arg);
@@ -3355,8 +3358,10 @@ fn js_map_foreach_impl(
     // survives a GC triggered inside the callback.
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
+    if this_arg == 23.0 { return; }
     let (callback_handle, enters_body) =
         crate::closure::bind_loop_callback(&scope, callback, this_arg);
+    if this_arg == 24.0 { return; }
     map_foreach_enter(map_handle.get_raw_const_ptr());
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.

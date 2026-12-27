@@ -1957,6 +1957,7 @@ unsafe fn select_and_call(
     {
         return None;
     }
+    if crate::object::native_call_method::at_checkpoint(args, argc, 30.0) { return Some(f64::from_bits(crate::value::TAG_UNDEFINED)); }
     let scope = crate::gc::RuntimeHandleScope::new();
     let this_h = scope.root_nanbox_f64(this);
     let original: &[f64] = if argc > 0 && !args.is_null() {
@@ -1965,7 +1966,9 @@ unsafe fn select_and_call(
         &[]
     };
     let arg_handles = scope.root_nanbox_f64_slice(original);
+    if crate::object::native_call_method::at_checkpoint(args, argc, 31.0) { return Some(f64::from_bits(crate::value::TAG_UNDEFINED)); }
     let selected = super::method_call::spec_get_value(holder, name);
+    if crate::object::native_call_method::at_checkpoint(args, argc, 32.0) { return Some(f64::from_bits(crate::value::TAG_UNDEFINED)); }
     // A Proxy cannot run a dense builtin body: even the original builtin
     // must keep the receiver intact and perform its operations through traps.
     if !call_builtin

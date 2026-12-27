@@ -388,6 +388,7 @@ pub(crate) unsafe fn native_call_method_at_site(
     args_len: usize,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 2.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     let bits = object.to_bits();
     let object_addr = boxed_method_receiver_addr(bits);
     let (shape_id, class_id, gc_type) = object_shape(object_addr);
@@ -419,6 +420,7 @@ pub(crate) unsafe fn native_call_method_at_site(
     if !pass {
         record_fallback_call(site_id);
     }
+    if crate::object::native_call_method::at_checkpoint(args_ptr, args_len, 3.0) { return f64::from_bits(crate::value::TAG_UNDEFINED); }
     // #11915: the ONE generic path of a failed `Pristine` proof. A receiver
     // whose builtin family's prototype was modified reads the method for
     // real; only the builtin itself continues to the by-name natives below.
