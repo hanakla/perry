@@ -144,6 +144,12 @@ pub extern "C" fn js_string_concat_box(l_value: f64, r_value: f64) -> f64 {
             return joined;
         }
     }
+    concat_box_general(l_value, r_value)
+}
+
+/// Not a part of [`js_string_concat_box`]: a short pair would pay for its frame.
+#[inline(never)]
+fn concat_box_general(l_value: f64, r_value: f64) -> f64 {
     let [l, r] = [l_value, r_value].map(|value| JSValue::from_bits(value.to_bits()));
     if (l.is_any_string() || r.is_any_string()) && !l.is_reference() && !r.is_reference() {
         return concat_pair(l_value, r_value);
