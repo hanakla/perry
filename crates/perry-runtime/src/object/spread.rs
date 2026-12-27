@@ -838,14 +838,13 @@ unsafe fn birth_slow(
 #[inline(never)]
 #[optimize(size)]
 unsafe fn generic(prefix: f64, source: f64, tail: u32) -> f64 {
+    if prefix.to_bits() != crate::value::TAG_UNDEFINED {
+        return js_object_literal_spread(prefix, source);
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let source = scope.root_nanbox_f64(source);
     // The source's own key count is unknown here (a proxy, an accessor or
     // dictionary source, an array, a primitive): reserve the literal's tail only.
-    let target = if prefix.to_bits() == crate::value::TAG_UNDEFINED {
-        crate::value::js_nanbox_pointer(js_object_alloc_plain(tail) as i64)
-    } else {
-        prefix
-    };
+    let target = crate::value::js_nanbox_pointer(js_object_alloc_plain(tail) as i64);
     js_object_literal_spread(target, source.get_nanbox_f64())
 }
