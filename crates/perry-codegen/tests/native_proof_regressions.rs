@@ -17672,3 +17672,5 @@ fn packed_f64_loop_unary_math_store_without_quiet_facts_keeps_the_fast_clone() {
         .unwrap();
     assert_facts_less_packed_loop_keeps_the_fast_clone(&ir);
 }
+
+// Selected for a run of this file.
