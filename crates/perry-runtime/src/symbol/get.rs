@@ -796,10 +796,7 @@ pub(crate) unsafe fn js_object_get_symbol_property_with_receiver(
             return f64::from_bits(TAG_UNDEFINED);
         }
     }
-    if let Some(acc) = accessors::symbol_accessor_property(obj_f64, sym_f64) {
-        return accessors::invoke_symbol_accessor_getter(acc.get, receiver_f64);
-    }
-    if let Some(v) = own_symbol_property(obj_f64, sym_f64) {
+    if let Some(v) = own_symbol_property_for_receiver(obj_f64, sym_f64, receiver_f64) {
         return v;
     }
     // Later hops allocate (`Function.prototype`, the reflected toStringTag):
