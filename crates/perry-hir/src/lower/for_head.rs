@@ -672,9 +672,9 @@ pub(crate) fn map_set_delete_safe_for_of(
         Expr::LocalSet(idx_id, Box::new(Expr::LocalGet(nx_id))),
         Expr::Compare {
             byte_offset,
-            op: CompareOp::Ge,
-            left: Box::new(Expr::LocalGet(nx_id)),
-            right: Box::new(Expr::Number(0.0)),
+            op: CompareOp::Le,
+            left: Box::new(Expr::Number(0.0)),
+            right: Box::new(Expr::LocalGet(nx_id)),
         },
     ]);
     let mk_let = |id: LocalId, tag: &str, init: Expr| Stmt::Let {
