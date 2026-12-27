@@ -178,7 +178,7 @@ use crate::types::{LlvmType, DOUBLE, I64};
 /// The facts-verification build was asked for.
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("PERRY_VERIFY_FACTS").as_deref() == Ok("1"))
+    *ON.get_or_init(|| std::env::var("PERRY_VERIFY_FACTS").as_deref() != Ok("0"))
 }
 
 static INSTRUMENTED_VARIANT: std::sync::atomic::AtomicBool =
