@@ -1039,30 +1039,27 @@ pub(crate) fn literal_value_meta_operand(literal: &LiteralPart) -> String {
     (meta as i64).to_string()
 }
 
-/// True when `bits` may need ToPrimitive / may be a Symbol: everything except
-/// a plain number, a heap string and an inline string. Those three are
-/// primitive and never a Symbol. INT32-tagged values stay on the call because
-/// a class reference is an INT32 class id (#9087), and so do pointers, BigInts,
-/// undefined/null/booleans and handles.
+/// Whether `bits` is neither a number nor a string. Those two are their own
+/// primitives, are never a Symbol, and the parts entry writes their text. The
+/// tags of all other values are the ones between the two string tags, and that
+/// of a native handle.
 fn emit_value_needs_conversion(ctx: &mut FnCtx<'_>, bits: &str) -> String {
-    use crate::nanbox::{SHORT_STRING_TAG_TOP16_I64, STRING_TAG_TOP16_I64};
+    use crate::nanbox::{BIGINT_TAG, HANDLE_TAG, STRING_TAG};
+    let (first, end) = (BIGINT_TAG >> 48, STRING_TAG >> 48);
     let blk = ctx.block();
-    let plain = crate::codegen::emit_plain_number_bits_test(blk, bits);
     let top16 = blk.lshr(I64, bits, "48");
-    let is_string = blk.icmp_eq(I64, &top16, STRING_TAG_TOP16_I64);
-    let is_inline = blk.icmp_eq(I64, &top16, SHORT_STRING_TAG_TOP16_I64);
-    let skip = blk.or(crate::types::I1, &plain, &is_string);
-    let skip = blk.or(crate::types::I1, &skip, &is_inline);
-    blk.xor(crate::types::I1, &skip, "true")
+    let from_first = blk.sub(I64, &top16, &first.to_string());
+    let is_between = blk.icmp_ult(I64, &from_first, &(end - first).to_string());
+    let is_handle = blk.icmp_eq(I64, &top16, &(HANDLE_TAG >> 48).to_string());
+    blk.or(I1, &is_between, &is_handle)
 }
 
-/// `convert(raw)` behind one inline test of the live bits: a plain number, heap
-/// string or inline string is its own primitive, and the parts entry takes it
-/// as it is.
+/// `convert(raw)` behind one inline test of the live bits: a number or a string
+/// goes to the parts entry as it is.
 pub(crate) fn emit_convert_tested(ctx: &mut FnCtx<'_>, raw: &str, convert: &str) -> String {
     let bits = ctx.block().bitcast_double_to_i64(raw);
     let needs = emit_value_needs_conversion(ctx, &bits);
-    let call_idx = ctx.new_block("cat.prim.call");
+    let call_idx = ctx.new_cold_block("cat.prim.call");
     let merge_idx = ctx.new_block("cat.prim.merge");
     let call_label = ctx.block_label(call_idx);
     let merge_label = ctx.block_label(merge_idx);

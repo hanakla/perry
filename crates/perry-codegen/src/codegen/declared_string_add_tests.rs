@@ -847,14 +847,11 @@ fn literal_parts_get_no_symbol_check_and_the_value_part_is_tested_inline() {
         prim[0]
     );
     assert!(sym[0].contains("@js_add_throw_if_symbol("), "{}", sym[0]);
-    // The test is on the value's own bits: plain number, STRING_TAG, SSO tag.
+    // The test is on the value's own bits: the tags between the string tags,
+    // and the tag of a native handle.
     assert!(
-        ir.contains("9223372036854775807"),
-        "plain-number mask missing:\n{ir}"
-    );
-    assert!(
-        ir.contains(", 32767") && ir.contains(", 32761"),
-        "string/SSO tag tests missing:\n{ir}"
+        ir.contains(", 32762") && ir.contains(", 65529"),
+        "tag tests missing:\n{ir}"
     );
     // Literals travel as the address of their image-resident text + lengths.
     assert_eq!(

@@ -1100,23 +1100,14 @@ pub extern "C" fn js_string_concat_value_box(prefix: *const StringHeader, value:
     f64::from_bits(crate::value::js_nanbox_string(ptr as i64).to_bits())
 }
 
-/// The text of `Number::toString(value)` in `buf`; returns its length.
+/// Format an f64 into a 32-byte stack buffer using the fast paths from
+/// `js_string_concat_value` / `js_value_concat_string`. Returns the number
+/// of bytes written.
 ///
-/// Loop counters, ids and counts are most of the numbers a program formats, so
-/// their arm is part of the caller. `-0.0` is in it and prints "0".
-#[inline(always)]
-pub(crate) fn format_number_into(value: f64, buf: &mut [u8; 32]) -> usize {
-    if (0.0..2_147_483_648.0).contains(&value) {
-        let n = value as i32;
-        if n as f64 == value {
-            return fast_itoa_u32(n as u32, buf);
-        }
-    }
-    format_any_number_into(value, buf)
-}
-
+/// A call of its own: inside `write_operands`, its constants would be set up
+/// for operands without a number too.
 #[inline(never)]
-fn format_any_number_into(value: f64, buf: &mut [u8; 32]) -> usize {
+pub(crate) fn format_number_into(value: f64, buf: &mut [u8; 32]) -> usize {
     // Integers that fit i32 are the bulk of every formatted number — loop
     // counters, ids, counts, sizes, byte values, HTTP codes — and this arm
     // decides them without the i64 arm's range test and without its
@@ -1328,8 +1319,10 @@ pub(crate) fn fast_itoa_i64(n: i64, buf: &mut [u8; 32]) -> usize {
 /// tie-break and the fixed/scientific thresholds (#3987), exactly as
 /// `js_format_f64` does, without the intermediate heap `String`. Its longest
 /// output (sign, 17 digits, point, exponent) is 25 bytes.
-#[inline]
-pub(crate) fn format_ryu_js_into(value: f64, buf: &mut [u8; 32]) -> usize {
+///
+/// A call of its own: an integer does not pay for the stack of this buffer.
+#[inline(never)]
+fn format_ryu_js_into(value: f64, buf: &mut [u8; 32]) -> usize {
     let mut ryu = ryu_js::Buffer::new();
     let bytes = ryu.format_finite(value).as_bytes();
     let len = bytes.len().min(buf.len());

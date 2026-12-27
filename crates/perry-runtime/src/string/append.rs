@@ -29,14 +29,7 @@ pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -
     {
         return js_string_concat_parts(parts, n);
     }
-    append_in_place(slots)
-        .or_else(|| {
-            let capacity = with_reserve(total_room(slots)?);
-            let cell = string_storage_alloc_no_collect(capacity as u32)?;
-            // SAFETY: the cell has the capacity, and nothing has moved.
-            Some(unsafe { write_owned(slots, cell, capacity) })
-        })
-        .unwrap_or_else(|| append_collecting(slots))
+    append_in_place(slots).unwrap_or_else(|| append_copying(slots))
 }
 
 /// `dest` with `src` appended. Both are valid heap strings.
@@ -55,19 +48,15 @@ pub extern "C" fn js_string_append_known_heap(
             return src as *mut StringHeader;
         }
         // Both kinds are known here, so the text is copied without asking.
-        let grown = grow_in_place(dest, true, |text, room| {
-            let len = (*src).byte_len as usize;
-            (len <= room).then(|| {
-                copy_bytes_small(string_data(src), text, len);
-                Written {
-                    len,
-                    units: (*src).utf16_len as usize,
-                    flags: (*src).flags,
-                }
-            })
-        });
-        if let Some(grown) = grown {
-            return grown;
+        let len = (*src).byte_len as usize;
+        if let Some((text, room)) = free_text(dest).filter(|(_, room)| len <= *room) {
+            copy_bytes_small(string_data(src), text, len);
+            let written = Written {
+                len,
+                units: (*src).utf16_len as usize,
+                flags: (*src).flags,
+            };
+            return grow(dest, true, &written);
         }
     }
     let strings = [dest, src.cast_mut()]
@@ -82,38 +71,43 @@ pub extern "C" fn js_string_append_known_heap(
 
 /// Write the operands behind the text of the first one. `None`: it has another
 /// owner or no room, or an operand is not text.
+///
+/// An operand can be the first one again: its text is in front of the bytes
+/// that are written, and its header changes last.
 #[inline(always)]
 fn append_in_place(slots: &[ConcatPartSlot]) -> Option<f64> {
     let dest = JSValue::from_bits(slots[0].word).as_string_ptr() as *mut StringHeader;
     // SAFETY: `dest` is a valid heap string.
     let joined = unsafe {
-        grow_in_place(dest, slots.len() == 2, |text, room| {
-            write_operands(&slots[1..], text, room)
-        })?
+        let (text, room) = free_text(dest)?;
+        let written = write_operands(&slots[1..], text, room)?;
+        grow(dest, slots.len() == 2, &written)
     };
     Some(f64::from_bits(JSValue::string_ptr(joined).bits()))
 }
 
-/// Let `write` put text behind the text of `dest`, and make it part of `dest`.
-/// `None`: `dest` has another owner, or `write` found no room.
-///
-/// `write` can read `dest` itself: its text is in front of the bytes that are
-/// written, and its header does not change before.
+/// The bytes behind the text of `dest`, and how many there are. `None`: `dest`
+/// has another owner.
 ///
 /// # Safety
-/// `dest` is a valid heap string, and `write` stays in the room it is given.
+/// `dest` is a valid heap string.
 #[inline(always)]
-unsafe fn grow_in_place(
-    dest: *mut StringHeader,
-    one_operand: bool,
-    write: impl FnOnce(*mut u8, usize) -> Option<Written>,
-) -> Option<*mut StringHeader> {
+unsafe fn free_text(dest: *mut StringHeader) -> Option<(*mut u8, usize)> {
     if (*dest).refcount != 1 {
         return None;
     }
     let len = (*dest).byte_len as usize;
     let room = (*dest).capacity as usize - len;
-    let written = write(string_data(dest).cast_mut().add(len), room)?;
+    Some((string_data(dest).cast_mut().add(len), room))
+}
+
+/// Make the text that is `written` at [`free_text`] part of `dest`.
+///
+/// # Safety
+/// `written` describes the bytes behind the text of `dest`.
+#[inline(always)]
+unsafe fn grow(dest: *mut StringHeader, one_operand: bool, written: &Written) -> *mut StringHeader {
+    let len = (*dest).byte_len as usize;
     let units = (*dest).utf16_len as usize + written.units;
     // Throws while the header still describes the old text.
     super::check_string_length(units);
@@ -122,13 +116,13 @@ unsafe fn grow_in_place(
     (*dest).flags = combine_string_flags((*dest).flags, written.flags);
     // Only an operand with a lone surrogate can complete a pair. One operand
     // can do so only where it meets the old text.
-    Some(if written.flags & STRING_FLAG_HAS_LONE_SURROGATES == 0 {
+    if written.flags & STRING_FLAG_HAS_LONE_SURROGATES == 0 {
         dest
     } else if one_operand {
         canonicalize_concat_boundary(dest, len as u32)
     } else {
         canonicalize_surrogate_pairs(dest)
-    })
+    }
 }
 
 /// The room to give an operand's text: exact for a literal and a heap string,
@@ -177,6 +171,19 @@ unsafe fn write_owned(
 ) -> f64 {
     let written = write_operands(slots, text, capacity).expect(FITS);
     finish(header, &written, capacity, 1)
+}
+
+/// The result in a new cell with a reserve. Not a part of the append that
+/// grows in place, which would save the registers of both.
+#[inline(never)]
+fn append_copying(slots: &[ConcatPartSlot]) -> f64 {
+    let in_open_block = || {
+        let capacity = with_reserve(total_room(slots)?);
+        let cell = string_storage_alloc_no_collect(capacity as u32)?;
+        // SAFETY: the cell has the capacity, and nothing has moved.
+        Some(unsafe { write_owned(slots, cell, capacity) })
+    };
+    in_open_block().unwrap_or_else(|| append_collecting(slots))
 }
 
 /// An operand needs the shared ToString, or the open block has no room.
