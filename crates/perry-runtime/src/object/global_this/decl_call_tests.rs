@@ -193,6 +193,44 @@ fn written_undeclared_names_decline() {
     });
 }
 
+/// Past the direct call, the by-name dispatcher calls what a written chain
+/// holds, and the lookup half of a split call hands that method back. A call
+/// whose lookup found the chain unwritten keeps the builtin.
+#[test]
+fn a_written_chain_is_read_where_the_call_reads_its_method() {
+    use crate::object::method_call as mc;
+    in_realm(|| {
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let fill = scope.root_nanbox_f64(key("fill"));
+        let id = || fill.get_nanbox_f64().to_bits() as i64;
+        let by_name = |recv: f64| unsafe {
+            let args = [1.0];
+            crate::object::js_native_call_method(recv, c"fill".as_ptr().cast(), 4, args.as_ptr(), 1)
+        };
+        let after_lookup = |recv: f64| unsafe {
+            let direct = f64::from_bits(mc::METHOD_CALL_BY_NAME_DIRECT);
+            mc::js_method_call_split(direct, 0, recv, id(), [1.0].as_ptr(), 1)
+        };
+        let cells = [uint8(4), uint32(4.0)].map(|recv| scope.root_nanbox_f64(recv));
+        for name in ["Uint8Array", "Uint32Array"] {
+            builtin_prototype_value(name);
+        }
+        for recv in cells.iter().map(|cell| cell.get_nanbox_f64()) {
+            // `fill` returns its receiver.
+            assert_eq!(by_name(recv).to_bits(), recv.to_bits());
+            let read = unsafe { mc::js_method_prepare(recv, id()) };
+            assert_eq!(read.to_bits(), get(typed_array_proto(), "fill").to_bits());
+        }
+        replace(typed_array_proto());
+        for recv in cells.iter().map(|cell| cell.get_nanbox_f64()) {
+            assert_ne!(by_name(recv).to_bits(), recv.to_bits(), "a `slice`");
+            let read = unsafe { mc::js_method_prepare(recv, id()) };
+            assert_eq!(read.to_bits(), get(typed_array_proto(), "slice").to_bits());
+            assert_eq!(after_lookup(recv).to_bits(), recv.to_bits());
+        }
+    });
+}
+
 /// An own key and a `[[Prototype]]` of its own both live in the cell's bag: a
 /// subclass instance is a cell born with the latter
 /// (OrdinaryCreateFromConstructor).

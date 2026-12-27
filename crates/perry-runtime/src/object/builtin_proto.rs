@@ -1938,7 +1938,7 @@ pub(crate) unsafe fn complete_call(recv: f64, name: &[u8], args: &[f64]) -> f64 
 #[inline(never)]
 #[optimize(size)]
 #[allow(clippy::too_many_arguments)]
-unsafe fn select_and_call(
+pub(super) unsafe fn select_and_call(
     holder: f64,
     this: f64,
     name: &[u8],
@@ -2145,20 +2145,12 @@ pub unsafe extern "C-unwind" fn js_builtin_proto_generic_call(
         _ => None,
     };
     let Some(family) = family else {
-        // R-DECL-CALL: a typed array whose chain structure answers the `Get`.
-        if let Ok(name) = std::str::from_utf8(&name) {
-            if let Some(value) =
-                super::typed_array_chain::try_declared_chain_call(recv, name, args, argc)
-            {
-                return value;
-            }
-        }
-        // An `Object.prototype` name on a receiver that has no pristine proof
-        // of its own (a typed array): the method found is the one called, with
-        // no second lookup by name.
+        // A typed array, and an `Object.prototype` name on a receiver that has
+        // no pristine proof of its own: the method found is the one called,
+        // with no second lookup by name.
         let key = super::native_call_method::class_holder::MethodKey::bytes(&name);
         if let Some(value) =
-            super::native_call_method::call_object_proto_name(recv, &key, args, argc)
+            super::typed_array_chain::call_typed_array_member(recv, &key, args, argc)
         {
             return value;
         }

@@ -202,7 +202,21 @@ pub unsafe extern "C-unwind" fn js_method_lookup(
 /// `id` is a dispatch id or a NaN-boxed key.
 #[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn js_method_prepare(recv: f64, id: i64) -> f64 {
-    prepare(recv, id)
+    let value = prepare(recv, id);
+    if value.to_bits() != METHOD_SITE_BY_NAME_DIRECT {
+        return value;
+    }
+    // The call half of these sites is not told what was looked up. For a typed
+    // array it would read a prototype that the arguments wrote.
+    let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
+    crate::string::perry_string_ref_from_dispatch_id(id, &mut scratch)
+        .and_then(|name| {
+            super::typed_array_chain::read_declared_method(
+                recv,
+                std::slice::from_raw_parts(name.ptr, name.len),
+            )
+        })
+        .unwrap_or(value)
 }
 
 /// [`js_method_lookup`] past the probe: the method value to call after the
@@ -290,7 +304,11 @@ unsafe fn prepare(recv: f64, method_id: i64) -> f64 {
             };
             match own {
                 Some(value) => value,
-                None if cell_chain_has_accessor(recv, kind, name) => spec_get(recv, name),
+                None if cell_chain_has_accessor(recv, kind, name)
+                    || super::typed_array_chain::reads_written_chain(recv, name) =>
+                {
+                    spec_get(recv, name)
+                }
                 None => direct,
             }
         }
@@ -594,6 +612,11 @@ pub unsafe extern "C-unwind" fn js_method_call_split_text(
 ) -> f64 {
     match value.to_bits() {
         METHOD_SITE_BY_NAME | METHOD_SITE_BY_NAME_DIRECT => {
+            if let Some(result) = super::typed_array_chain::call_builtin_read_before_write(
+                recv, method_id, args_ptr, argc,
+            ) {
+                return result;
+            }
             crate::typed_feedback::guards::native_call_method_at_site_by_id(
                 site_id,
                 recv,

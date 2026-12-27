@@ -190,17 +190,9 @@ pub(crate) unsafe fn builtin_set_receiver(recv: f64) -> Option<*mut TypedArrayHe
 /// `recv` is any NaN-boxed value.
 pub(crate) unsafe fn unborn_chain_builtin_method(recv: f64, name: &[u8]) -> bool {
     use crate::object::runtime_layouts::{declared_key, DeclaredKey};
-    let bits = recv.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return false;
-    }
-    let addr = (bits & POINTER_MASK) as usize;
-    let Some(kind) = crate::typedarray_hook_slots::lookup_typed_array_kind(addr) else {
+    let Some((_, kind)) = bagless_typed_array(recv) else {
         return false;
     };
-    if !crate::buffer::store::bag(addr).is_null() || crate::buffer::is_node_buffer(addr) {
-        return false;
-    }
     if kind_prototype(kind).is_some() {
         return false;
     }
@@ -246,6 +238,20 @@ pub(crate) unsafe fn unborn_chain_builtin_method(recv: f64, name: &[u8]) -> bool
     }
 }
 
+/// `(address, kind)` of `value` when it is a typed-array cell.
+#[inline(always)]
+fn typed_array_cell(value: f64) -> Option<(usize, u8)> {
+    let bits = value.to_bits();
+    if bits & !POINTER_MASK != POINTER_TAG {
+        return None;
+    }
+    let addr = (bits & POINTER_MASK) as usize;
+    Some((
+        addr,
+        crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?,
+    ))
+}
+
 /// `(address, kind)` of `value` when it is a typed-array cell without a
 /// property bag (`buffer::store`): it has no own named property and no
 /// `[[Prototype]]` of its own (a subclass instance, a relinked view), both of
@@ -256,12 +262,7 @@ pub(crate) unsafe fn unborn_chain_builtin_method(recv: f64, name: &[u8]) -> bool
 /// `value` is any NaN-boxed value.
 #[inline(always)]
 unsafe fn bagless_typed_array(value: f64) -> Option<(usize, u8)> {
-    let bits = value.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return None;
-    }
-    let addr = (bits & POINTER_MASK) as usize;
-    let kind = crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
+    let (addr, kind) = typed_array_cell(value)?;
     (crate::buffer::store::bag(addr).is_null() && !crate::buffer::is_node_buffer(addr))
         .then_some((addr, kind))
 }
@@ -293,12 +294,8 @@ unsafe fn declared_chain_method(kind: u8, name: &[u8]) -> bool {
     else {
         return false;
     };
-    if let Some(kind_proto) = kind_prototype(kind) {
-        let on_layout = crate::object::runtime_layouts::typed_array_kind_prototype_word(kind)
-            .is_some_and(|word| on_declared_layout(kind_proto, word));
-        if !on_layout {
-            return false;
-        }
+    if !kind_prototype_unwritten(kind) {
+        return false;
     }
     match declared_key(kind_atoms, name) {
         DeclaredKey::Method => return true,
@@ -308,8 +305,164 @@ unsafe fn declared_chain_method(kind: u8, name: &[u8]) -> bool {
     // Unborn, it would be born holding the declared builtin; born on its
     // declared layout, the slot still holds its birth fill.
     declared_key(TYPED_ARRAY_PROTOTYPE::ATOMS, name) == DeclaredKey::Method
-        && typed_array_prototype()
-            .is_none_or(|ta_proto| on_declared_layout(ta_proto, TYPED_ARRAY_PROTOTYPE::WORD))
+        && typed_array_prototype_unwritten()
+}
+
+/// Is the prototype of typed-array kind `kind` unborn or on its declared
+/// layout?
+unsafe fn kind_prototype_unwritten(kind: u8) -> bool {
+    kind_prototype(kind).is_none_or(|proto| {
+        crate::object::runtime_layouts::typed_array_kind_prototype_word(kind)
+            .is_some_and(|word| on_declared_layout(proto, word))
+    })
+}
+
+/// Is `%TypedArray%.prototype` unborn or on its declared layout?
+unsafe fn typed_array_prototype_unwritten() -> bool {
+    typed_array_prototype().is_none_or(|proto| {
+        on_declared_layout(
+            proto,
+            crate::object::runtime_layouts::TYPED_ARRAY_PROTOTYPE::WORD,
+        )
+    })
+}
+
+/// The address and kind of `recv`, a typed array on a chain the program wrote:
+/// its kind prototype or `%TypedArray%.prototype`. Compares layout words only.
+///
+/// # Safety
+/// `recv` is any NaN-boxed value.
+#[inline]
+pub(crate) unsafe fn on_written_chain(recv: f64) -> Option<(usize, u8)> {
+    let (addr, kind) = typed_array_cell(recv)?;
+    (!kind_prototype_unwritten(kind) || !typed_array_prototype_unwritten()).then_some((addr, kind))
+}
+
+/// Is `name` a method the realm declares for the typed array of `kind` at
+/// `addr`, which is no Node `Buffer` and has no `[[Prototype]]` of its own?
+unsafe fn declares_method(addr: usize, kind: u8, name: &[u8]) -> bool {
+    use crate::object::runtime_layouts as rl;
+    let declared =
+        |atoms: &[rl::LayoutAtom]| rl::declared_key(atoms, name) == rl::DeclaredKey::Method;
+    let bag = crate::buffer::store::bag(addr);
+    (declared(rl::TYPED_ARRAY_PROTOTYPE::ATOMS)
+        || rl::typed_array_kind_prototype_atoms(kind).is_some_and(declared))
+        && !crate::buffer::is_node_buffer(addr)
+        && (bag.is_null()
+            || !crate::buffer::store::bag_holds(
+                bag,
+                crate::buffer::store::PROTOTYPE_KEY.as_bytes(),
+            ))
+}
+
+/// Must `recv.name(..)` read its method because the program wrote a prototype
+/// on the chain of the typed array `recv`? The kind dispatchers answer by name
+/// and read no prototype. GC leaf.
+///
+/// # Safety
+/// `recv` is any NaN-boxed value.
+#[inline]
+pub(crate) unsafe fn reads_written_chain(recv: f64, name: &[u8]) -> bool {
+    on_written_chain(recv).is_some_and(|(addr, kind)| declares_method(addr, kind, name))
+}
+
+/// `recv.name(args)` for a receiver whose kind dispatcher answers by name: the
+/// builtin's body while the declared chain holds it, else the method read from
+/// the chain. That value is the one called, so a getter runs once. `None` for a
+/// receiver or a name none of these know.
+///
+/// # Safety
+/// `args` names `argc` values (or is null).
+pub(crate) unsafe fn call_typed_array_member(
+    recv: f64,
+    key: &super::native_call_method::class_holder::MethodKey<'_>,
+    args: *const f64,
+    argc: usize,
+) -> Option<f64> {
+    if typed_array_cell(recv).is_none() {
+        // A name of `%Object.prototype%` on a Promise or an Error.
+        return super::native_call_method::call_object_proto_name(recv, key, args, argc);
+    }
+    if let Some(name) = key.text() {
+        if let Some(value) = try_declared_chain_call(recv, name, args, argc) {
+            return Some(value);
+        }
+    }
+    if let Some(value) = super::native_call_method::call_object_proto_name(recv, key, args, argc) {
+        return Some(value);
+    }
+    if !reads_written_chain(recv, key.bytes) {
+        return None;
+    }
+    super::builtin_proto::select_and_call(
+        recv,
+        recv,
+        key.bytes,
+        args,
+        argc,
+        true,
+        None,
+        key.callee_text,
+    )
+}
+
+/// `Get(recv, name)` for a method the realm declares on the chain of the typed
+/// array `recv`; `None` for any other receiver or name.
+///
+/// # Safety
+/// `recv` is any NaN-boxed value.
+pub(crate) unsafe fn read_declared_method(recv: f64, name: &[u8]) -> Option<f64> {
+    let (addr, kind) = typed_array_cell(recv)?;
+    declares_method(addr, kind, name).then(|| super::method_call::spec_get_value(recv, name))
+}
+
+/// The builtin `name` on `recv`, for a call whose lookup found the chain
+/// unwritten before its arguments wrote it. `None` when the chain is unwritten
+/// still, or `recv` may own `name`: the dispatcher answers those. `method_id`
+/// is the site's static dispatch id.
+///
+/// # Safety
+/// As [`try_declared_chain_call`].
+pub(crate) unsafe fn call_builtin_read_before_write(
+    recv: f64,
+    method_id: i64,
+    args_ptr: *const f64,
+    args_len: usize,
+) -> Option<f64> {
+    let (addr, kind) = on_written_chain(recv)?;
+    let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
+    let name = crate::string::perry_string_ref_from_dispatch_id(method_id, &mut scratch)?;
+    let name = std::slice::from_raw_parts(name.ptr, name.len);
+    let bag = crate::buffer::store::bag(addr);
+    if !declares_method(addr, kind, name)
+        || !bag.is_null() && !crate::buffer::store::bag_lacks_each(bag, [name])
+    {
+        return None;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    scope.root_nanbox_f64(recv);
+    let name = std::str::from_utf8(name).ok()?;
+    run_builtin_body(addr, name, scope.root_args_raw(args_ptr, args_len))
+}
+
+/// The builtin body `name` of the typed array at `addr`, which the caller
+/// roots.
+unsafe fn run_builtin_body(
+    addr: usize,
+    name: &str,
+    args: crate::gc::RootedArgs<'_>,
+) -> Option<f64> {
+    if crate::buffer::is_registered_buffer(addr) {
+        Some(crate::typedarray_hook_slots::buffer_dispatch()(
+            addr, name, args,
+        ))
+    } else {
+        crate::typedarray_hook_slots::dispatch_typed_array_method(
+            addr as *mut TypedArrayHeader,
+            name,
+            args,
+        )
+    }
 }
 
 /// R-DECL-CALL at the by-name method call: `recv.name(args)` for a typed array
@@ -394,17 +547,7 @@ unsafe fn declared_chain_call(
             "a typed-array argument can move"
         );
     }
-    if crate::buffer::is_registered_buffer(addr) {
-        Some(crate::typedarray_hook_slots::buffer_dispatch()(
-            addr, name, rooted,
-        ))
-    } else {
-        crate::typedarray_hook_slots::dispatch_typed_array_method(
-            addr as *mut TypedArrayHeader,
-            name,
-            rooted,
-        )
-    }
+    run_builtin_body(addr, name, rooted)
 }
 
 /// Whether no collection moves the live cell at `addr`: it lies outside the
@@ -591,12 +734,7 @@ unsafe fn declared_method_receiver(
     recv: f64,
     method: &DeclaredMethod,
 ) -> Option<*mut TypedArrayHeader> {
-    let bits = recv.to_bits();
-    if bits & !POINTER_MASK != POINTER_TAG {
-        return None;
-    }
-    let addr = (bits & POINTER_MASK) as usize;
-    let kind = crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
+    let (addr, kind) = typed_array_cell(recv)?;
     let bag = crate::buffer::store::bag(addr);
     if !bag.is_null()
         && !crate::buffer::store::bag_lacks_each(
@@ -673,24 +811,14 @@ pub unsafe extern "C-unwind" fn js_typed_array_subarray_call(
         );
         return crate::value::js_nanbox_pointer(view as i64);
     }
-    // Call(Get(recv, "subarray")): whatever the chain holds (an own
-    // `subarray`, one on the kind prototype, a replaced
-    // `%TypedArray%.prototype.subarray`) is called; the builtin continues by
-    // name with `recv` and the arguments re-read (the `Get` may collect).
-    let mut recv = recv;
-    let mut args = [begin, end];
-    let argc = argc.clamp(0, 2) as usize;
-    if let Some(value) =
-        super::builtin_proto::redirect_or_refresh(&mut recv, b"subarray", &mut args[..argc])
-    {
-        return value;
-    }
+    // Whatever the chain holds is called: the dispatcher performs the `Get`.
+    let args = [begin, end];
     crate::object::js_native_call_method(
         recv,
         b"subarray".as_ptr() as *const i8,
         8,
         args.as_ptr(),
-        argc,
+        argc.clamp(0, 2) as usize,
     )
 }
 

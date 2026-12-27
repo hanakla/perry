@@ -10,13 +10,15 @@
 use super::*;
 
 /// A Buffer or `Uint8Array` byte cell (an owner or a view over one) with no
-/// property bag, while `Buffer.prototype` is unwritten.
+/// property bag, while `Buffer.prototype` is unwritten and, for a
+/// `Uint8Array`, the prototypes that declare `copyWithin`.
 #[inline(always)]
 pub(in crate::object) unsafe fn byte_view_ok(v: f64) -> bool {
     heap_cell(v).is_some_and(|h| {
         is_byte_view_receiver_type((*h).obj_type)
             && crate::buffer::store::bag(raw(v) as usize).is_null()
     }) && super::super::builtin_proto::prototype_unwritten(BuiltinProto::Buffer)
+        && super::super::typed_array_chain::on_written_chain(v).is_none()
 }
 
 /// The header types [`byte_view_ok`] reads as a Buffer or `Uint8Array`.
