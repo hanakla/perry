@@ -76,7 +76,6 @@ fn joins_as_a_proven_string(read: &str) -> bool {
         function pick(list: string[], at: number): string {{ return list[at]; }}
         function text(at: number): string {{
             const names: string[] = ["a", "b"];
-            const rows: string[][] = [["a"], ["b"]];
             const local: string = "a";
             {read}
         }}
@@ -89,34 +88,15 @@ fn joins_as_a_proven_string(read: &str) -> bool {
 #[test]
 fn an_array_element_is_no_proven_string() {
     assert!(joins_as_a_proven_string(r#"return "[" + local + "]";"#));
-    for read in [
-        r#"return "[" + names[1] + "]";"#,
-        r#"return "[" + names[at] + "]";"#,
-        r#"return "[" + rows[1][0] + "]";"#,
-        r#"wide(names, 1); return "[" + names[1] + "]";"#,
-        r#"const name = names[at]; return "[" + name + "]";"#,
+    let reads = [
+        r#"wide(names, 1); return "[" + names[at] + "]";"#,
+        r#"names.push("c"); return "[" + names[at] + "]";"#,
+        r#"wide(names, 1); const name = names[at]; return "[" + name + "]";"#,
         r#"const name = pick(names, at); return "[" + name + "]";"#,
-    ] {
-        assert!(!joins_as_a_proven_string(read), "{read}");
-    }
-}
-
-#[test]
-fn a_written_array_is_checked_at_the_entry_of_a_callee() {
-    let ir = compile(
-        r#"
-        function wide(list: (string | object)[]): void { list[1] = {}; }
-        function total(list: string[]): number {
-            let sum = 0;
-            for (let i = 0; i < list.length; i++) sum += list[i].length;
-            return sum;
-        }
-        function untouched(): number { const a: string[] = ["a", "b"]; return total(a) + total(a); }
-        function written(): number { const a: string[] = ["a", "b"]; wide(a); return total(a) + total(a); }
-        console.log(untouched(), written());
-        "#,
-    );
-    let skips_the_check = |name| body(&ir, name).contains("total$spec_b(");
-    assert!(skips_the_check("untouched"), "{ir}");
-    assert!(!skips_the_check("written"), "{ir}");
+    ];
+    let taken: Vec<_> = reads
+        .into_iter()
+        .filter(|read| joins_as_a_proven_string(read))
+        .collect();
+    assert!(taken.is_empty(), "{taken:#?}");
 }

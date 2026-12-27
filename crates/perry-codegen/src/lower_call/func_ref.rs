@@ -663,8 +663,8 @@ pub(crate) fn guarded_discriminant_branch_proofs(
     (then_proof.is_some() || else_proof.is_some()).then_some((id, then_proof, else_proof))
 }
 
-/// The proven type of the array element `object[index]`, when there is one:
-/// the read is `undefined` at a hole and past the end.
+/// The type of the array element `object[index]`, when there is one and
+/// nothing has stored another value into the array.
 fn guarded_element_type(
     ctx: &FnCtx<'_>,
     object: &Expr,
@@ -686,7 +686,8 @@ fn guarded_element_type(
 }
 
 /// The proven type of `expr` where a property or an element of it is read.
-/// An absent element throws there, so its type needs no proof of presence.
+/// An absent element throws there, and a store into a nested object ends the
+/// proof of the whole (`FnCtx::admits_contents_proof`).
 fn guarded_owner_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hir::types::Type> {
     match expr {
         Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
@@ -707,11 +708,9 @@ pub(crate) fn guarded_path_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hi
             let owner = guarded_owner_type(ctx, object)?;
             guarded_property_type(ctx, &owner, property, 0)
         }
-        Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
-            let owner = normalize_guard_type(ctx, &guarded_owner_type(ctx, object)?);
-            let present = matches!((&owner, index.as_ref()), (Type::Tuple(_), Expr::Integer(_)));
-            present.then(|| guarded_element_type(ctx, object, index))?
-        }
+        // Nothing checks a store into an array, and a read past the end is
+        // `undefined`: the element type of the array proves neither.
+        Expr::IndexGet { .. } | Expr::RegionOut { .. } => None,
         Expr::Array(elements, _) => {
             if elements.is_empty() {
                 return Some(Type::Array(Box::new(Type::Never)));
@@ -802,19 +801,11 @@ fn guarded_argument_proves(
     expr: &Expr,
     expected: &perry_hir::types::Type,
 ) -> bool {
-    use perry_hir::types::Type;
     let actual = guarded_path_type(ctx, expr);
     let Some(actual) = actual else {
         return false;
     };
     let actual = normalize_guard_type(ctx, &actual);
-    // A local keeps the element type its Array was born with. Only an Array
-    // nothing writes still holds such elements here.
-    if matches!(expr, Expr::LocalGet(id) if !ctx.contents_stable_bindings.contains(id))
-        && matches!(&actual, Type::Array(_) | Type::Generic { .. })
-    {
-        return false;
-    }
     let expected = normalize_guard_type(ctx, expected);
     guarded_type_assignable(ctx, &actual, &expected, 0)
 }

@@ -247,12 +247,9 @@ fn infer_expr(
             property,
             0,
         ),
-        Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
-            // An Array's element is `undefined` at a hole and past the end.
-            let owner = normalize(ctx.aliases, &infer_owner(ctx, locals, object, depth + 1)?);
-            let present = matches!((&owner, index.as_ref()), (Type::Tuple(_), Expr::Integer(_)));
-            present.then(|| element_type(owner, index))?
-        }
+        // The element type of an array proves no element: a read past the end
+        // is `undefined`.
+        Expr::IndexGet { .. } | Expr::RegionOut { .. } => None,
         Expr::Array(elements, _) => {
             if elements.is_empty() {
                 return Some(Type::Array(Box::new(Type::Never)));

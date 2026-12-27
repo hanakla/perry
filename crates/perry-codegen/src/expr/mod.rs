@@ -3151,11 +3151,9 @@ impl<'a> FnCtx<'a> {
                     self.interfaces.contains_key(name)
                 }
             }
-            HirType::Union(variants) => variants
+            HirType::Union(variants) | HirType::Tuple(variants) => variants
                 .iter()
                 .any(|v| self.proof_claims_contents(v, depth + 1)),
-            // Element `i` of a tuple is as typed as a property.
-            HirType::Tuple(elements) => !elements.is_empty(),
             HirType::Array(element) => self.proof_claims_contents(element, depth + 1),
             HirType::Generic { base, type_args } if base == "Array" => type_args
                 .iter()
