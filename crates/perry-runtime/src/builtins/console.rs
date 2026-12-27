@@ -13,6 +13,7 @@ use super::*;
 /// Print a value to stdout (console.log implementation)
 #[unsafe(no_mangle)]
 pub extern "C" fn js_console_log(value: JSValue) {
+    crate::loop_paths::printed();
     if value.is_undefined() {
         println!("undefined");
     } else if value.is_null() {
@@ -44,6 +45,7 @@ pub extern "C" fn js_console_log(value: JSValue) {
 /// - Objects are stored as NaN-boxed pointers (tag 0x7FFD)
 #[unsafe(no_mangle)]
 pub extern "C" fn js_console_log_dynamic(value: f64) {
+    crate::loop_paths::printed();
     let value = key_as_text(value);
     let jsval = JSValue::from_bits(value.to_bits());
     let p = console_group_prefix();
@@ -389,6 +391,7 @@ pub extern "C" fn js_console_log_i64(value: i64) {
 crate::realm_decl! { "console.log", effects = { util_format(rest(0)); bind(pool("node:diagnostics_channel:subscribers")); when(local(0), callable, { calls(pool("node:diagnostics_channel:subscribers"), this = prim(undefined), args = [fresh(Array.prototype, elems = [rest(0)]), prim(str)]) }); returns(prim(undefined)) } }
 #[unsafe(no_mangle)]
 pub extern "C" fn js_console_log_spread(arr_ptr: *const crate::array::ArrayHeader) {
+    crate::loop_paths::printed();
     if arr_ptr.is_null() {
         println!();
         return;

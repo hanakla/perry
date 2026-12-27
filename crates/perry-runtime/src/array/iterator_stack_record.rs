@@ -54,6 +54,7 @@ unsafe fn step_collection(record: *mut ArrayStackRecord, unpaired: bool) -> bool
         clear_record(record);
         return true;
     };
+    crate::loop_paths::count(crate::loop_paths::COLLECTION_STEP);
     // GC_STORE_AUDIT(STACK): numbers.
     std::ptr::write_volatile(
         std::ptr::addr_of_mut!((*record).next),
@@ -71,7 +72,14 @@ unsafe fn step_collection(record: *mut ArrayStackRecord, unpaired: bool) -> bool
         std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).index), entry.value);
         entry.key
     } else {
-        make_pair_array(entry.key, entry.value)
+        let cycles = crate::gc::copying_minor_cycles();
+        crate::loop_paths::IN_STEP.store(true, std::sync::atomic::Ordering::Relaxed);
+        let pair = make_pair_array(entry.key, entry.value);
+        crate::loop_paths::IN_STEP.store(false, std::sync::atomic::Ordering::Relaxed);
+        if crate::gc::copying_minor_cycles() != cycles {
+            crate::loop_paths::count(crate::loop_paths::PAIR_COLLECTED);
+        }
+        pair
     };
     // GC_STORE_AUDIT(STACK): the caller publishes this whole home range.
     std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).value), value);
@@ -111,9 +119,20 @@ pub unsafe extern "C-unwind" fn js_array_record_stack_dispatch(
     // Operation 7 is 6 for a loop whose head takes the pair of an entry apart,
     // and 8 makes the pair of the entry that 7 left.
     if op == 8 {
-        return make_pair_array(read!(value), read!(index));
+        let cycles = crate::gc::copying_minor_cycles();
+        crate::loop_paths::count(13);
+        crate::loop_paths::IN_STEP.store(true, std::sync::atomic::Ordering::Relaxed);
+        let pair = make_pair_array(read!(value), read!(index));
+        crate::loop_paths::IN_STEP.store(false, std::sync::atomic::Ordering::Relaxed);
+        if crate::gc::copying_minor_cycles() != cycles {
+            crate::loop_paths::count(14);
+        }
+        return pair;
     }
     let unpaired = op == 7;
+    if unpaired {
+        crate::loop_paths::count(15);
+    }
     let op = if unpaired { 6 } else { op };
     let collection =
         read!(protocol) != 0.0 && JSValue::from_bits(read!(next).to_bits()).is_number();

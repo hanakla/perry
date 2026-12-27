@@ -242,6 +242,7 @@ pub fn declare_phase_b_arrays(module: &mut LlModule) {
     // cost a `_tlv_get_addr` CALL per back-edge on Darwin, which is the
     // regression this replaces.
     module.add_external_global("PERRY_GC_POLL_ARMED", I32);
+    module.add_external_global("PERRY_LOOP_PATHS", "[16 x i32]");
 
     // Write barrier for the generational GC (Phase C per the
     // gen-GC plan). Called by codegen-emitted heap-store sites

@@ -275,6 +275,7 @@ pub(crate) fn lower_entry(
     ctx.current_block = plain_idx;
     ctx.block().store_volatile(DOUBLE, "0.0", &r.fields[1]);
     ctx.block().store_volatile(DOUBLE, "0.0", &r.fields[3]);
+    count_path(ctx, "32");
     ctx.block().br(&done_label);
 
     ctx.current_block = call_idx;
@@ -580,7 +581,17 @@ fn live_entry(ctx: &mut FnCtx<'_>, layout: &Layout, at: &Position<'_>) -> (Strin
     let is_live = blk.icmp_ne(I64, &key_bits, TAG_HOLE_I64);
     blk.cond_br(&is_live, &live_label, at.slow);
     ctx.current_block = live_idx;
+    count_path(ctx, if layout.stem == "map" { "24" } else { "28" });
     (key, address)
+}
+
+/// Adds one to the runtime's `PERRY_LOOP_PATHS`, `offset` bytes from its start.
+fn count_path(ctx: &mut FnCtx<'_>, offset: &str) {
+    let blk = ctx.block();
+    let slot = blk.gep(I8, "@PERRY_LOOP_PATHS", &[(I64, offset)]);
+    let count = blk.load_volatile(I32, &slot);
+    let count = blk.add(I32, &count, "1");
+    blk.store_volatile(I32, &count, &slot);
 }
 
 fn header_field(ctx: &mut FnCtx<'_>, handle: &str, offset: &str) -> String {

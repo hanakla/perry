@@ -200,6 +200,10 @@ pub(crate) unsafe fn make_pair_array(key: f64, value: f64) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
     let key = scope.root_nanbox_f64(key);
     let value = scope.root_nanbox_f64(value);
+    #[cfg(perry_gc_instruments)]
+    if crate::loop_paths::IN_STEP.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::gc::gc_collect_minor();
+    }
     let pair = crate::array::js_array_alloc_literal(2);
     let values = [key.get_nanbox_f64(), value.get_nanbox_f64()];
     crate::array::fill_newborn_array(pair, values.as_ptr(), 2);
