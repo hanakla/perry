@@ -411,6 +411,79 @@ fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
 }
 
 #[test]
+fn a_self_append_chain_converts_each_operand_before_the_next() {
+    // `s = s + "[" + a + b`: `a` gets ToPrimitive and its Symbol check before
+    // `b` is lowered, and a literal gets neither.
+    let value = add(
+        add(
+            add(Expr::LocalGet(1), Expr::String("[".to_string())),
+            Expr::LocalGet(2),
+        ),
+        Expr::StringCoerce(Box::new(Expr::LocalGet(3))),
+    );
+    let module = module_with(probe_fn_with_body(
+        vec![
+            str_param(),
+            param(2, "a", Type::Any),
+            param(3, "b", Type::Any),
+        ],
+        vec![
+            Stmt::While {
+                condition: Expr::Bool(false),
+                body: vec![Stmt::Expr(Expr::LocalSet(1, Box::new(value)))],
+            },
+            Stmt::Return(Some(Expr::LocalGet(1)), 0),
+        ],
+    ));
+    let ir = function_ir(module);
+    let only = |call: &str| {
+        assert_eq!(ir.matches(call).count(), 1, "{call}\n{ir}");
+        ir.find(call).unwrap()
+    };
+    let converted = only("call double @js_to_primitive_default_for_add(");
+    let checked = only("call void @js_add_throw_if_symbol(");
+    let next = only("call double @js_string_coerce_box(");
+    let appended = only("call double @js_string_append_chain(");
+    assert!(
+        converted < checked && checked < next && next < appended,
+        "{ir}"
+    );
+}
+
+#[test]
+fn a_self_append_chain_leaves_an_unobservable_conversion_to_the_runtime() {
+    // `s = s + "[" + a + "]" + b`: reading a literal or a plain slot after `a`
+    // cannot see what the conversion of `a` did, so no operand is tested here.
+    let value = add(
+        add(
+            add(
+                add(Expr::LocalGet(1), Expr::String("[".to_string())),
+                Expr::LocalGet(2),
+            ),
+            Expr::String("]".to_string()),
+        ),
+        Expr::LocalGet(3),
+    );
+    let module = module_with(probe_fn_with_body(
+        vec![
+            str_param(),
+            param(2, "a", Type::Any),
+            param(3, "b", Type::Any),
+        ],
+        vec![
+            Stmt::While {
+                condition: Expr::Bool(false),
+                body: vec![Stmt::Expr(Expr::LocalSet(1, Box::new(value)))],
+            },
+            Stmt::Return(Some(Expr::LocalGet(1)), 0),
+        ],
+    ));
+    let ir = function_ir(module);
+    assert!(ir.contains("call double @js_string_append_chain("), "{ir}");
+    assert!(!ir.contains("strapp.prim"), "{ir}");
+}
+
+#[test]
 fn string_concat_method_fuses_four_arguments_into_one_chain_call() {
     let ir = ir(
         Vec::new(),
@@ -847,14 +920,10 @@ fn literal_parts_get_no_symbol_check_and_the_value_part_is_tested_inline() {
         prim[0]
     );
     assert!(sym[0].contains("@js_add_throw_if_symbol("), "{}", sym[0]);
-    // The test is on the value's own bits: plain number, STRING_TAG, SSO tag.
+    // The test is on the value's own bits: a heap reference or a native handle.
     assert!(
-        ir.contains("9223372036854775807"),
-        "plain-number mask missing:\n{ir}"
-    );
-    assert!(
-        ir.contains(", 32767") && ir.contains(", 32761"),
-        "string/SSO tag tests missing:\n{ir}"
+        ir.contains(", 32765") && ir.contains(", 65529"),
+        "reference tag tests missing:\n{ir}"
     );
     // Literals travel as the address of their image-resident text + lengths.
     assert_eq!(
