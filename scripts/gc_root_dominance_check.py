@@ -1933,6 +1933,8 @@ POLL_CAPABLE_RUNTIME = {
     # JST slice 4: the count-specialized forms of `js_string_concat_parts`.
     "js_string_concat_parts_2", "js_string_concat_parts_3",
     "js_string_concat_parts_4", "js_string_concat_parts_5",
+    # Its register forms, which fall back to the same body.
+    "js_string_concat_parts_short_2", "js_string_concat_parts_short_3",
     # `js_private_brand_add` is the referent-with-no-name that NEITHER audit can
     # ask for: `--audit-poll-reach` only walks symbols `ALLOC_RE` matches, and
     # `js_private_brand_add` matches no alloc/new/create convention, so the one

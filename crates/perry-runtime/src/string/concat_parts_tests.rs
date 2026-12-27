@@ -457,6 +457,71 @@ fn texts_around_the_window_limit_keep_every_operand() {
     }
 }
 
+/// The register form of a value or short literal operand.
+fn short(slot: ConcatPartSlot) -> (u64, u64) {
+    if slot.part_meta == CONCAT_PART_VALUE {
+        return (slot.word, slot.part_meta);
+    }
+    let len = lit_blen(slot.part_meta) as usize;
+    let mut text = [0u8; 8];
+    text[..len].copy_from_slice(unsafe { std::slice::from_raw_parts(slot.word as *const u8, len) });
+    (u64::from_le_bytes(text), len as u64)
+}
+
+#[test]
+fn the_register_entries_agree_with_the_parts_entry() {
+    let agree = |value: f64, parts: &[ConcatPartSlot]| {
+        let expected = parts_call(parts);
+        let is_inline = JSValue::from_bits(value.to_bits()).is_short_string();
+        assert_eq!(
+            is_inline,
+            JSValue::from_bits(
+                js_string_concat_parts(parts.as_ptr(), parts.len() as i32).to_bits()
+            )
+            .is_short_string()
+        );
+        same_string(heap_form(value), expected);
+    };
+    let operands = || {
+        [
+            literal(""),
+            literal("a"),
+            literal("12345678"),
+            value(0.0),
+            value(-0.0),
+            value(1999.0),
+            value(99_999_999.0),
+            value(100_000_000.0),
+            value(-1.0),
+            value(-9_999_999.0),
+            value(-10_000_000.0),
+            value(-0.5),
+            value(1.5),
+            value(f64::NAN),
+            value(f64::from_bits(0x7FFC_0000_0000_0001)),
+            value(inline(b"")),
+            value(inline(b"abcde")),
+            value(inline("é".as_bytes())),
+            value(heap("")),
+            value(heap("heap-string")),
+            value(heap("é€😀")),
+        ]
+    };
+    for a in operands() {
+        for b in operands() {
+            let ((w0, m0), (w1, m1)) = (short(a), short(b));
+            agree(js_string_concat_parts_short_2(w0, m0, w1, m1), &[a, b]);
+            for c in operands() {
+                let (w2, m2) = short(c);
+                agree(
+                    js_string_concat_parts_short_3(w0, m0, w1, m1, w2, m2),
+                    &[a, b, c],
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_result_cell_is_zero_past_its_text() {
     // Operands are stored as whole words, which reach past the text into the
@@ -464,13 +529,21 @@ fn a_result_cell_is_zero_past_its_text() {
     for digits in 6..14usize {
         let text = "12345678901234".split_at(digits).0;
         let long = parts_call(&[value(heap(text)), literal("")]);
-        let payload = unsafe {
-            let header = long.cast::<u8>().sub(crate::gc::GC_HEADER_SIZE);
-            (*header.cast::<crate::gc::GcHeader>()).size as usize - crate::gc::GC_HEADER_SIZE
-        };
-        let used = std::mem::size_of::<StringHeader>() + digits;
-        let tail =
-            unsafe { std::slice::from_raw_parts(long.cast::<u8>().add(used), payload - used) };
-        assert!(tail.iter().all(|b| *b == 0), "{digits}: {tail:?}");
+        let (head, head_len) = short(literal(&"abcdefgh"[..digits.min(8)]));
+        let (tail, tail_len) = short(literal(&"ijklmnop"[..digits - digits.min(8)]));
+        let short = heap_form(js_string_concat_parts_short_2(
+            head, head_len, tail, tail_len,
+        ));
+        for result in [long, short] {
+            let payload = unsafe {
+                let header = result.cast::<u8>().sub(crate::gc::GC_HEADER_SIZE);
+                (*header.cast::<crate::gc::GcHeader>()).size as usize - crate::gc::GC_HEADER_SIZE
+            };
+            let used = std::mem::size_of::<StringHeader>() + digits;
+            let tail = unsafe {
+                std::slice::from_raw_parts(result.cast::<u8>().add(used), payload - used)
+            };
+            assert!(tail.iter().all(|b| *b == 0), "{digits}: {tail:?}");
+        }
     }
 }

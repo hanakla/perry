@@ -75,6 +75,16 @@ fn inline_ascii_text(bits: u64) -> Option<(u64, usize)> {
         .then_some((payload, ((bits >> SHORT_STRING_LEN_SHIFT) & 0xFF) as usize))
 }
 
+/// An operand of the register entries as at most eight ASCII bytes and their
+/// count: a literal as codegen passes it, a small integer or an inline string.
+#[inline(always)]
+pub(super) fn short_text(word: u64, meta: u64) -> Option<(u64, usize)> {
+    if meta != CONCAT_PART_VALUE {
+        return Some((word, meta as usize));
+    }
+    small_integer_text(f64::from_bits(word)).or_else(|| inline_ascii_text(word))
+}
+
 /// The `len <= 8` bytes at `source` as a little-endian word. The bytes meet in
 /// a register: a buffer filled by two short stores and read back as one word
 /// would wait for both stores to leave the store buffer.
@@ -154,9 +164,8 @@ pub(super) fn join_literal_number(lit: *const u8, meta: u64, value: f64) -> Opti
     unsafe { concat_in_window(parts.as_ptr(), 2) }
 }
 
-/// The concatenation of texts of at most eight ASCII bytes, each with its byte
-/// count, or `None` when the open block has no room. Every byte of a piece past
-/// its count is zero.
+/// The concatenation of [`short_text`] pieces, or `None` when the open block
+/// has no room. Every byte of a piece past its count is zero.
 #[inline(always)]
 pub(super) fn join_short<const N: usize>(pieces: [(u64, usize); N]) -> Option<f64> {
     let len: usize = pieces.iter().map(|(_, blen)| blen).sum();

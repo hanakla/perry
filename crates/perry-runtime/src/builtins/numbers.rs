@@ -771,10 +771,36 @@ fn box_heap_string(ptr: *mut StringHeader) -> f64 {
     f64::from_bits(crate::value::STRING_TAG | ptr as u64)
 }
 
+/// The string value of `true`, `false`, `null` or `undefined`. The first three
+/// fit an SSO immediate and allocate nothing.
+#[inline]
+fn primitive_word_box(jsval: JSValue) -> Option<f64> {
+    let word: &[u8] = if jsval.is_undefined() {
+        b"undefined"
+    } else if jsval.is_null() {
+        b"null"
+    } else if jsval.is_bool() {
+        if jsval.as_bool() {
+            b"true"
+        } else {
+            b"false"
+        }
+    } else {
+        return None;
+    };
+    Some(match JSValue::try_short_string(word) {
+        Some(short) => f64::from_bits(short.bits()),
+        None => box_heap_string(crate::string::js_string_from_bytes(
+            word.as_ptr(),
+            word.len() as u32,
+        )),
+    })
+}
+
 /// NaN-box-returning twin of [`js_string_coerce`] — the `String(x)` lowering
 /// (#10762).
 ///
-/// Two arms differ from `js_string_coerce` followed by a box, and neither
+/// Three arms differ from `js_string_coerce` followed by a box, and none
 /// changes the string produced:
 ///
 /// - a plain number formats through [`js_number_to_string_box`], so a result
@@ -784,6 +810,7 @@ fn box_heap_string(ptr: *mut StringHeader) -> f64 {
 ///   heap: `String(s)` of a string is `s`, and the only reason the pointer
 ///   variant copied it out was that its return type could not carry SSO bits.
 ///   A heap string comes back with its bits unchanged, as before.
+/// - `true`, `false`, `null` and `undefined` are [`primitive_word_box`].
 ///
 /// Everything else — including every arm that can run user code — is
 /// `js_string_coerce` itself.
@@ -798,12 +825,12 @@ pub extern "C" fn js_string_coerce_box(value: f64) -> f64 {
     if jsval.is_any_string() {
         return value;
     }
-    box_heap_string(js_string_coerce(value))
+    primitive_word_box(jsval).unwrap_or_else(|| box_heap_string(js_string_coerce(value)))
 }
 
 crate::cteval!(pure);
 /// NaN-box-returning twin of [`js_template_string_coerce`] — the
-/// `` `${x}` `` substitution lowering (#10762). Same two short-circuits as
+/// `` `${x}` `` substitution lowering (#10762). Same short-circuits as
 /// [`js_string_coerce_box`]; neither admits a Symbol, which is a `POINTER_TAG`
 /// value and so still reaches the rejecting `js_template_string_coerce`.
 #[unsafe(no_mangle)]
@@ -815,7 +842,7 @@ pub extern "C" fn js_template_string_coerce_box(value: f64) -> f64 {
     if jsval.is_any_string() {
         return value;
     }
-    box_heap_string(js_template_string_coerce(value))
+    primitive_word_box(jsval).unwrap_or_else(|| box_heap_string(js_template_string_coerce(value)))
 }
 
 /// True when [`js_string_coerce`] provably neither allocates nor calls back

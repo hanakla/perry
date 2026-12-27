@@ -860,13 +860,19 @@ fn literal_parts_get_no_symbol_check_and_the_value_part_is_tested_inline() {
         ir.contains(", 32767") && ir.contains(", 32761"),
         "string/SSO tag tests missing:\n{ir}"
     );
-    // Literals travel as the address of their image-resident text + lengths.
-    assert_eq!(
-        ir.matches(
-            "ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_"
-        )
-        .count(),
-        2,
+    // Literals travel as constants: the text as a little-endian word + length.
+    let call = ir
+        .lines()
+        .find(|line| line.contains("call double @js_string_concat_parts_short_3("))
+        .expect(&ir);
+    let word = |text: &str| {
+        text.bytes()
+            .rev()
+            .fold(0u64, |word, byte| (word << 8) | u64::from(byte))
+    };
+    assert!(
+        call.contains(&format!("(i64 {}, i64 5, i64 %", word("item-")))
+            && call.ends_with(&format!(", i64 -1, i64 {}, i64 1)", word(";"))),
         "both literals are passed as constant data:\n{ir}"
     );
     // The literals are still lowered in source position (pool interning order
@@ -907,6 +913,36 @@ fn an_operand_that_cannot_be_a_symbol_carries_no_check_at_all() {
         1,
         "only `n` needs the check:\n{ir}"
     );
+}
+
+#[test]
+fn a_literal_longer_than_a_word_goes_through_the_parts_buffer() {
+    // A register holds eight ASCII bytes: a longer literal would lose its end,
+    // and a non-ASCII one its UTF-16 length.
+    for (text, entry) in [
+        ("12345678", "@js_string_concat_parts_short_3("),
+        ("123456789", "@js_string_concat_parts_3("),
+        ("é", "@js_string_concat_parts_3("),
+    ] {
+        let ir = ir(
+            vec![param(1, "v", Type::Any)],
+            add(
+                add(Expr::String("<".to_string()), Expr::LocalGet(1)),
+                Expr::String(text.to_string()),
+            ),
+        );
+        assert!(ir.contains(&format!("call double {entry}")), "{text}\n{ir}");
+        // The buffer holds the address of a literal's image-resident text.
+        let addresses = if entry.contains("short") { 0 } else { 2 };
+        assert_eq!(
+            ir.matches(
+                "ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_"
+            )
+            .count(),
+            addresses,
+            "{text}\n{ir}"
+        );
+    }
 }
 
 #[test]

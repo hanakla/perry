@@ -200,6 +200,15 @@ fn coercion_box_twins_match_their_pointer_originals_on_other_primitives() {
             value.to_bits()
         );
     }
+    // `null`, `true` and `false` allocate nothing.
+    for value in &values[1..4] {
+        for boxed in [
+            crate::builtins::js_string_coerce_box(*value),
+            crate::builtins::js_template_string_coerce_box(*value),
+        ] {
+            assert!(JSValue::from_bits(boxed.to_bits()).is_short_string());
+        }
+    }
     // `.toString()` on a non-nullish primitive.
     for value in [values[2], values[4], values[5]] {
         assert_eq!(
