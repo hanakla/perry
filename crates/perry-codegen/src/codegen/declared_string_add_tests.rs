@@ -455,6 +455,68 @@ fn a_self_append_chain_converts_each_operand_before_the_next() {
     );
 }
 
+/// `s = s + "[" + a + String(b)` in a loop, the three `+` at offset 10.
+fn append_with_facts(plain: &[((u32, u8, u8), u8)]) -> String {
+    let add_at = |left, right| match add(left, right) {
+        Expr::Binary {
+            op, left, right, ..
+        } => Expr::Binary {
+            op,
+            left,
+            right,
+            byte_offset: 10,
+        },
+        other => other,
+    };
+    let value = add_at(
+        add_at(
+            add_at(Expr::LocalGet(1), Expr::String("[".to_string())),
+            Expr::LocalGet(2),
+        ),
+        Expr::StringCoerce(Box::new(Expr::LocalGet(3))),
+    );
+    let module = module_with(probe_fn_with_body(
+        vec![
+            str_param(),
+            param(2, "a", Type::Any),
+            param(3, "b", Type::Any),
+        ],
+        vec![
+            Stmt::While {
+                condition: Expr::Bool(false),
+                body: vec![Stmt::Expr(Expr::LocalSet(1, Box::new(value)))],
+            },
+            Stmt::Return(Some(Expr::LocalGet(1)), 0),
+        ],
+    ));
+    let mut opts = ir_opts();
+    opts.program_facts.elision = std::sync::Arc::new(crate::ElisionFacts {
+        plain_operands: plain.iter().copied().collect(),
+        ..Default::default()
+    });
+    String::from_utf8(compile_module(&module, opts).unwrap()).expect("LLVM IR is UTF-8")
+}
+
+#[test]
+fn an_operand_that_the_facts_call_plain_is_not_converted() {
+    let conversions = |plain: &[((u32, u8, u8), u8)]| {
+        let ir = append_with_facts(plain);
+        assert!(ir.contains("call double @js_string_append_chain("), "{ir}");
+        ir.matches("call double @js_to_primitive_default_for_add(")
+            .count()
+    };
+    // `s` and `a`; each site names its own operands.
+    assert_eq!(conversions(&[]), 2);
+    assert_eq!(conversions(&[((10, 0, 1), 2)]), 1);
+    assert_eq!(conversions(&[((10, 0, 0), 1)]), 1);
+    assert_eq!(conversions(&[((10, 0, 0), 1), ((10, 0, 1), 2)]), 0);
+    // The other side, the other nest and another offset are other operands.
+    assert_eq!(
+        conversions(&[((10, 0, 1), 1), ((10, 0, 2), 2), ((11, 0, 1), 2)]),
+        2
+    );
+}
+
 #[test]
 fn string_concat_method_fuses_four_arguments_into_one_chain_call() {
     let ir = ir(

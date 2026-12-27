@@ -124,7 +124,7 @@ pub(crate) fn witness(ctx: &mut FnCtx<'_>, e: &Expr) {
 /// The key of a `+`, `-` or `*` site (wpfacts `zero_absorbs::key`, the same
 /// computation): its byte offset, the operator (`+` 0, `-` 1, `*` 2) and the
 /// directly left-nested `Binary`s that start at the same offset.
-fn absorb_key(e: &Expr) -> Option<(u32, u8, u8)> {
+pub(crate) fn binary_site_key(e: &Expr) -> Option<(u32, u8, u8)> {
     let Expr::Binary {
         op, byte_offset, ..
     } = e
@@ -214,7 +214,7 @@ pub(crate) fn enter(ctx: &FnCtx<'_>, e: &Expr) -> Option<Pending> {
     let Expr::Binary { left, right, .. } = e else {
         return None;
     };
-    let key = absorb_key(e)?;
+    let key = binary_site_key(e)?;
     let mask = *ctx.wpfacts.zero_absorbs.get(&key)?;
     let (l, r) = (
         left.as_ref() as *const Expr as usize,
@@ -258,7 +258,7 @@ pub(crate) fn absorb_int(ctx: &mut FnCtx<'_>, e: &Expr, ty: LlvmType, l: &str, r
     if !super::enabled() || ctx.wpfacts.zero_absorbs.is_empty() {
         return;
     }
-    let Some(key) = absorb_key(e) else {
+    let Some(key) = binary_site_key(e) else {
         return;
     };
     let Some(&mask) = ctx.wpfacts.zero_absorbs.get(&key) else {

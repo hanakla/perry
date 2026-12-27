@@ -120,7 +120,7 @@ impl<'a> Gen<'a> {
                         self.range_rule(rop, l, Some(rv), out);
                     }
                 }
-                if self.m.zs_record {
+                if self.m.zs_record || matches!(op, perry_hir::BinaryOp::Add) {
                     if let Some(key) = crate::zero_absorbs::key(e) {
                         self.binary_sites.push(crate::zero_absorbs::BinarySite {
                             module: mi as u32,

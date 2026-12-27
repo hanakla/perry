@@ -9,6 +9,7 @@
 
 use std::cell::RefCell;
 
+use super::ChainPart;
 use perry_hir::Expr;
 
 thread_local! {
@@ -24,12 +25,13 @@ fn address(e: &Expr) -> usize {
 
 /// Run `lower`, the lowering of the chain operands `parts`, with each operand
 /// that is a `ToString` coercion marked.
-pub(crate) fn with_chain_operands<T>(parts: &[&Expr], lower: impl FnOnce() -> T) -> T {
+pub(crate) fn with_chain_operands<T>(parts: &[ChainPart<'_>], lower: impl FnOnce() -> T) -> T {
     let depth = CHAIN_COERCIONS.with_borrow_mut(|marks| {
         let depth = marks.len();
         marks.extend(
             parts
                 .iter()
+                .map(|part| part.expr)
                 .filter(|e| matches!(e, Expr::StringCoerce(_) | Expr::TemplateStringCoerce(_)))
                 .map(|e| address(e)),
         );

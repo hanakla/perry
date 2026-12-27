@@ -8,8 +8,8 @@ use anyhow::Result;
 use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp};
 
 use crate::lower_string_concat::{
-    chain_fold_is_sound, flatten_string_add_chain, lower_string_concat, lower_string_concat_chain,
-    lower_string_pair,
+    add_operands, chain_fold_is_sound, flatten_string_add_chain, lower_string_concat,
+    lower_string_concat_chain, lower_string_pair,
 };
 use crate::native_value::{
     BufferAccessMode, LoweredValue, MaterializationReason,
@@ -1606,7 +1606,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // A chain of three or more operands becomes one string at once.
                 // Each `+` in it has a proven string on one side.
                 if l_is_str || r_is_str {
-                    if let Some(parts) = flatten_string_add_chain(ctx, left, right) {
+                    if let Some(parts) = flatten_string_add_chain(ctx, expr) {
                         if parts.len() >= 3 && chain_fold_is_sound(ctx, &parts) {
                             return lower_string_concat_chain(ctx, &parts);
                         }
@@ -1638,8 +1638,8 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     return super::facts_string::lower_concat(ctx, left, right);
                 }
                 if l_is_str || r_is_str {
-                    if chain_fold_is_sound(ctx, &[left, right]) {
-                        return lower_string_pair(ctx, left, right);
+                    if chain_fold_is_sound(ctx, &add_operands(ctx, expr, [left, right])) {
+                        return lower_string_pair(ctx, expr, left, right);
                     }
                     return lower_rooted_dynamic_binary(ctx, "js_string_concat_box", left, right);
                 }

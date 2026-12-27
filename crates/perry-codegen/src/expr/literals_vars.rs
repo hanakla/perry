@@ -913,13 +913,12 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                 if let Expr::Binary {
                     op: BinaryOp::Add,
                     left,
-                    right,
                     ..
                 } = value.as_ref()
                 {
                     if let Expr::LocalGet(left_id) = left.as_ref() {
                         if left_id == id {
-                            let v = lower_string_self_append(ctx, *id, right)?;
+                            let v = lower_string_self_append(ctx, *id, value)?;
                             emit_shadow_slot_update_for_expr(ctx, *id, &v, value);
                             super::record_native_arena_owner_assignment(ctx, *id, value.as_ref());
                             mark_used_append_value(ctx, &v, value_discarded);
@@ -937,20 +936,16 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                         .iter()
                         .any(|(continue_label, _, _)| !continue_label.is_empty());
                     let accumulator_parts = if in_loop {
-                        flatten_string_add_chain(ctx, left, right).filter(|parts| {
+                        flatten_string_add_chain(ctx, value).filter(|parts| {
                             parts.len() >= 3
-                                && matches!(parts[0], Expr::LocalGet(left_id) if left_id == id)
+                                && matches!(parts[0].expr, Expr::LocalGet(left_id) if left_id == id)
                         })
                     } else {
                         None
                     };
                     if let Some(parts) = accumulator_parts {
-                        let v = lower_string_append_parts(
-                            ctx,
-                            *id,
-                            &parts[1..],
-                            AppendOrder::LeftFirst,
-                        )?;
+                        let v =
+                            lower_string_append_parts(ctx, *id, &parts, AppendOrder::LeftFirst)?;
                         emit_shadow_slot_update_for_expr(ctx, *id, &v, value);
                         super::record_native_arena_owner_assignment(ctx, *id, value.as_ref());
                         mark_used_append_value(ctx, &v, value_discarded);

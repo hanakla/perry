@@ -64,6 +64,9 @@ pub(crate) enum Fact {
     WideKey,
     /// A call's result kinds (wpfacts `call_kinds`): a string operand.
     CallKinds,
+    /// An operand of `+` is never an object nor a Symbol (wpfacts
+    /// `plain_operands`): it needs no conversion.
+    PlainOperand,
     /// A local or a field holds only Booleans (wpfacts `booleans`).
     AwaitSite,
     Boolean,
@@ -161,6 +164,7 @@ impl Fact {
             Self::KeySign => "key sign",
             Self::WideKey => "wide key",
             Self::CallKinds => "call kinds",
+            Self::PlainOperand => "plain operand",
             Self::AwaitSite => "awaitsite",
             Self::Boolean => "boolean",
             Self::TypeofSet => "typeof set",

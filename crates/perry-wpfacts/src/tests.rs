@@ -392,6 +392,7 @@ mod ownabs1;
 mod parent_value;
 mod path_copy;
 mod pfx_head;
+mod plain_operands;
 mod plain_run_ctx;
 mod plus_string;
 mod predicate_operands;
