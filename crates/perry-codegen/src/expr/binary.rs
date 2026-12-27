@@ -1623,15 +1623,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 let l_is_str = crate::type_analysis::is_definitely_string_expr(ctx, left);
                 let r_is_str = crate::type_analysis::is_definitely_string_expr(ctx, right);
 
-                // N-way string concat fold (v0.5.771): when this is a
-                // chain of `a + b + c + ...` where every Add node has at
-                // least one statically-string operand, flatten the entire
-                // left-spine and emit a single `js_string_concat_parts`
-                // call. Saves N-1 intermediate StringHeader allocations
-                // per row in mixed-type CSV / log-line / template
-                // patterns. Only fires for chains of 3+ parts; smaller
-                // shapes go through the existing pairwise paths.
-                if l_is_str && r_is_str {
+                // A chain of three or more operands becomes one string at once.
+                // Each `+` in it has a proven string on one side.
+                if l_is_str || r_is_str {
                     if let Some(parts) = flatten_string_add_chain(ctx, left, right) {
                         if parts.len() >= 3 && chain_fold_is_sound(ctx, &parts) {
                             return lower_string_concat_chain(ctx, &parts);
