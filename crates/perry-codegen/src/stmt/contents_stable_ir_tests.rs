@@ -66,18 +66,19 @@ fn a_literal_local_nothing_writes_keeps_its_contents_proof() {
     );
 }
 
-/// `map.set(names[0], 1)` behind `writes`: whether the key goes to the runtime
+/// `map.set(a[1], 1)` behind `writes`: whether the key goes to the runtime
 /// as a string that nothing checks.
 fn key_is_a_proven_string(writes: &str) -> bool {
     let ir = compile(&format!(
         r#"
-        function wide(list: (string | object)[]): void {{ list[1] = {{}}; }}
+        const item: any = {{}};
+        function wide(list: (string | object)[], at: number): void {{ list[at] = item; }}
         function read(list: readonly string[]): number {{ return list.length; }}
         function keys(): number {{
-            const names: string[] = ["a", "b"];
+            const a: string[] = ["a", "b", "c"];
             const map = new Map<string, number>();
             {writes}
-            map.set(names[0], 1);
+            map.set(a[1], 1);
             return map.size;
         }}
         console.log(keys(), wide, read);
@@ -91,13 +92,26 @@ fn key_is_a_proven_string(writes: &str) -> bool {
 #[test]
 fn an_array_that_is_written_loses_the_proof_of_its_elements() {
     assert!(key_is_a_proven_string(""));
-    assert!(key_is_a_proven_string("read(names);"));
+    assert!(key_is_a_proven_string("read(a);"));
     for writes in [
-        "wide(names);",
-        "(names as any)[1] = {};",
-        "names.push(\"c\");",
-        "const other: any = names; other[0] = {};",
-        "Object.defineProperty(names, 0, { get: () => ({}) });",
+        r#"(a as any).push(item);"#,
+        r#"(a as any).unshift(item);"#,
+        r#"(a as any).splice(1, 1, item);"#,
+        r#"(a as any).fill(item, 1);"#,
+        r#"wide(a, 2); a.copyWithin(0, 2);"#,
+        r#"wide(a, 0); a.reverse();"#,
+        r#"wide(a, 1); a.sort((x) => (typeof x === "object" ? -1 : 1));"#,
+        r#"[, (a as any)[1]] = [0, item];"#,
+        r#"({ x: (a as any)[1] } = { x: item });"#,
+        r#"for ((a as any)[1] of [item]) break;"#,
+        r#"Object.assign(a, { 1: item });"#,
+        r#"Object.defineProperty(a, 1, { get: () => item });"#,
+        r#"Reflect.set(a, 1, item);"#,
+        r#"a.forEach((_, i, self) => { if (i === 1) (self as any)[i] = item; });"#,
+        r#"const put = (): void => { (a as any)[1] = item; }; put();"#,
+        r#"const holder = { a }; (holder.a as any)[1] = item;"#,
+        r#"const other: any = a; other[1] = item;"#,
+        r#"wide(a, 1);"#,
     ] {
         assert!(!key_is_a_proven_string(writes), "{writes}");
     }
