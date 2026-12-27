@@ -291,6 +291,10 @@ unsafe fn prepare(recv: f64, method_id: i64) -> f64 {
             match own {
                 Some(value) => value,
                 None if cell_chain_has_accessor(recv, kind, name) => spec_get(recv, name),
+                // The dispatcher would read a prototype that the arguments wrote.
+                None if kind.is_some_and(crate::gc::is_typed_array_type) => {
+                    super::typed_array_chain::read_declared_method(recv, name).unwrap_or(direct)
+                }
                 None => direct,
             }
         }

@@ -1952,8 +1952,8 @@ pub unsafe extern "C-unwind" fn js_bm_lookup(
                 (families & FAMILY_MAP != 0 && weak_ok(recv, WEAKMAP))
                     || (families & FAMILY_SET != 0 && weak_ok(recv, WEAKSET))
             }
-            t if is_byte_view_receiver_type(t) => {
-                families & FAMILY_BYTES != 0 && byte_view_ok(recv)
+            t if is_byte_view_receiver_type(t) && families & FAMILY_BYTES != 0 => {
+                return super::method_call::js_method_prepare(recv, method_id);
             }
             _ => false,
         };

@@ -193,6 +193,41 @@ fn written_undeclared_names_decline() {
     });
 }
 
+/// Past the direct call, the by-name dispatcher calls what a written chain
+/// holds, a key the realm does not declare changes nothing, and the lookup half
+/// of a split call hands back the method it read.
+#[test]
+fn a_written_chain_is_read_where_the_call_reads_its_method() {
+    in_realm(|| {
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let fill = scope.root_nanbox_f64(key("fill"));
+        let lookup = |recv: f64| unsafe {
+            let id = fill.get_nanbox_f64().to_bits() as i64;
+            crate::object::method_call::js_method_prepare(recv, id).to_bits()
+        };
+        let by_name = |recv: f64| unsafe {
+            let args = [1.0];
+            crate::object::js_native_call_method(recv, c"fill".as_ptr().cast(), 4, args.as_ptr(), 1)
+        };
+        let cells = [uint8(4), uint32(4.0)].map(|recv| scope.root_nanbox_f64(recv));
+        for name in ["Uint8Array", "Uint32Array"] {
+            builtin_prototype_value(name);
+        }
+        let calls = |held: &str| {
+            for recv in cells.iter().map(|cell| cell.get_nanbox_f64()) {
+                // `fill` returns its receiver, a `slice` does not.
+                assert_eq!(by_name(recv).to_bits() == recv.to_bits(), held == "fill");
+                assert_eq!(lookup(recv), get(typed_array_proto(), held).to_bits());
+            }
+        };
+        calls("fill");
+        set(typed_array_proto(), "extra", 1.0);
+        calls("fill");
+        replace(typed_array_proto());
+        calls("slice");
+    });
+}
+
 /// An own key and a `[[Prototype]]` of its own both live in the cell's bag: a
 /// subclass instance is a cell born with the latter
 /// (OrdinaryCreateFromConstructor).

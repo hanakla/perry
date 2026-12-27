@@ -1,0 +1,1 @@
+A method call on a typed array now runs the method that the program wrote on `%TypedArray%.prototype` or on the prototype of its kind, such as a replaced `subarray` or `set` on a `Uint8Array`, and reads it before the arguments.
