@@ -985,37 +985,39 @@ fn pointer_store_into_numeric_array_keeps_layout_note_and_barrier() {
     );
 
     let ir = ir_for(module);
-    let inbounds_ir = block_between(&ir, "\nidxset.inbounds.", "\nidxset.check_cap.");
 
-    // #9237: the layout note took the same treatment #7715 gave the barrier
-    // below — it now sits behind a live test of the stored value (and of the
-    // slot's previous value, since a pointer overwritten by a scalar is still a
-    // transition the runtime must see), rather than inline in `idxset.inbounds`.
-    // So this follows the EDGE too: the arm must branch into the gate, and the
-    // gate must still hold the note. Asserting only that the call exists
-    // somewhere would pass even if this arm stopped reaching it.
-    // The arm first settles the element kind (arrayread S2: the F64 bits
-    // are cleared BEFORE a non-Number is written), then continues in
-    // `idxset.inbounds.kind.done`, which is where it branches into the gate.
-    let kind_done_ir = block_between(
-        &ir,
-        "\nidxset.inbounds.kind.done.",
-        "\nidxset.inbounds.gc_bookkeeping.",
-    );
+    // The layout note sits behind a live test of the stored value and of the
+    // slot's previous value (a pointer overwritten by a scalar is still a
+    // transition the runtime must see), rather than inline in
+    // `idxset.inbounds`. So this follows the EDGE too: the arm must branch
+    // into the note block, and that block must still hold the note. Asserting
+    // only that the call exists somewhere would pass even if this arm stopped
+    // reaching it.
     assert!(
-        inbounds_ir.contains("label %idxset.inbounds.kind.done.")
-            && kind_done_ir.contains("label %idxset.inbounds.gc_bookkeeping."),
-        "the in-bounds arm no longer branches into the #9237 pointer gate, so a \
-         pointer store here reaches no layout note at all:\n{inbounds_ir}\n{kind_done_ir}"
+        ir.contains("label %idxset.inbounds.laynote."),
+        "the in-bounds arm no longer branches into the layout note gate, so a \
+         pointer store here reaches no layout note at all:\n{ir}"
     );
     let note_gate_ir = block_between(
         &ir,
-        "\nidxset.inbounds.gc_bookkeeping.",
-        "\nidxset.inbounds.gc_bookkeeping.done.",
+        "\nidxset.inbounds.laynote.",
+        "\nidxset.inbounds.laynote.done.",
     );
     assert!(
         note_gate_ir.contains("call void @js_gc_note_slot_layout"),
         "pointer stores into statically numeric arrays must update slot layout:\n{note_gate_ir}"
+    );
+    // A store that leaves the slot's pointer classification unchanged goes
+    // around the note: it is called from the note block only.
+    assert!(
+        ir.contains("label %idxset.inbounds.laynote.unchanged.")
+            && ir
+                .matches("call void @js_gc_note_slot_layout_aware")
+                .count()
+                == note_gate_ir
+                    .matches("call void @js_gc_note_slot_layout_aware")
+                    .count(),
+        "the in-bounds arm calls the layout note outside its gate:\n{ir}"
     );
     // #7715: the barrier still exists and is still reached from this arm, but
     // it now sits in its own block behind a live test of the stored value (and
@@ -1028,7 +1030,7 @@ fn pointer_store_into_numeric_array_keeps_layout_note_and_barrier() {
     // `idxset.inbounds.` and `idxset.check_cap.`: #9237 inserted the pointer and
     // raw-f64 gates into this arm's chain, and their blocks are emitted after
     // `check_cap`, so a region-slice of the IR no longer contains the branch even
-    // though the arm still reaches it (`inbounds` → `gc_bookkeeping` →
+    // though the arm still reaches it (`inbounds` → `laynote` →
     // `numnote` → `barrier.maybe` → `barrier`). The label is named for this arm
     // and no other arm emits it, so a branch to it is still evidence that THIS
     // arm reaches the barrier — which is what the assertion is for.

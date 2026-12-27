@@ -3,11 +3,11 @@
 
 use anyhow::{anyhow, Result};
 
-use super::write_barrier::emit_append_layout_note_gated;
+use super::write_barrier::{emit_append_layout_note_gated, emit_array_element_layout_note_gated};
 use super::{
-    emit_jsvalue_slot_store_on_block, emit_scalar_aware_store_gated_on_pointerness,
-    emit_write_barrier_slot_on_block, emit_write_barrier_slot_value_and_generation_tested,
-    nanbox_pointer_inline, raw_f64_layout_fact, FnCtx,
+    emit_jsvalue_slot_store_on_block, emit_write_barrier_slot_on_block,
+    emit_write_barrier_slot_value_and_generation_tested, nanbox_pointer_inline,
+    raw_f64_layout_fact, FnCtx,
 };
 use crate::block::LlBlock;
 use crate::nanbox::POINTER_MASK_I64;
@@ -585,20 +585,28 @@ pub(crate) fn lower_index_set_fast(
             );
         }
     }
-    if let Some((element_addr, element_ptr)) = inbounds_overwrite {
-        let value_bits = emit_scalar_aware_store_gated_on_pointerness(
-            ctx,
-            &element_ptr,
-            &stored_value,
-            &arr_handle,
-            &idx_i32,
-            layout_note_needed,
-            &arr_handle,
-            &element_addr,
-            false,
-            "idxset.inbounds",
-        );
-        let _ = (element_addr, value_bits);
+    if let Some((_, element_ptr)) = inbounds_overwrite {
+        if layout_note_needed {
+            let (value_bits, old_bits) = {
+                let blk = ctx.block();
+                (
+                    blk.bitcast_double_to_i64(&stored_value),
+                    blk.load(I64, &element_ptr),
+                )
+            };
+            emit_array_element_layout_note_gated(
+                ctx,
+                &arr_handle,
+                &idx_i32,
+                &value_bits,
+                &old_bits,
+                write_barrier_needed,
+                "idxset.inbounds",
+            );
+        }
+        // GC_STORE_AUDIT(BARRIERED): the barrier and the note ran above; an
+        // array proven pointer-free owes neither.
+        ctx.block().store(DOUBLE, &stored_value, &element_ptr);
     }
     {
         // Both guard tiers decline descriptor-bearing arrays, and the slot is
