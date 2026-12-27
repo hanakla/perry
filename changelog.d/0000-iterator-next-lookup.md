@@ -1,0 +1,1 @@
+Opening an iterator reads its `next` through the property probe that compiled code uses, for iterators written in JavaScript, generators and built-in iterators alike. An iterator of a class no longer throws `value is not a function` when the program assigns `next` on another instance of that class.
