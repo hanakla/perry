@@ -66,53 +66,57 @@ fn a_literal_local_nothing_writes_keeps_its_contents_proof() {
     );
 }
 
-/// `map.set(a[1], 1)` behind `writes`: whether the key goes to the runtime
-/// as a string that nothing checks.
-fn key_is_a_proven_string(writes: &str) -> bool {
+/// Whether `"[" + <read> + "]"` joins the read as a proven string. Anything
+/// else is added by the runtime, which looks at the value.
+fn joins_as_a_proven_string(read: &str) -> bool {
     let ir = compile(&format!(
         r#"
         const item: any = {{}};
         function wide(list: (string | object)[], at: number): void {{ list[at] = item; }}
-        function read(list: readonly string[]): number {{ return list.length; }}
-        function keys(): number {{
-            const a: string[] = ["a", "b", "c"];
-            const map = new Map<string, number>();
-            {writes}
-            map.set(a[1], 1);
-            return map.size;
+        function pick(list: string[], at: number): string {{ return list[at]; }}
+        function text(at: number): string {{
+            const names: string[] = ["a", "b"];
+            const rows: string[][] = [["a"], ["b"]];
+            const local: string = "a";
+            {read}
         }}
-        console.log(keys(), wide, read);
+        console.log(text(1), wide, pick);
         "#
     ));
-    let keys = body(&ir, "keys");
-    assert!(keys.contains("@js_map_set"), "{keys}");
-    keys.contains("@js_map_set_string_")
+    !body(&ir, "text").contains("@js_dynamic_string_or_number_add(")
 }
 
 #[test]
-fn an_array_that_is_written_loses_the_proof_of_its_elements() {
-    assert!(key_is_a_proven_string(""));
-    assert!(key_is_a_proven_string("read(a);"));
-    for writes in [
-        r#"(a as any).push(item);"#,
-        r#"(a as any).unshift(item);"#,
-        r#"(a as any).splice(1, 1, item);"#,
-        r#"(a as any).fill(item, 1);"#,
-        r#"wide(a, 2); a.copyWithin(0, 2);"#,
-        r#"wide(a, 0); a.reverse();"#,
-        r#"wide(a, 1); a.sort((x) => (typeof x === "object" ? -1 : 1));"#,
-        r#"[, (a as any)[1]] = [0, item];"#,
-        r#"({ x: (a as any)[1] } = { x: item });"#,
-        r#"for ((a as any)[1] of [item]) break;"#,
-        r#"Object.assign(a, { 1: item });"#,
-        r#"Object.defineProperty(a, 1, { get: () => item });"#,
-        r#"Reflect.set(a, 1, item);"#,
-        r#"a.forEach((_, i, self) => { if (i === 1) (self as any)[i] = item; });"#,
-        r#"const put = (): void => { (a as any)[1] = item; }; put();"#,
-        r#"const holder = { a }; (holder.a as any)[1] = item;"#,
-        r#"const other: any = a; other[1] = item;"#,
-        r#"wide(a, 1);"#,
+fn an_array_element_is_no_proven_string() {
+    assert!(joins_as_a_proven_string(r#"return "[" + local + "]";"#));
+    for read in [
+        r#"return "[" + names[1] + "]";"#,
+        r#"return "[" + names[at] + "]";"#,
+        r#"return "[" + rows[1][0] + "]";"#,
+        r#"wide(names, 1); return "[" + names[1] + "]";"#,
+        r#"const name = names[at]; return "[" + name + "]";"#,
+        r#"const name = pick(names, at); return "[" + name + "]";"#,
     ] {
-        assert!(!key_is_a_proven_string(writes), "{writes}");
+        assert!(!joins_as_a_proven_string(read), "{read}");
     }
+}
+
+#[test]
+fn a_written_array_is_checked_at_the_entry_of_a_callee() {
+    let ir = compile(
+        r#"
+        function wide(list: (string | object)[]): void { list[1] = {}; }
+        function total(list: string[]): number {
+            let sum = 0;
+            for (let i = 0; i < list.length; i++) sum += list[i].length;
+            return sum;
+        }
+        function untouched(): number { const a: string[] = ["a", "b"]; return total(a) + total(a); }
+        function written(): number { const a: string[] = ["a", "b"]; wide(a); return total(a) + total(a); }
+        console.log(untouched(), written());
+        "#,
+    );
+    let skips_the_check = |name| body(&ir, name).contains("total$spec_b(");
+    assert!(skips_the_check("untouched"), "{ir}");
+    assert!(!skips_the_check("written"), "{ir}");
 }

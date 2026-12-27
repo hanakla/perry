@@ -663,6 +663,40 @@ pub(crate) fn guarded_discriminant_branch_proofs(
     (then_proof.is_some() || else_proof.is_some()).then_some((id, then_proof, else_proof))
 }
 
+/// The proven type of the array element `object[index]`, when there is one:
+/// the read is `undefined` at a hole and past the end.
+fn guarded_element_type(
+    ctx: &FnCtx<'_>,
+    object: &Expr,
+    index: &Expr,
+) -> Option<perry_hir::types::Type> {
+    use perry_hir::types::Type;
+    match normalize_guard_type(ctx, &guarded_owner_type(ctx, object)?) {
+        Type::Array(element) => Some(*element),
+        Type::Tuple(elements) if !elements.is_empty() => match index {
+            Expr::Integer(index) => elements.get(usize::try_from(*index).ok()?).cloned(),
+            _ if elements.windows(2).all(|pair| pair[0] == pair[1]) => elements.first().cloned(),
+            _ => None,
+        },
+        Type::Generic { base, type_args } if base == "Array" && type_args.len() == 1 => {
+            type_args.into_iter().next()
+        }
+        _ => None,
+    }
+}
+
+/// The proven type of `expr` where a property or an element of it is read.
+/// An absent element throws there, so its type needs no proof of presence.
+fn guarded_owner_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hir::types::Type> {
+    match expr {
+        Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
+            guarded_element_type(ctx, object, index)
+        }
+        _ => guarded_path_type(ctx, expr),
+    }
+}
+
+/// The type every value of `expr` has, proven by its construction.
 pub(crate) fn guarded_path_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hir::types::Type> {
     use perry_hir::types::{ObjectType, PropertyInfo, Type};
     match expr {
@@ -670,25 +704,13 @@ pub(crate) fn guarded_path_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hi
         Expr::PropertyGet {
             object, property, ..
         } => {
-            let owner = guarded_path_type(ctx, object)?;
+            let owner = guarded_owner_type(ctx, object)?;
             guarded_property_type(ctx, &owner, property, 0)
         }
         Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
-            let owner = normalize_guard_type(ctx, &guarded_path_type(ctx, object)?);
-            match owner {
-                Type::Array(element) => Some(*element),
-                Type::Tuple(elements) if !elements.is_empty() => match index.as_ref() {
-                    Expr::Integer(index) => elements.get(usize::try_from(*index).ok()?).cloned(),
-                    _ if elements.windows(2).all(|pair| pair[0] == pair[1]) => {
-                        elements.first().cloned()
-                    }
-                    _ => None,
-                },
-                Type::Generic { base, type_args } if base == "Array" && type_args.len() == 1 => {
-                    type_args.into_iter().next()
-                }
-                _ => None,
-            }
+            let owner = normalize_guard_type(ctx, &guarded_owner_type(ctx, object)?);
+            let present = matches!((&owner, index.as_ref()), (Type::Tuple(_), Expr::Integer(_)));
+            present.then(|| guarded_element_type(ctx, object, index))?
         }
         Expr::Array(elements, _) => {
             if elements.is_empty() {
@@ -780,11 +802,19 @@ fn guarded_argument_proves(
     expr: &Expr,
     expected: &perry_hir::types::Type,
 ) -> bool {
+    use perry_hir::types::Type;
     let actual = guarded_path_type(ctx, expr);
     let Some(actual) = actual else {
         return false;
     };
     let actual = normalize_guard_type(ctx, &actual);
+    // A local keeps the element type its Array was born with. Only an Array
+    // nothing writes still holds such elements here.
+    if matches!(expr, Expr::LocalGet(id) if !ctx.contents_stable_bindings.contains(id))
+        && matches!(&actual, Type::Array(_) | Type::Generic { .. })
+    {
+        return false;
+    }
     let expected = normalize_guard_type(ctx, expected);
     guarded_type_assignable(ctx, &actual, &expected, 0)
 }
