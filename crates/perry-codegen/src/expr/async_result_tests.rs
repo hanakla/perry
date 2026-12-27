@@ -2,8 +2,10 @@
 //! only for a proven Number, the JS value for everything else.
 use crate::expr::class_field_barrier_tests::ir_opts;
 
-const RAW: &str = "call double @js_iter_result_set_f64(";
-const VALUE: &str = "call double @js_iter_result_set(";
+const RAW: &str = " double @js_iter_result_set_f64(double ";
+/// A computed value; the constants are the `undefined` of a bare completion
+/// and the operand of `await null`.
+const VALUE: &str = " double @js_iter_result_set(double %";
 
 /// The IR of a module whose async function `f(a, i)` returns `result`.
 fn ir(result: &str) -> String {
@@ -41,13 +43,14 @@ fn an_element_read_that_may_miss_settles_as_its_js_value() {
 fn a_proven_number_settles_as_a_raw_double_with_no_conversion() {
     for result in ["Math.sqrt(i)", "1.5"] {
         let ir = ir(result);
-        let at = ir
-            .find(RAW)
+        let (_, stored) = ir
+            .split_once(RAW)
             .unwrap_or_else(|| panic!("{result} is a Number:\n{ir}"));
-        let before = ir[..at].lines().rev().nth(1).unwrap_or_default();
+        let value = &stored[..stored.find(',').expect("the done flag follows")];
         assert!(
-            !before.contains("@js_number_coerce"),
-            "{result} needs no ToNumber: {before}"
+            !ir.lines().any(|l| l.contains("@js_number_coerce(")
+                && l.trim_start().starts_with(&format!("{value} = "))),
+            "{result} is stored as it is, with no ToNumber:\n{ir}"
         );
     }
 }
