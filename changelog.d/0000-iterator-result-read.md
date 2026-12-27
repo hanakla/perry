@@ -1,0 +1,1 @@
+Stepping an iterator written in JavaScript reads `done` and `value` of each result through the property probe that compiled code uses, instead of a lookup by name. It covers array patterns, `for...of`, spread and the built-ins that consume an iterable.

@@ -111,18 +111,24 @@ pub unsafe extern "C-unwind" fn js_iterator_step_inner_result(result: f64, out: 
 unsafe fn step_from_result(result: f64, out: *mut f64) -> i32 {
     let scope = crate::gc::RuntimeHandleScope::new();
     let result = scope.root_nanbox_f64(crate::symbol::js_iterator_result_validate(result));
-    let field = |name: &[u8]| {
-        let key = crate::string::intern_ascii_literal(name);
+    // The member is an own data property of nearly every result: the read by
+    // key finds it in the shape at hand, whatever shape the last result had.
+    let field = |key: crate::runtime_state_key::NamedStateKey| {
+        use crate::object::field_get_set::runtime_read_site::object_receiver;
+        if let Some(object) = object_receiver(result.get_nanbox_f64()) {
+            return key.read_object(object);
+        }
+        let name = crate::string::static_key_atom(key.bytes);
         crate::object::js_object_get_field_by_name_f64(
             js_nanbox_get_pointer(result.get_nanbox_f64()) as *const ObjectHeader,
-            key,
+            name,
         )
     };
-    let done = crate::value::js_is_truthy(field(b"done")) != 0;
+    let done = crate::value::js_is_truthy(field(crate::runtime_state_key!(b"done"))) != 0;
     let value = if done || out.is_null() {
         f64::from_bits(TAG_UNDEFINED)
     } else {
-        field(b"value")
+        field(crate::runtime_state_key!(b"value"))
     };
     if !out.is_null() {
         // GC_STORE_AUDIT(STACK): publish to the caller's native frame slot after reentry.
