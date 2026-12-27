@@ -154,7 +154,8 @@ impl LoweringContext {
         } else {
             return access;
         };
-        Expr::Sequence(vec![read, access])
+        let _ = read;
+        access
     }
 
     pub(crate) fn is_local_immutable(&self, id: LocalId) -> bool {
