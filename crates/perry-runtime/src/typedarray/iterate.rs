@@ -109,7 +109,7 @@ impl<'s> CallbackLoop<'s> {
     }
 
     /// `cb(v, i, receiver)` with the callback's CURRENT address.
-    pub(super) fn call3(&self, site: &crate::closure::DirectCall3, v: f64, i: usize) -> f64 {
+    pub(super) fn call3(&self, v: f64, i: usize) -> f64 {
         #[cfg(feature = "native-host-objects")]
         if self.host_callbacks {
             return match crate::object::global_this::host_collection_intrinsics::invoke_callback(
@@ -121,7 +121,7 @@ impl<'s> CallbackLoop<'s> {
                 Err(e) => crate::exception::throw_open(e),
             };
         }
-        site.call(
+        crate::closure::js_closure_call3(
             self.current(),
             crate::closure::JsThis::from_f64(self.this_arg.get_nanbox_f64()),
             v,
@@ -131,13 +131,7 @@ impl<'s> CallbackLoop<'s> {
     }
 
     /// `cb(acc, v, i, receiver)` with the callback's CURRENT address.
-    pub(super) fn call4(
-        &self,
-        site: &crate::closure::DirectCall4,
-        acc: f64,
-        v: f64,
-        i: usize,
-    ) -> f64 {
+    pub(super) fn call4(&self, acc: f64, v: f64, i: usize) -> f64 {
         #[cfg(feature = "native-host-objects")]
         if self.host_callbacks {
             return match crate::object::global_this::host_collection_intrinsics::invoke_callback(
@@ -149,7 +143,7 @@ impl<'s> CallbackLoop<'s> {
                 Err(e) => crate::exception::throw_open(e),
             };
         }
-        site.call(
+        crate::closure::js_closure_call4(
             self.current(),
             crate::closure::JsThis::from_f64(self.this_arg.get_nanbox_f64()),
             acc,
@@ -186,10 +180,6 @@ pub(crate) fn typed_array_map_this(
         let len = crate::buffer::store::validated_length(ta as usize);
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::with_this(&scope, ta, callback, this_arg);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // 23.2.3.20 step 5: A is TypedArraySpeciesCreate(O, « len ») — BEFORE
         // the callback loop (so a throwing constructor/@@species getter aborts
         // before any callback runs).
@@ -202,7 +192,7 @@ pub(crate) fn typed_array_map_this(
         calls.keep(result);
         for i in 0..len {
             let v = load_at(ta, i);
-            let r = calls.call3(&cb_site, v, i);
+            let r = calls.call3(v, i);
             crate::typedarray_props::species_result_store(result_addr, i, r);
         }
         species::result_as_ptr(result)
@@ -234,10 +224,6 @@ pub(crate) fn typed_array_filter_this(
         let len = crate::buffer::store::validated_length(ta as usize);
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::with_this(&scope, ta, callback, this_arg);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // 23.2.3.10: the callback runs for every element FIRST (collecting the
         // kept values), THEN A = TypedArraySpeciesCreate(O, « captured »). The
         // @@species getter is therefore observed after all callbacks.
@@ -252,7 +238,7 @@ pub(crate) fn typed_array_filter_this(
             } else {
                 v.to_bits()
             };
-            let r = calls.call3(&cb_site, v, i);
+            let r = calls.call3(v, i);
             if crate::value::js_is_truthy(r) != 0 {
                 kept.push(bits);
             }
@@ -298,13 +284,9 @@ pub(crate) fn typed_array_every_this(
         let len = crate::buffer::store::validated_length(ta as usize);
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::with_this(&scope, ta, callback, this_arg);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         for i in 0..len {
             let v = load_at(ta, i);
-            let r = calls.call3(&cb_site, v, i);
+            let r = calls.call3(v, i);
             if crate::value::js_is_truthy(r) == 0 {
                 return f64::from_bits(crate::value::TAG_FALSE);
             }
@@ -336,13 +318,9 @@ pub(crate) fn typed_array_some_this(
         let len = crate::buffer::store::validated_length(ta as usize);
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::with_this(&scope, ta, callback, this_arg);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         for i in 0..len {
             let v = load_at(ta, i);
-            let r = calls.call3(&cb_site, v, i);
+            let r = calls.call3(v, i);
             if crate::value::js_is_truthy(r) != 0 {
                 return f64::from_bits(crate::value::TAG_TRUE);
             }
@@ -372,13 +350,9 @@ pub(crate) fn typed_array_for_each_this(
             let len = crate::buffer::store::validated_length(ta as usize);
             let scope = crate::gc::RuntimeHandleScope::new();
             let calls = CallbackLoop::with_this(&scope, ta, callback, this_arg);
-            // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-            // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-            // exactly one.
-            let cb_site = crate::closure::DirectCall3::resolve(callback);
             for i in 0..len {
                 let v = load_at(ta, i);
-                let _ = calls.call3(&cb_site, v, i);
+                let _ = calls.call3(v, i);
             }
         }
     }
@@ -408,15 +382,11 @@ pub(crate) fn typed_array_find_this(
         let len = crate::buffer::store::validated_length(ta as usize);
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::with_this(&scope, ta, callback, this_arg);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // A BigInt element is a fresh heap value the callback can move.
         let found = scope.root_nanbox_f64(f64::from_bits(crate::value::TAG_UNDEFINED));
         for i in 0..len {
             found.set_nanbox_f64(load_at(ta, i));
-            let r = calls.call3(&cb_site, found.get_nanbox_f64(), i);
+            let r = calls.call3(found.get_nanbox_f64(), i);
             if crate::value::js_is_truthy(r) != 0 {
                 return found.get_nanbox_f64();
             }
@@ -448,13 +418,9 @@ pub(crate) fn typed_array_find_index_this(
         let len = crate::buffer::store::validated_length(ta as usize);
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::with_this(&scope, ta, callback, this_arg);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         for i in 0..len {
             let v = load_at(ta, i);
-            let r = calls.call3(&cb_site, v, i);
+            let r = calls.call3(v, i);
             if crate::value::js_is_truthy(r) != 0 {
                 return i as f64;
             }
@@ -494,10 +460,6 @@ pub extern "C" fn js_typed_array_reduce(
         }
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::new(&scope, ta, callback);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall4::resolve(callback);
         let (accumulator, start_idx) = if has_initial != 0 {
             (initial, 0)
         } else {
@@ -511,7 +473,7 @@ pub extern "C" fn js_typed_array_reduce(
         let acc = scope.root_nanbox_f64(accumulator);
         for i in start_idx..len {
             let v = load_at(ta, i);
-            let next = calls.call4(&cb_site, acc.get_nanbox_f64(), v, i);
+            let next = calls.call4(acc.get_nanbox_f64(), v, i);
             acc.set_nanbox_f64(next);
         }
         acc.get_nanbox_f64()
@@ -546,10 +508,6 @@ pub extern "C" fn js_typed_array_reduce_right(
         }
         let scope = crate::gc::RuntimeHandleScope::new();
         let calls = CallbackLoop::new(&scope, ta, callback);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall4::resolve(callback);
         let (accumulator, start_idx) = if has_initial != 0 {
             (initial, len)
         } else {
@@ -564,7 +522,7 @@ pub extern "C" fn js_typed_array_reduce_right(
         if start_idx > 0 {
             for i in (0..start_idx).rev() {
                 let v = load_at(ta, i);
-                let next = calls.call4(&cb_site, acc.get_nanbox_f64(), v, i);
+                let next = calls.call4(acc.get_nanbox_f64(), v, i);
                 acc.set_nanbox_f64(next);
             }
         }

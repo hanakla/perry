@@ -34,7 +34,6 @@ fn generic_map_passes_this_index_and_original_receiver() {
     let values = [1.0, 2.0, 3.0];
     let arr = js_array_from_f64(values.as_ptr(), values.len() as u32);
     let callback = crate::closure::js_closure_alloc(&ENCODE, 0);
-    assert!(crate::closure::DirectCall3::resolve(callback).is_direct());
     let result = js_arraylike_map(
         crate::value::js_nanbox_pointer(arr as i64),
         crate::value::js_nanbox_pointer(callback as i64),
@@ -52,7 +51,6 @@ fn generic_reduce_and_reduce_right_use_four_argument_callback() {
     let values = [1.0, 2.0, 3.0];
     let arr = js_array_from_f64(values.as_ptr(), values.len() as u32);
     let callback = crate::closure::js_closure_alloc(&SUM, 0);
-    assert!(crate::closure::DirectCall4::resolve(callback).is_direct());
     let receiver = crate::value::js_nanbox_pointer(arr as i64);
     let callback = crate::value::js_nanbox_pointer(callback as i64);
     assert_eq!(js_arraylike_reduce(receiver, callback, 1, 10.0), 19.0);
@@ -73,7 +71,6 @@ fn generic_map_preserves_bound_callback_dispatch() {
         )
     };
     let bound_ptr = crate::value::js_nanbox_get_pointer(bound) as *const ClosureHeader;
-    assert!(!crate::closure::DirectCall3::resolve(bound_ptr).is_direct());
     let result = js_arraylike_map(crate::value::js_nanbox_pointer(arr as i64), bound, 999.0);
     let result = crate::value::js_nanbox_get_pointer(result) as *const ArrayHeader;
     assert_eq!(js_array_get_f64(result, 0), 60.0);

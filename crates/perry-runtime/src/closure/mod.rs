@@ -96,7 +96,7 @@ pub use dispatch::{
     js_closure_call2, js_closure_call3, js_closure_call4, js_closure_call5, js_closure_call6,
     js_closure_call7, js_closure_call8, js_closure_call9, js_closure_call_apply_with_spread,
     js_closure_call_array, js_function_bind, js_native_call_value, throw_not_callable,
-    throw_not_callable_named, DirectCall1, DirectCall2, DirectCall3, DirectCall4,
+    throw_not_callable_named,
 };
 pub use unbox::{
     js_closure_unbox_callee_checked, js_closure_unbox_callee_checked_rebind,

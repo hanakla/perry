@@ -819,13 +819,12 @@ impl<'s> RootedUint8Buffer<'s> {
 /// ONCE for the whole loop (`closure/dispatch/direct.rs`) instead of
 /// re-derived per element by `js_closure_callN`.
 macro_rules! rooted_callback {
-    ($name:ident, $site:ident, $($arg:ident),+) => {
+    ($name:ident, $entry:ident, $($arg:ident),+) => {
         struct $name<'s> {
             handle: crate::gc::RuntimeHandle<'s>,
             /// The callback's `this`: the method's `thisArg` argument, rooted
             /// because the callback can collect and the value can move.
             this_arg: crate::gc::RuntimeHandle<'s>,
-            site: crate::closure::$site,
         }
 
         impl<'s> $name<'s> {
@@ -848,7 +847,6 @@ macro_rules! rooted_callback {
                 Self {
                     handle: scope.root_raw_const_ptr(callback),
                     this_arg: scope.root_nanbox_f64(this_arg),
-                    site: crate::closure::$site::resolve(callback),
                 }
             }
 
@@ -862,21 +860,20 @@ macro_rules! rooted_callback {
             /// `scan_runtime_handle_roots_mut` both marks and REWRITES. So a
             /// collection during call `i` is reflected in the address call
             /// `i + 1` uses, which is precisely the ordering `across_*` exists
-            /// to enforce. The resolved `site` needs no such treatment: it is a
-            /// static CODE address, which relocation does not change.
+            /// to enforce.
             #[inline]
             fn call(&self, $($arg: f64),+) -> f64 {
                 self.handle
                     .with_const_ptr::<crate::closure::ClosureHeader, _>(|cb| {
-                        self.site.call(cb, crate::closure::JsThis::from_f64(self.this_arg.get_nanbox_f64()), $($arg),+)
+                        crate::closure::$entry(cb, crate::closure::JsThis::from_f64(self.this_arg.get_nanbox_f64()), $($arg),+)
                     })
             }
         }
     };
 }
 
-rooted_callback!(RootedCallback3, DirectCall3, arg0, arg1, arg2);
-rooted_callback!(RootedCallback4, DirectCall4, arg0, arg1, arg2, arg3);
+rooted_callback!(RootedCallback3, js_closure_call3, arg0, arg1, arg2);
+rooted_callback!(RootedCallback4, js_closure_call4, arg0, arg1, arg2, arg3);
 
 /// `slice` / `subarray` of a Uint8Array byte cell (23.2.3.27, 23.2.3.30):
 /// ToIntegerOrInfinity operands, then TypedArraySpeciesCreate. `cell_plain`:

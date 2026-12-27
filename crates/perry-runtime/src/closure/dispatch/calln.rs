@@ -11,9 +11,6 @@
 //! threading the receiver to the body as its `this` parameter
 //! (`perry_abi::JS_BODY_THIS_PARAM`). That second group has no compiled
 //! prologue to check the stack, so each way into such a body checks it once.
-//!
-//! The hot-loop counterpart -- resolve a closure ONCE and call it directly for
-//! the rest of the loop -- lives in the sibling `direct` module (#8180).
 
 use super::*;
 use crate::closure::JsThis;

@@ -105,10 +105,6 @@ pub extern "C" fn js_array_forEach(arr: *const ArrayHeader, callback: *const Clo
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -132,7 +128,7 @@ pub extern "C" fn js_array_forEach(arr: *const ArrayHeader, callback: *const Clo
             // dispatch path supports call3 safely, so bound native
             // methods like `array.forEach(console.log)` can observe the
             // source array just like Node.
-            cb_site.call(
+            crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -180,10 +176,6 @@ pub extern "C" fn js_array_map(
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // Root the callback closure across the iteration. A callback allocated
         // by a frameless caller (arrow/method — #6081) is reachable ONLY via
         // this raw param + the native stack, which an evacuating minor does NOT
@@ -221,7 +213,7 @@ pub extern "C" fn js_array_map(
             };
             // JS .map() callback receives (element, index, array).
             let callback = cb_handle.get_raw_const_ptr::<ClosureHeader>();
-            let mapped = cb_site.call(
+            let mapped = crate::closure::js_closure_call3(
                 callback,
                 crate::closure::plain_call_receiver(),
                 element,
@@ -292,10 +284,6 @@ pub extern "C" fn js_array_map_discard(arr: *const ArrayHeader, callback: *const
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // The callback needs the same root its sibling `js_array_map` gives it
         // (#6081), and for the same reason: a callback allocated by a frameless
         // caller — the arrow in `xs.map(x => …)` — is reachable ONLY through this
@@ -325,7 +313,7 @@ pub extern "C" fn js_array_map_discard(arr: *const ArrayHeader, callback: *const
             let Some(element) = rooted.present(i as u32) else {
                 continue;
             };
-            let _ = cb_site.call(
+            let _ = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -374,10 +362,6 @@ pub extern "C" fn js_array_filter(
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // Root the callback across the loop — see js_array_map / gh #6206.
         let cb_handle = scope.root_raw_const_ptr(callback);
 
@@ -403,7 +387,7 @@ pub extern "C" fn js_array_filter(
             };
             element_root.set_nanbox_f64(element);
             let callback = cb_handle.get_raw_const_ptr::<ClosureHeader>();
-            let keep = cb_site.call(
+            let keep = crate::closure::js_closure_call3(
                 callback,
                 crate::closure::plain_call_receiver(),
                 element,
@@ -468,10 +452,6 @@ pub extern "C" fn js_array_find(arr: *const ArrayHeader, callback: *const Closur
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -487,7 +467,7 @@ pub extern "C" fn js_array_find(arr: *const ArrayHeader, callback: *const Closur
         for i in 0..length as usize {
             let element = rooted.get(i as u32);
             element_root.set_nanbox_f64(element);
-            let result = cb_site.call(
+            let result = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -543,10 +523,6 @@ pub extern "C" fn js_array_findIndex(
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -558,7 +534,7 @@ pub extern "C" fn js_array_findIndex(
 
         for i in 0..length as usize {
             let element = rooted.get(i as u32);
-            let result = cb_site.call(
+            let result = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -599,10 +575,6 @@ pub extern "C" fn js_array_find_last(
         let length = (*arr).length as usize;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -616,7 +588,7 @@ pub extern "C" fn js_array_find_last(
         for i in (0..length).rev() {
             let element = rooted.get(i as u32);
             element_root.set_nanbox_f64(element);
-            let result = cb_site.call(
+            let result = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -655,10 +627,6 @@ pub extern "C" fn js_array_find_last_index(
         let length = (*arr).length as usize;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -669,7 +637,7 @@ pub extern "C" fn js_array_find_last_index(
         };
         for i in (0..length).rev() {
             let element = rooted.get(i as u32);
-            let result = cb_site.call(
+            let result = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -765,10 +733,6 @@ pub extern "C" fn js_array_some(arr: *const ArrayHeader, callback: *const Closur
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -782,7 +746,7 @@ pub extern "C" fn js_array_some(arr: *const ArrayHeader, callback: *const Closur
             let Some(element) = rooted.present(i as u32) else {
                 continue;
             };
-            let result = cb_site.call(
+            let result = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -901,10 +865,6 @@ pub extern "C" fn js_array_every(arr: *const ArrayHeader, callback: *const Closu
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -918,7 +878,7 @@ pub extern "C" fn js_array_every(arr: *const ArrayHeader, callback: *const Closu
             let Some(element) = rooted.present(i as u32) else {
                 continue;
             };
-            let result = cb_site.call(
+            let result = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -961,10 +921,6 @@ pub extern "C" fn js_array_flatMap(
         let length = (*arr).length;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall3::resolve(callback);
         // #9673: root the callback for the loop and re-read it at every
         // dispatch — an inline-arrow callback is reachable only through this
         // raw parameter, every dispatch allocates, and an evacuating minor
@@ -994,7 +950,7 @@ pub extern "C" fn js_array_flatMap(
             let Some(element) = rooted.present(i as u32) else {
                 continue;
             };
-            let mapped = cb_site.call(
+            let mapped = crate::closure::js_closure_call3(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 element,
@@ -1094,10 +1050,6 @@ pub extern "C" fn js_array_reduce(
         let length = (*arr).length as usize;
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = RootedIterArray::new(&scope, arr);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall4::resolve(callback);
 
         if length == 0 {
             if has_initial != 0 {
@@ -1142,7 +1094,7 @@ pub extern "C" fn js_array_reduce(
                 continue;
             };
             // Spec callback is `(accumulator, currentValue, currentIndex, array)`.
-            let next = cb_site.call(
+            let next = crate::closure::js_closure_call4(
                 current_callback(),
                 crate::closure::plain_call_receiver(),
                 acc_rooted.get_nanbox_f64(),
@@ -1296,8 +1248,8 @@ fn resolve_callback_ptr(cb_boxed: f64) -> Option<i64> {
         let ptr = (jv.bits() & crate::value::POINTER_MASK) as *const ClosureHeader;
         // #9681: a callable Proxy is a small registry id, so the hardened
         // closure validator correctly rejects it as a ClosureHeader. Return
-        // that bare id anyway: DirectCallN falls back to js_closure_callN,
-        // whose proxy-callee path performs the Proxy [[Call]].
+        // that bare id anyway: the proxy-callee path of js_closure_callN
+        // performs the Proxy [[Call]].
         if !crate::closure::get_valid_func_ptr(ptr).is_null()
             || (crate::proxy_hooks::proxy_is_proxy(cb_boxed) == 1
                 && crate::proxy_hooks::proxy_wraps_callable(cb_boxed))

@@ -639,13 +639,12 @@ pub extern "C" fn js_arraylike_forEach(recv: f64, cb: f64, this_arg: f64) -> f64
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     for k in 0..len {
         if !al_has(recv_h.get_nanbox_f64(), k) {
             continue;
         }
         let v = al_get(recv_h.get_nanbox_f64(), k);
-        cb_site.call(
+        crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v,
@@ -666,7 +665,6 @@ pub extern "C" fn js_arraylike_map(recv: f64, cb: f64, this_arg: f64) -> f64 {
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     // ArraySpeciesCreate → ArrayCreate throws RangeError for len ≥ 2^32
     // (test262 map/create-non-array-invalid-len) — BEFORE any callback runs.
     if len > u32::MAX as i64 {
@@ -686,7 +684,7 @@ pub extern "C" fn js_arraylike_map(recv: f64, cb: f64, this_arg: f64) -> f64 {
             continue; // preserve holes
         }
         let v = al_get(recv_h.get_nanbox_f64(), k);
-        let mapped = cb_site.call(
+        let mapped = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v,
@@ -709,7 +707,6 @@ pub extern "C" fn js_arraylike_filter(recv: f64, cb: f64, this_arg: f64) -> f64 
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     // ArraySpeciesCreate(O, 0).
     let mut sink =
         unsafe { crate::array::species::SpeciesSink::new(&scope, recv_h.get_nanbox_f64(), 0) };
@@ -722,7 +719,7 @@ pub extern "C" fn js_arraylike_filter(recv: f64, cb: f64, this_arg: f64) -> f64 
             continue;
         }
         v_h.set_nanbox_f64(al_get(recv_h.get_nanbox_f64(), k));
-        let keep = cb_site.call(
+        let keep = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v_h.get_nanbox_f64(),
@@ -751,7 +748,6 @@ pub extern "C" fn js_arraylike_flatMap(recv: f64, cb: f64, this_arg: f64) -> f64
     let recv_h = scope.root_nanbox_f64(to_object(recv));
     // LengthOfArrayLike before IsCallable, as for the other callback methods.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     // ArraySpeciesCreate(O, 0), then FlattenIntoArray with the mapper.
     let mut sink =
         unsafe { crate::array::species::SpeciesSink::new(&scope, recv_h.get_nanbox_f64(), 0) };
@@ -760,7 +756,7 @@ pub extern "C" fn js_arraylike_flatMap(recv: f64, cb: f64, this_arg: f64) -> f64
             continue;
         }
         let v = al_get(recv_h.get_nanbox_f64(), k);
-        let mapped = cb_site.call(
+        let mapped = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v,
@@ -826,13 +822,12 @@ pub extern "C" fn js_arraylike_some(recv: f64, cb: f64, this_arg: f64) -> f64 {
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     for k in 0..len {
         if !al_has(recv_h.get_nanbox_f64(), k) {
             continue;
         }
         let v = al_get(recv_h.get_nanbox_f64(), k);
-        let hit = cb_site.call(
+        let hit = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v,
@@ -856,13 +851,12 @@ pub extern "C" fn js_arraylike_every(recv: f64, cb: f64, this_arg: f64) -> f64 {
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     for k in 0..len {
         if !al_has(recv_h.get_nanbox_f64(), k) {
             continue;
         }
         let v = al_get(recv_h.get_nanbox_f64(), k);
-        let hit = cb_site.call(
+        let hit = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v,
@@ -889,12 +883,11 @@ pub extern "C" fn js_arraylike_find(recv: f64, cb: f64, this_arg: f64) -> f64 {
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     // `v` is read before the callback and returned after it — root it.
     let v_h = scope.root_nanbox_f64(undef());
     for k in 0..len {
         v_h.set_nanbox_f64(al_get(recv_h.get_nanbox_f64(), k));
-        let hit = cb_site.call(
+        let hit = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v_h.get_nanbox_f64(),
@@ -918,10 +911,9 @@ pub extern "C" fn js_arraylike_findIndex(recv: f64, cb: f64, this_arg: f64) -> f
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     for k in 0..len {
         let v = al_get(recv_h.get_nanbox_f64(), k);
-        let hit = cb_site.call(
+        let hit = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v,
@@ -945,13 +937,12 @@ pub extern "C" fn js_arraylike_findLast(recv: f64, cb: f64, this_arg: f64) -> f6
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     // `v` is read before the callback and returned after it — root it.
     let v_h = scope.root_nanbox_f64(undef());
     let mut k = len - 1;
     while k >= 0 {
         v_h.set_nanbox_f64(al_get(recv_h.get_nanbox_f64(), k));
-        let hit = cb_site.call(
+        let hit = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v_h.get_nanbox_f64(),
@@ -976,11 +967,10 @@ pub extern "C" fn js_arraylike_findLastIndex(recv: f64, cb: f64, this_arg: f64) 
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall3::resolve(callable(cb_h.get_nanbox_f64()));
     let mut k = len - 1;
     while k >= 0 {
         let v = al_get(recv_h.get_nanbox_f64(), k);
-        let hit = cb_site.call(
+        let hit = crate::closure::js_closure_call3(
             callback_pointer(cb_h.get_nanbox_f64()),
             crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
             v,
@@ -1008,7 +998,6 @@ pub extern "C" fn js_arraylike_reduce(recv: f64, cb: f64, has_init: i32, init: f
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall4::resolve(callable(cb_h.get_nanbox_f64()));
     // The accumulator crosses every callback — keep it in a rooted handle.
     let acc_h = scope.root_nanbox_f64(init);
     let mut k = 0i64;
@@ -1029,7 +1018,7 @@ pub extern "C" fn js_arraylike_reduce(recv: f64, cb: f64, has_init: i32, init: f
     while k < len {
         if al_has(recv_h.get_nanbox_f64(), k) {
             let v = al_get(recv_h.get_nanbox_f64(), k);
-            acc_h.set_nanbox_f64(cb_site.call(
+            acc_h.set_nanbox_f64(crate::closure::js_closure_call4(
                 callback_pointer(cb_h.get_nanbox_f64()),
                 crate::closure::plain_call_receiver(),
                 acc_h.get_nanbox_f64(),
@@ -1052,7 +1041,6 @@ pub extern "C" fn js_arraylike_reduceRight(recv: f64, cb: f64, has_init: i32, in
     // check (ECMA-262 §23.1.3.*), so a `length` getter fires even when the
     // callback is missing/non-callable. Read `len` first, then validate `cb`.
     let len = al_length(recv_h.get_nanbox_f64());
-    let cb_site = crate::closure::DirectCall4::resolve(callable(cb_h.get_nanbox_f64()));
     // The accumulator crosses every callback — keep it in a rooted handle.
     let acc_h = scope.root_nanbox_f64(init);
     let mut k = len - 1;
@@ -1072,7 +1060,7 @@ pub extern "C" fn js_arraylike_reduceRight(recv: f64, cb: f64, has_init: i32, in
     while k >= 0 {
         if al_has(recv_h.get_nanbox_f64(), k) {
             let v = al_get(recv_h.get_nanbox_f64(), k);
-            acc_h.set_nanbox_f64(cb_site.call(
+            acc_h.set_nanbox_f64(crate::closure::js_closure_call4(
                 callback_pointer(cb_h.get_nanbox_f64()),
                 crate::closure::plain_call_receiver(),
                 acc_h.get_nanbox_f64(),

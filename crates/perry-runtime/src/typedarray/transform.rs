@@ -123,7 +123,6 @@ unsafe fn sort_bigint_lanes(
 ) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let cmp_handle = scope.root_raw_const_ptr(comparator);
-    // #8180: one resolution for the whole sort, not one per comparison.
     let cmp = crate::array::ComparatorCall::new(comparator);
     crate::array::sort_lanes(
         len,
@@ -378,15 +377,11 @@ pub(crate) fn typed_array_find_last_this(
     let candidate = scope.root_nanbox_f64(f64::from_bits(crate::value::TAG_UNDEFINED));
     unsafe {
         let len = crate::buffer::store::validated_length(ta as usize);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = callback.with_const_ptr(|cb| crate::closure::DirectCall3::resolve(cb));
         for i in (0..len).rev() {
             candidate.set_nanbox_f64(current_get(i as i32));
             let receiver_value = current_value();
             let r = callback.with_const_ptr(|cb| {
-                cb_site.call(
+                crate::closure::js_closure_call3(
                     cb,
                     crate::closure::JsThis::from_f64(this_arg.get_nanbox_f64()),
                     candidate.get_nanbox_f64(),
@@ -441,15 +436,11 @@ pub(crate) fn typed_array_find_last_index_this(
     let candidate = scope.root_nanbox_f64(f64::from_bits(crate::value::TAG_UNDEFINED));
     unsafe {
         let len = crate::buffer::store::validated_length(ta as usize);
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = callback.with_const_ptr(|cb| crate::closure::DirectCall3::resolve(cb));
         for i in (0..len).rev() {
             candidate.set_nanbox_f64(current_get(i as i32));
             let receiver_value = current_value();
             let r = callback.with_const_ptr(|cb| {
-                cb_site.call(
+                crate::closure::js_closure_call3(
                     cb,
                     crate::closure::JsThis::from_f64(this_arg.get_nanbox_f64()),
                     candidate.get_nanbox_f64(),

@@ -22,22 +22,21 @@ fn lines() -> Vec<&'static str> {
     SRC.lines().collect()
 }
 
-/// Indices (0-based) of every line that hands a callback to a resolved
-/// direct-call site.
+/// Indices (0-based) of every line that calls a callback.
 fn dispatch_indices(lines: &[&str]) -> Vec<usize> {
     lines
         .iter()
         .enumerate()
-        .filter(|(_, l)| l.contains("cb_site.call("))
+        .filter(|(_, l)| l.contains("crate::closure::js_closure_call"))
         .map(|(i, _)| i)
         .collect()
 }
 
 /// The argument a dispatch actually passes: normally on the same line, but the
-/// `reduce` arm wraps, so a bare `cb_site.call(` takes the line below.
+/// call wraps, so a line that ends with `(` takes the line below.
 fn callee_argument<'a>(lines: &[&'a str], idx: usize) -> &'a str {
     let line = lines[idx];
-    if line.trim_end().ends_with("cb_site.call(") {
+    if line.trim_end().ends_with('(') {
         lines.get(idx + 1).copied().unwrap_or("")
     } else {
         line
@@ -80,41 +79,6 @@ fn every_dispatch_reads_the_callback_from_its_root() {
     );
 }
 
-/// The dispatch check is only meaningful if the arms actually root the
-/// callback. Every `DirectCallN::resolve(callback)` must be followed, inside
-/// its own function, by a root of that same callback.
-#[test]
-fn every_resolved_call_site_roots_its_callback() {
-    let lines = lines();
-    let mut offenders = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        if !line.contains("::resolve(callback)") {
-            continue;
-        }
-        let mut rooted = false;
-        for probe in lines.iter().skip(i + 1) {
-            if probe.starts_with("pub extern") || probe.starts_with("fn ") {
-                break;
-            }
-            if probe.contains("root_raw_const_ptr(callback)")
-                || probe.contains("js_nanbox_pointer(callback as i64)")
-            {
-                rooted = true;
-                break;
-            }
-        }
-        if !rooted {
-            offenders.push(format!("iter_methods.rs:{}: {}", i + 1, line.trim()));
-        }
-    }
-    assert!(
-        offenders.is_empty(),
-        "#9673: these loops resolve a direct-call site for a callback they never \
-         root — the closure can be retired mid-loop:\n  {}",
-        offenders.join("\n  ")
-    );
-}
-
 /// Non-vacuity: the scan must see every arm, and it must reject the shape the
 /// fix removed.
 #[test]
@@ -137,11 +101,11 @@ fn the_ratchet_sees_every_arm_and_rejects_the_old_shape() {
     ] {
         assert!(SRC.contains(arm), "{arm} is no longer in iter_methods.rs");
     }
-    // The pre-fix shape — a bare `cb_site.call(callback, …)` with no rebind
-    // above it — must be rejected, or the scan above proves nothing.
+    // The pre-fix shape — a call of the raw `callback` parameter with no
+    // rebind above it — must be rejected, or the scan above proves nothing.
     let pre_fix = [
-        "    let cb_site = X::resolve(callback);",
-        "    cb_site.call(callback, a, b, c);",
+        "    let len = length(arr);",
+        "    crate::closure::js_closure_call3(callback, this, a, b, c);",
     ];
     assert!(
         !is_rooted_dispatch(&pre_fix, 1),

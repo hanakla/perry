@@ -1,0 +1,1 @@
+runtime: the Array and typed-array callback methods and the comparator sorts call their callback through `js_closure_call{N}`. `DirectCall1`..`DirectCall4`, which resolved the callback's body once before the loop, are removed: the per-arity entry now reaches a plain body after one range compare, one header load and one compare of the body's own record.

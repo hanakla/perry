@@ -80,10 +80,6 @@ pub extern "C" fn js_array_reduce_right(
 
         // Root the accumulator too: it can hold a heap value while a GC runs
         // between iterations.
-        // #8180: resolve the callback's dispatch ONCE. It is invariant for a
-        // fixed closure (see closure/dispatch/direct.rs), and this loop calls
-        // exactly one.
-        let cb_site = crate::closure::DirectCall4::resolve(callback);
         let acc_rooted = scope.root_nanbox_f64(accumulator);
         if start_idx > 0 {
             for i in (0..start_idx).rev() {
@@ -91,7 +87,7 @@ pub extern "C" fn js_array_reduce_right(
                     continue;
                 };
                 // Spec callback `(accumulator, currentValue, currentIndex, array)`.
-                let next = cb_site.call(
+                let next = crate::closure::js_closure_call4(
                     cb_handle.get_raw_const_ptr::<ClosureHeader>(),
                     crate::closure::plain_call_receiver(),
                     acc_rooted.get_nanbox_f64(),

@@ -4,8 +4,8 @@
 //! positions after it. A plain call supplies `undefined`.
 //!
 //! Each test calls a probe body with an explicit receiver through one dispatch
-//! route (exact arity, padded arity, rest bundling, the padded wide ladder, a
-//! hoisted `DirectCallN`), and checks what the probe received.
+//! route (exact arity, padded arity, rest bundling, the padded wide ladder),
+//! and checks what the probe received.
 //! Sabotage: a route passes anything but its `this` argument -> the receiver
 //! assertions fail; a route drops the receiver argument (the arguments shift
 //! one slot) -> the argument assertions fail.
@@ -120,17 +120,6 @@ fn a_wide_call_passes_the_receiver_and_every_argument_slot() {
         seen_args,
         args.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
     );
-}
-
-#[test]
-fn a_hoisted_direct_call_passes_the_receiver() {
-    let closure = js_closure_alloc(&PROBE3, 0);
-    let site = DirectCall3::resolve(closure);
-    assert!(site.is_direct(), "the probe resolves to a direct call");
-    site.call(closure, this(), 1.0, 2.0, 3.0);
-    let (this, args) = seen();
-    assert_eq!(this, receiver().to_bits());
-    assert_eq!(args, vec![1f64.to_bits(), 2f64.to_bits(), 3f64.to_bits()]);
 }
 
 #[test]

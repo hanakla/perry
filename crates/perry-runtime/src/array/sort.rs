@@ -11,12 +11,10 @@ mod indices;
 // and the generic array-like engine (`object_sort`).
 // ---------------------------------------------------------------------------
 
-/// Resolved comparator state: the closure + (when shapes allow) the direct
-/// 2-arg call target hoisted out of the comparison loops.
+/// Comparator state: the closure and the method it sorts for.
 #[derive(Clone, Copy)]
 pub(crate) struct ComparatorCall {
     comparator: *const ClosureHeader,
-    direct: crate::closure::DirectCall2,
     method: ArraySortMethod,
 }
 
@@ -46,7 +44,6 @@ impl ComparatorCall {
     pub(crate) fn new(comparator: *const ClosureHeader) -> Self {
         ComparatorCall {
             comparator,
-            direct: crate::closure::DirectCall2::resolve(comparator),
             method: ArraySortMethod::Sort,
         }
     }
@@ -62,13 +59,15 @@ impl ComparatorCall {
     /// ordinary number using one set of floating-point flags; only an
     /// unordered (NaN or boxed) result needs coercion.
     ///
-    /// The closure address is re-read from its root before each callback;
-    /// `direct` is a static code address and remains valid across relocation.
+    /// The closure address is re-read from its root before each callback.
     #[inline(always)]
     pub(crate) fn order_at(&self, comparator: *const ClosureHeader, a: f64, b: f64) -> f64 {
-        let r = self
-            .direct
-            .call(comparator, crate::closure::plain_call_receiver(), a, b);
+        let r = crate::closure::js_closure_call2(
+            comparator,
+            crate::closure::plain_call_receiver(),
+            a,
+            b,
+        );
         // One predictable branch for every number. The answer itself must
         // stay data: when both outcomes were separate returns, LLVM turned
         // the sort's branch-free choice into a branch on the answer, which
@@ -819,8 +818,8 @@ pub extern "C" fn js_validate_array_comparator(cmp_boxed: f64) -> i64 {
         if !crate::closure::get_valid_func_ptr(ptr).is_null() {
             return ptr as i64;
         }
-        // #9681: DirectCall2 deliberately falls back to js_closure_call2 for
-        // this bare proxy id, which then performs the Proxy [[Call]]. Check
+        // #9681: js_closure_call2 performs the Proxy [[Call]] for this bare
+        // proxy id. Check
         // callability here so a Proxy of a non-callable still throws before
         // sorting starts.
         if crate::proxy_hooks::proxy_is_proxy(cmp_boxed) == 1
