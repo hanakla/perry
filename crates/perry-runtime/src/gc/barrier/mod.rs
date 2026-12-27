@@ -1149,7 +1149,8 @@ pub(in crate::gc) fn old_arena_slot_unrecorded(
 }
 
 /// [`old_arena_slot_unrecorded`] for an array element slot
-/// (`js_write_barrier_slot_array_element`): the parent is an old `GC_TYPE_ARRAY` and
+/// (`js_write_barrier_slot_array_element`, `runtime_write_barrier_array_elements`):
+/// the parent is an old `GC_TYPE_ARRAY` and
 /// the slot an inline element, an in-body strong word of a hook-free parent
 /// that is never a weak holder, so the parent questions of the general insert
 /// have their answer by type. The hit test already sent a traced store to

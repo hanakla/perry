@@ -234,6 +234,49 @@ pub(crate) unsafe fn runtime_write_barrier_newborn_slots(
     }
 }
 
+/// [`runtime_write_barrier_newborn_slots`] for a run of inline elements just
+/// stored into an array. What the general entry asks of the parent for every
+/// slot is known by type, as in [`js_write_barrier_slot_array_element`]: an old
+/// arena array has no rewrite hook, is no weak holder, and its elements are
+/// strong words inside it. The trace counters are off here; a traced store, and
+/// a parent without a bitmap of this thread, take the general entry.
+///
+/// # Safety
+/// `array` is the user address of a live, non-forwarded `GC_TYPE_ARRAY`, and
+/// `slots` points at `slot_count` initialized inline elements of it.
+pub(crate) unsafe fn runtime_write_barrier_array_elements(
+    array: usize,
+    slots: *const u64,
+    slot_count: usize,
+) {
+    if !write_barriers_enabled() {
+        return;
+    }
+    let bits = (barrier_remembering_armed() && super::policy::gc_trace_known_off())
+        .then(|| crate::arena::remembered_bits_for_old(array))
+        .flatten();
+    let Some(bits) = bits else {
+        return runtime_write_barrier_newborn_slots(array, slots, slot_count);
+    };
+    for slot in (0..slot_count).map(|i| slots.add(i)) {
+        let child = decode_heap_addr(*slot);
+        if child == 0 {
+            continue;
+        }
+        super::leaf_escape::probe_store(array, child);
+        if !bits.is_recorded(slot as usize) {
+            super::barrier::old_arena_array_slot_unrecorded(
+                array,
+                slot as usize,
+                child,
+                bits.base(),
+                bits.words(),
+                bits.rs(),
+            );
+        }
+    }
+}
+
 // --- slot-form barrier entry points (moved from `barrier/mod.rs`, #2000-line cap) ---
 
 crate::cteval!(pure);

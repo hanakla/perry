@@ -279,7 +279,7 @@ unsafe fn publish_run(dest: *mut ArrayHeader, run: Run, added: u32) {
         && crate::gc::newborn_parent_needs_barrier(dest as usize)
     {
         let slots = array_elements_ptr(dest).add(start as usize) as *const u64;
-        crate::gc::runtime_write_barrier_newborn_slots(dest as usize, slots, added as usize);
+        crate::gc::runtime_write_barrier_array_elements(dest as usize, slots, added as usize);
     }
     ek_debug_verify(dest);
 }

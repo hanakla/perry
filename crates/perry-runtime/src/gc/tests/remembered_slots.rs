@@ -224,6 +224,63 @@ fn sabotaged_array_push_entry_loses_the_element() {
     );
 }
 
+/// (b) A run of elements stored into an old array
+/// (`runtime_write_barrier_array_elements`): two young strings around a number
+/// and an old array. Which of the slots are recorded, and how many of the
+/// strings the minor keeps.
+fn element_run_after_minor(producer: Option<u8>) -> ([bool; 4], usize) {
+    isolated_minor_fixture(move || unsafe {
+        let _verify_off = producer.map(|_| crate::gc::verify::PostCollectionVerifyOff::new());
+        // The first answer about the trace decides which entry serves the run.
+        assert!(!gc_trace_enabled() && crate::gc::policy::gc_trace_known_off());
+        let (arr, elements) = alloc_old_test_array(4);
+        let (other, _) = alloc_old_test_array(1);
+        let young = [young_leaf(), young_leaf()];
+        let expected = young.map(string_bytes);
+        let run = [
+            string_bits(young[0]),
+            1.5f64.to_bits(),
+            ptr_bits(other as usize),
+            string_bits(young[1]),
+        ];
+        for (i, word) in run.iter().enumerate() {
+            *elements.add(i) = *word;
+        }
+        {
+            let _sabotage = producer.map(sabotage::Guard::arm);
+            runtime_write_barrier_array_elements(arr as usize, elements, run.len());
+        }
+        let recorded =
+            std::array::from_fn(|i| crate::arena::remembered_slot_is_set(elements.add(i) as usize));
+        let _ = gc_collect_minor();
+        let kept = [(0, 0), (3, 1)]
+            .iter()
+            .filter(|&&(slot, child)| {
+                rewritten_to_copy(
+                    elements.add(slot),
+                    string_bits(young[child]),
+                    &expected[child],
+                )
+            })
+            .count();
+        (recorded, kept)
+    })
+    .expect("element run fixture must not panic")
+}
+
+#[test]
+fn a_run_of_elements_records_its_young_children_and_the_minor_keeps_them() {
+    let (recorded, kept) = element_run_after_minor(None);
+    assert_eq!(recorded, [true, false, false, true]);
+    assert_eq!(kept, 2);
+}
+
+#[test]
+fn sabotaged_element_run_loses_its_young_children() {
+    let (recorded, kept) = element_run_after_minor(Some(sabotage::BARRIER));
+    assert_eq!((recorded, kept), ([false; 4], 0));
+}
+
 /// The cohort probe's page set (`note_minor_remembered_parents`) is walked
 /// per remembered word: it names exactly the pages of the recorded slots,
 /// with one visit per word that has a bit, not one per slot.
