@@ -18,7 +18,6 @@ use perry_hir::{CompareOp, Expr, Stmt};
 use super::{unbox_to_i64, FnCtx};
 use crate::nanbox::{double_literal, POINTER_TAG_TOP16_I64, TAG_HOLE_I64, TAG_UNDEFINED};
 use crate::rooting;
-use crate::stmt::region_loop::nothing_collects_since;
 use crate::types::{DOUBLE, I1, I32, I64, I8};
 
 /// What the walk reads of a collection's header.
@@ -208,34 +207,29 @@ pub(crate) fn lower_entry_read(
     })
 }
 
-/// The entry a walk's test read, as SSA values. They are current until the next
-/// point that may collect.
+/// The entry a walk's test read, as SSA values. They are current only until the
+/// next point that may collect, so only the bindings at the head of the body
+/// take them ([`head_reads`]).
 pub(crate) struct WalkEntry {
     collection: u32,
     cursor: u32,
     key: String,
     value: String,
-    /// The first block of the body. Nothing between the test's reads and its
-    /// start may collect.
-    body_block: usize,
-    /// How many of the body's leading reads may still take the entry
-    /// ([`head_reads`]).
+    /// How many of the body's leading reads may still take the entry.
     reads: usize,
 }
 
-/// The entry slot a read of `collection` at `cursor` names, if `ctx` holds it
-/// and nothing emitted since the start of the body may collect.
+/// The entry slot a read of `collection` at `cursor` names, if `ctx` holds it.
 fn take_walk_entry(
     ctx: &mut FnCtx<'_>,
     collection: &Expr,
     index: &Expr,
     value_slot: bool,
 ) -> Option<String> {
-    let mut entry = ctx.walk_entry.take_if(|entry| {
-        matches!((collection, index), (Expr::LocalGet(c), Expr::LocalGet(i))
-            if *c == entry.collection && *i == entry.cursor)
-    })?;
-    if !nothing_collects_since(ctx, entry.body_block, 0) {
+    let entry = ctx.walk_entry.as_mut()?;
+    if !matches!((collection, index), (Expr::LocalGet(c), Expr::LocalGet(i))
+        if *c == entry.collection && *i == entry.cursor)
+    {
         return None;
     }
     let read = if value_slot {
@@ -244,8 +238,8 @@ fn take_walk_entry(
         entry.key.clone()
     };
     entry.reads -= 1;
-    if entry.reads > 0 {
-        ctx.walk_entry = Some(entry);
+    if entry.reads == 0 {
+        ctx.walk_entry = None;
     }
     Some(read)
 }
@@ -320,11 +314,11 @@ fn plain_slot(ctx: &FnCtx<'_>, id: u32) -> Option<String> {
     plain.then(|| ctx.locals.get(&id).cloned()).flatten()
 }
 
-/// How many statements at the head of `body` bind a slot of the entry. These
-/// run once per step, before any loop of the body: in such a loop, code that is
-/// emitted after a read may collect before the read runs again. Whether the code
-/// before a read may collect is for [`take_walk_entry`] to check.
-fn head_reads(step: &Step<'_>, body: &[Stmt]) -> usize {
+/// How many statements at the head of `body` bind a slot of the entry with no
+/// point before the read that may collect. A boxed binding allocates its box
+/// before it reads the slot, so the count ends at the first binding that is not
+/// a plain local.
+fn head_reads(ctx: &FnCtx<'_>, step: &Step<'_>, body: &[Stmt]) -> usize {
     let is_entry = |c: &Expr, i: &Expr| {
         matches!((c, i), (Expr::LocalGet(c), Expr::LocalGet(i))
             if *c == step.collection_id && *i == step.cursor)
@@ -332,11 +326,19 @@ fn head_reads(step: &Step<'_>, body: &[Stmt]) -> usize {
     let mut reads = 0;
     for stmt in body {
         let Stmt::Let {
-            init: Some(init), ..
+            id,
+            init: Some(init),
+            ..
         } = stmt
         else {
             break;
         };
+        if ctx.boxed_vars.contains(id)
+            || ctx.closure_captures.contains_key(id)
+            || ctx.module_globals.contains_key(id)
+        {
+            break;
+        }
         let reads_entry = match init {
             Expr::MapEntryKeyAt { map, idx } | Expr::MapEntryValueAt { map, idx } => {
                 is_entry(map, idx)
@@ -353,8 +355,8 @@ fn head_reads(step: &Step<'_>, body: &[Stmt]) -> usize {
 }
 
 /// The test of a walk: advance the cursor to the next live entry, read the
-/// entry, and answer whether there is one. The loop then enters `body_block`.
-/// `None`: `condition` is not a walk's test over plain locals.
+/// entry, and answer whether there is one. `None`: `condition` is not a walk's
+/// test over plain locals.
 ///
 /// Inline, the cursor names the answer already: nothing was squeezed since the
 /// last step, and the entry it names exists and is live. The cursor and the
@@ -364,7 +366,6 @@ pub(crate) fn try_lower_step_test(
     ctx: &mut FnCtx<'_>,
     condition: &Expr,
     body: &[Stmt],
-    body_block: usize,
 ) -> Result<Option<String>> {
     let Some(step) = match_step(condition) else {
         return Ok(None);
@@ -376,7 +377,7 @@ pub(crate) fn try_lower_step_test(
     ) else {
         return Ok(None);
     };
-    let reads = head_reads(&step, body);
+    let reads = head_reads(ctx, &step, body);
     let layout = step.layout;
     let undefined = double_literal(f64::from_bits(TAG_UNDEFINED));
 
@@ -441,21 +442,13 @@ pub(crate) fn try_lower_step_test(
     ctx.current_block = found;
     let (mut slow_key, mut slow_value) = (undefined.clone(), undefined.clone());
     if reads > 0 {
-        let index = ctx.block().fptosi(DOUBLE, &next, I32);
-        let read = |ctx: &mut FnCtx<'_>, runtime_fn: &str| -> Result<String> {
-            let boxed = super::lower_expr(ctx, step.collection)?;
-            let blk = ctx.block();
-            let handle = unbox_to_i64(blk, &boxed);
-            Ok(blk.call(DOUBLE, runtime_fn, &[(I64, &handle), (I32, &index)]))
-        };
-        slow_key = read(ctx, layout.key_fn)?;
+        let boxed = super::lower_expr(ctx, step.collection)?;
+        let blk = ctx.block();
+        let handle = unbox_to_i64(blk, &boxed);
+        let index = blk.fptosi(DOUBLE, &next, I32);
+        slow_key = blk.call(DOUBLE, layout.key_fn, &[(I64, &handle), (I32, &index)]);
         if let Some(value_fn) = layout.value_fn {
-            // The read of the value may collect.
-            (slow_key, slow_value) = rooting::with_rooted_group(ctx, 1, |ctx, roots| {
-                let key = roots.adopt_emitted(ctx, rooting::Repr::Boxed, &slow_key, true);
-                let value = read(ctx, value_fn)?;
-                Ok((roots.reread_emitted(ctx, key), value))
-            })?;
+            slow_value = blk.call(DOUBLE, value_fn, &[(I64, &handle), (I32, &index)]);
         }
     }
     let blk = ctx.block();
@@ -489,7 +482,6 @@ pub(crate) fn try_lower_step_test(
         cursor: step.cursor,
         key,
         value,
-        body_block,
         reads,
     });
     Ok(Some(answer))

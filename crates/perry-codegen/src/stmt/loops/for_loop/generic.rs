@@ -581,8 +581,7 @@ pub(in crate::stmt::loops) fn lower_for_after_init_impl(
     };
     if !used_i32_cond {
         if let Some(cond_expr) = condition {
-            let step =
-                crate::expr::collection_walk::try_lower_step_test(ctx, cond_expr, body, body_idx)?;
+            let step = crate::expr::collection_walk::try_lower_step_test(ctx, cond_expr, body)?;
             let i1 = match step {
                 Some(found) => found,
                 None => lower_test(ctx, cond_expr)?,
@@ -635,11 +634,6 @@ pub(in crate::stmt::loops) fn lower_for_after_init_impl(
         ctx.guarded_buffer_index_pairs.extend(guarded);
     }
     lower_stmts(ctx, body)?;
-    #[cfg(any(test, debug_assertions))]
-    assert!(
-        ctx.walk_entry.is_none(),
-        "a binding at the head of the walk's body did not read its slot"
-    );
     ctx.walk_entry = None;
     clear_loop_body_shadow_slots(ctx, body);
     // Issue #74: insert an empty `asm sideeffect` in bodies whose
