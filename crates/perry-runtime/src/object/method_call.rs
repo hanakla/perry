@@ -135,14 +135,85 @@ pub unsafe extern "C-unwind" fn js_method_call_slow_text(
             }
         }
     }
-    crate::typed_feedback::guards::native_call_method_at_site_by_id(
+    let family = super::layout_probe::Family::of_value(recv);
+    if family.is_some() {
+        if let Some(method) = builtin_value_method(recv, key_bits) {
+            return js_method_call_value(method, recv, args_ptr, argc);
+        }
+    }
+    let unborn = family.filter(|family| !family.is_born());
+    let result = crate::typed_feedback::guards::native_call_method_at_site_by_id(
         site_id,
         recv,
         method_id,
         args_ptr,
         argc,
         callee_text,
-    )
+    );
+    match unborn {
+        Some(family) => birth_after(result, family),
+        None => result,
+    }
+}
+
+/// The calls that the dispatcher answers for want of a prototype before one is
+/// born. The first birth can build the realm, which takes as long as thousands
+/// of such calls; a program that makes a few keeps the dispatcher.
+const CALLS_BEFORE_BIRTH: u32 = 4096;
+
+crate::perry_thread_local! {
+    static CALLS_WITHOUT_PROTOTYPE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a call that the dispatcher answered with `result` because `family`'s
+/// prototype is not born, and births it when such calls go on: the probe then
+/// finds the methods of the values that follow.
+#[cold]
+#[inline(never)]
+fn birth_after(result: f64, family: super::layout_probe::Family) -> f64 {
+    let calls = CALLS_WITHOUT_PROTOTYPE.with(|calls| {
+        let count = calls.get().saturating_add(1);
+        calls.set(count);
+        count
+    });
+    if calls < CALLS_BEFORE_BIRTH {
+        return result;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let result = scope.root_nanbox_f64(result);
+    crate::array::intrinsic_prototype_addr(family.identity());
+    result.get_nanbox_f64()
+}
+
+/// The method the probe finds for a built-in value whose site did not ask it:
+/// a primitive, or a cell that a builtin's own entry (`js_bm_`) declined. A
+/// body that collects its arguments stays with the dispatcher: that of a
+/// String method selects the method by name again.
+unsafe fn builtin_value_method(recv: f64, key_bits: u64) -> Option<f64> {
+    if !crate::value::is_heap_string_bits(key_bits) {
+        return None;
+    }
+    let key = (key_bits & crate::value::POINTER_MASK) as *const crate::StringHeader;
+    if !crate::string::is_property_atom(key) {
+        return None;
+    }
+    let method = super::layout_probe::perry_probe_get_value(
+        super::shapes::ordinary_dir_addr(),
+        recv.to_bits(),
+        key_bits,
+        crate::string::property_atom_hash(key),
+    );
+    let bits = method.to_bits();
+    if bits & !crate::value::POINTER_MASK != crate::value::POINTER_TAG {
+        return None;
+    }
+    let closure = (bits & crate::value::POINTER_MASK) as *const crate::closure::ClosureHeader;
+    crate::closure::closure_info(closure)
+        .is_some_and(|info| {
+            info.flags & crate::closure::FN_REST_MASK == 0
+                || info.flags & crate::closure::FN_BUILTIN == 0
+        })
+        .then_some(method)
 }
 
 crate::cteval!(dispatch);
