@@ -35,6 +35,8 @@ mod const_array_walk;
 #[cfg(test)]
 mod const_array_walk_tests;
 #[cfg(test)]
+mod constant_loop_read_tests;
+#[cfg(test)]
 mod contents_stable_ir_tests;
 mod counter_range;
 pub(crate) mod eh_actions;
@@ -56,6 +58,8 @@ mod iterator_record;
 mod let_buffer_views;
 mod let_object_facts;
 mod let_scalar_new;
+#[cfg(test)]
+mod known_value_tests;
 #[cfg(test)]
 mod let_scalar_new_locals_tests;
 #[cfg(test)]
