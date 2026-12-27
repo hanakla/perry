@@ -788,150 +788,6 @@ pub(crate) fn lower_unknown_local_index_get_for_number_context(
     })
 }
 
-fn lower_bounded_array_index_get(
-    ctx: &mut FnCtx<'_>,
-    arr_id: u32,
-    arr_box: &str,
-    idx_i32: &str,
-) -> Result<String> {
-    let Some(access) = ctx.receiver_descriptors.array_access(arr_id, false) else {
-        return lower_bounded_array_index_get_checked(ctx, arr_box, idx_i32);
-    };
-
-    let fast_idx = ctx.new_block("bidx.receiver_region.fast");
-    let fallback_idx = ctx.new_cold_block("bidx.receiver_region.fallback");
-    let merge_idx = ctx.new_block("bidx.receiver_region.merge");
-    let fast_label = ctx.block_label(fast_idx);
-    let fallback_label = ctx.block_label(fallback_idx);
-    let merge_label = ctx.block_label(merge_idx);
-    ctx.block()
-        .cond_br(&access.valid_i1, &fast_label, &fallback_label);
-
-    ctx.current_block = fast_idx;
-    let array_handle = ctx.block().load(I64, &access.base_handle_slot);
-    let fast_value =
-        guarded_array::lower_trusted_plain_array_index_get(ctx, &array_handle, idx_i32);
-    let fast_end = ctx.block().label.clone();
-    ctx.block().br(&merge_label);
-
-    ctx.current_block = fallback_idx;
-    let fallback_value = lower_bounded_array_index_get_checked(ctx, arr_box, idx_i32)?;
-    let fallback_end = ctx.block().label.clone();
-    ctx.block().br(&merge_label);
-
-    ctx.current_block = merge_idx;
-    Ok(ctx.block().phi(
-        DOUBLE,
-        &[(&fast_value, &fast_end), (&fallback_value, &fallback_end)],
-    ))
-}
-
-fn lower_bounded_array_index_get_checked(
-    ctx: &mut FnCtx<'_>,
-    arr_box: &str,
-    idx_i32: &str,
-) -> Result<String> {
-    let lazy_idx = ctx.new_block("bidx.lazy");
-    let header_idx = ctx.new_block("bidx.header");
-    let fast_idx = ctx.new_block("bidx.fast");
-    let merge_idx = ctx.new_block("bidx.merge");
-    let lazy_label = ctx.block_label(lazy_idx);
-    let header_label = ctx.block_label(header_idx);
-    let fast_label = ctx.block_label(fast_idx);
-    let merge_label = ctx.block_label(merge_idx);
-
-    let blk = ctx.block();
-    let arr_bits = blk.bitcast_double_to_i64(arr_box);
-    let arr_handle = blk.and(I64, &arr_bits, POINTER_MASK_I64);
-    // #11875: the receiver must be a heap pointer before its header is read.
-    // A declared `T[]` is a hint: a Proxy bound to it is a POINTER-tagged id in
-    // the handle band, and the header loads below dereferenced it (SIGSEGV in
-    // a counter loop over `Body[]`). The fused tag + handle-band compare every
-    // sibling element guard already pays (`receiver_range`); anything else
-    // takes the generic read, which routes a proxy through its `[[Get]]`.
-    let receiver = crate::expr::receiver_range::emit_fused_receiver_test(blk, &arr_bits);
-    blk.cond_br(&receiver.is_object_pointer, &header_label, &lazy_label);
-
-    ctx.current_block = header_idx;
-    let blk = ctx.block();
-
-    // Issue #179 Phase 3: lazy-array guard on the bounded-index fast path.
-    // Same story as the generic path below: a LazyArrayHeader has unrelated
-    // bytes at `arr + 8 + idx*8`, so route through the slow path only when
-    // the receiver is lazy. Issue #233: also detect FORWARDED arrays; the
-    // slow path's `clean_arr_ptr` follows the chain.
-    //
-    // #7574: the test is POSITIVE — `obj_type == GC_TYPE_ARRAY` — not "not lazy": a DECLARED
-    // `Type::Array` is a hint, never a layout fact (CLAUDE.md, *Known Limitations*), so
-    // `const a: number[] = new MyArr()` (a `class X extends Array` instance, a plain
-    // `ObjectHeader`) must not reach the raw `gep + load double`, which would read the
-    // `keys_array` and `meta` POINTERS out as user doubles. `index_get/guarded_array.rs` tests
-    // `GC_TYPE_ARRAY` the same way.
-    //
-    // `GC_TYPE_LAZY_ARRAY` is 9, so `!= GC_TYPE_ARRAY` subsumes `== GC_TYPE_LAZY_ARRAY`, and a
-    // single `icmp ne` does the whole test.
-    let gc_type_addr = blk.sub(I64, &arr_handle, "8");
-    let gc_type_ptr = blk.inttoptr(I64, &gc_type_addr);
-    let gc_type = blk.load(I8, &gc_type_ptr);
-    let not_array = crate::target_layout::emit_gc_type_is_not_array(blk, I8, &gc_type);
-    let gc_flags_addr = blk.sub(I64, &arr_handle, "7");
-    let gc_flags_ptr = blk.inttoptr(I64, &gc_flags_addr);
-    let gc_flags = blk.load(I8, &gc_flags_ptr);
-    let fwd_bits = blk.and(I8, &gc_flags, "128"); // GC_FLAG_FORWARDED
-    let is_fwd = blk.icmp_ne(I8, &fwd_bits, "0");
-    let needs_slow = blk.or(I1, &not_array, &is_fwd);
-    // Index accessors / custom attribute descriptors (`Object.defineProperty
-    // (arr, i, { get })`) divert element reads through the array's named
-    // layout — the raw slot load below would bypass them (test262
-    // sort/precise-*). A null `ArrayHeader.named` proves there is none.
-    let has_named = crate::expr::array_proto_guard::emit_array_has_named_layout(blk, &arr_handle);
-    let needs_slow = blk.or(I1, &needs_slow, &has_named);
-    // The loop bounds the key by the length only: a holey Array's length may
-    // pass its store (`new Array(k)` past the dense bound, #15608).
-    let header_ptr = blk.inttoptr(I64, &arr_handle);
-    let capacity_ptr = blk.gep(I8, &header_ptr, &[(I64, "4")]);
-    let capacity = blk.load(I32, &capacity_ptr);
-    let past_store = blk.icmp_uge(I32, idx_i32, &capacity);
-    let needs_slow = blk.or(I1, &needs_slow, &past_store);
-    ctx.block().cond_br(&needs_slow, &lazy_label, &fast_label);
-
-    ctx.current_block = lazy_idx;
-    let lazy_blk = ctx.block();
-    let lazy_val = lazy_blk.call(
-        DOUBLE,
-        "js_array_get_f64",
-        &[(I64, &arr_handle), (I32, idx_i32)],
-    );
-    let lazy_end_label = lazy_blk.label.clone();
-    lazy_blk.br(&merge_label);
-
-    ctx.current_block = fast_idx;
-    let fast_blk = ctx.block();
-    let idx_i64 = fast_blk.zext(I32, idx_i32, I64);
-    let byte_offset = fast_blk.shl(I64, &idx_i64, "3");
-    let elements_addr = fast_blk.array_elements_addr(&arr_handle);
-    let element_addr = fast_blk.add(I64, &elements_addr, &byte_offset);
-    let element_ptr = fast_blk.inttoptr(I64, &element_addr);
-    let fast_raw = fast_blk.load(DOUBLE, &element_ptr);
-    // #11876: a hole (`delete a[i]`, `new Array(n)`) is not `undefined`: per
-    // OrdinaryGet the read continues on the prototype chain, where
-    // `Array.prototype[i]` (or a custom prototype) can answer. Nothing on this
-    // path proves the chain carries no indexed property, so a hole takes the
-    // generic read above (`js_array_get_f64` resolves it through
-    // `array_oob_prototype_get`). A present element costs the same compare
-    // and a branch in place of the old `select`.
-    let fast_raw_bits = fast_blk.bitcast_double_to_i64(&fast_raw);
-    let is_hole = fast_blk.icmp_eq(I64, &fast_raw_bits, crate::nanbox::TAG_HOLE_I64);
-    let fast_end_label = fast_blk.label.clone();
-    fast_blk.cond_br(&is_hole, &lazy_label, &merge_label);
-
-    ctx.current_block = merge_idx;
-    Ok(ctx.block().phi(
-        DOUBLE,
-        &[(&fast_raw, &fast_end_label), (&lazy_val, &lazy_end_label)],
-    ))
-}
-
 /// Is `object` a confined array binding (`collectors::definite_init`)?
 fn confined_receiver(ctx: &FnCtx<'_>, object: &Expr) -> bool {
     matches!(object, Expr::LocalGet(id) if ctx.confined_arrays.contains(id))
@@ -1775,19 +1631,20 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                             let repair_slot = receiver_repair_slot(ctx, object);
                             let arr_box = lower_expr(ctx, object)?;
                             let idx_i32 = ctx.block().load(I32, &i32_slot);
-                            if require_numeric_layout {
-                                return lower_region_validated_array_index_get(
-                                    ctx,
-                                    *arr_id,
-                                    &arr_box,
-                                    &idx_i32,
-                                    "bidx.num",
-                                    true,
-                                    false,
-                                    repair_slot.as_deref(),
-                                );
-                            }
-                            return lower_bounded_array_index_get(ctx, *arr_id, &arr_box, &idx_i32);
+                            return lower_region_validated_array_index_get(
+                                ctx,
+                                *arr_id,
+                                &arr_box,
+                                &idx_i32,
+                                if require_numeric_layout {
+                                    "bidx.num"
+                                } else {
+                                    "bidx"
+                                },
+                                require_numeric_layout,
+                                false,
+                                repair_slot.as_deref(),
+                            );
                         }
                     }
                 }

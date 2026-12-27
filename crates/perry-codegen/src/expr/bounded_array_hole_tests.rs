@@ -1,5 +1,4 @@
-//! The bounded-index element read (`bidx.*`, `lower_bounded_array_index_get_checked`),
-//! read from the emitted IR.
+//! The bounded-index element read (`bidx.*`), read from the emitted IR.
 //!
 //! ```ts
 //! function f(bs: any[]) {
@@ -177,6 +176,16 @@ fn block<'a>(ir: &'a str, prefix: &str) -> &'a str {
     &rest[..rest.find("\n\n").unwrap_or(rest.len())]
 }
 
+/// The block `name` of the tier's guarded read: the read itself, or the arm
+/// behind a receiver descriptor that did not validate.
+fn guarded_block<'a>(ir: &'a str, name: &str) -> &'a str {
+    let direct = format!("bidx.{name}.");
+    if ir.contains(&format!("\n{direct}")) {
+        return block(ir, &direct);
+    }
+    block(ir, &format!("bidx.receiver_region.checked.{name}."))
+}
+
 fn label_of(block_text: &str) -> &str {
     block_text.split(':').next().expect("block label")
 }
@@ -184,11 +193,11 @@ fn label_of(block_text: &str) -> &str {
 #[test]
 fn a_hole_takes_the_generic_read() {
     let ir = module_ir(true);
-    let fast = block(&ir, "bidx.fast.");
-    let lazy = block(&ir, "bidx.lazy.");
+    let fast = guarded_block(&ir, "fast");
+    let absent = guarded_block(&ir, "cold.absent_args");
     assert!(
-        lazy.contains("@js_array_get_f64"),
-        "premise: the generic arm calls the full element read\n{lazy}"
+        ir.contains("call double @perry_array_read_cold_shared("),
+        "premise: the generic arm calls the full element read\n{ir}"
     );
     assert!(
         fast.contains(crate::nanbox::TAG_HOLE_I64),
@@ -199,7 +208,7 @@ fn a_hole_takes_the_generic_read() {
         "#11876: a hole must not read as `undefined` without the prototype chain\n{fast}"
     );
     assert!(
-        fast.contains(&format!("label %{}", label_of(lazy))),
+        fast.contains(&format!("label %{}", label_of(absent))),
         "#11876: a hole must branch to the generic read\n{fast}"
     );
 }
@@ -224,21 +233,21 @@ fn without_the_quiet_facts_the_read_takes_no_bounded_tier() {
 #[test]
 fn a_key_past_the_store_takes_the_generic_read() {
     // #15608: the loop bounds the key by the length, which a holey Array's
-    // store may not reach: the header block tests the key against the
-    // capacity (payload `+4`) before the fast arm loads the slot.
+    // store may not reach: the key is tested against the capacity (payload
+    // `+4`) before the fast arm loads the slot.
     let ir = module_ir(true);
-    let header = block(&ir, "bidx.header.");
-    let lazy = block(&ir, "bidx.lazy.");
+    let backing = guarded_block(&ir, "guard.backing");
+    let cold = guarded_block(&ir, "cold.exact_args");
     assert!(
-        header.contains("getelementptr i8, ptr") && header.contains("i64 4"),
-        "the header block loads the capacity\n{header}"
+        backing.contains("getelementptr i8, ptr") && backing.contains("i64 4"),
+        "the block loads the capacity\n{backing}"
     );
     assert!(
-        header.contains("icmp uge i32"),
-        "key against capacity\n{header}"
+        backing.contains("icmp ult i32"),
+        "key against capacity\n{backing}"
     );
     assert!(
-        header.contains(&format!("label %{}", label_of(lazy))),
-        "a key past the store takes the generic read\n{header}"
+        backing.contains(&format!("label %{}", label_of(cold))),
+        "a key past the store takes the generic read\n{backing}"
     );
 }
