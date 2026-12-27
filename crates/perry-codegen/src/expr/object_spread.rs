@@ -329,7 +329,7 @@ fn emit_copy(
         | (around.after.len() as u64) << 24
         | (packed.len() as u64) << 32
         | (hash >> 48) << 48;
-    let first_row = counts.wrapping_mul(crate::runtime_abi::SPREAD_STEP_HASH) >> 48;
+    let first_row = counts.wrapping_mul(crate::runtime_abi::SPREAD_STEP_HASH) >> 32;
     let counts = counts.to_string();
     let values = if before.is_empty() {
         "null".to_string()
@@ -719,7 +719,7 @@ hashed:
   %prefix_word = zext i32 %prefix_layout to i64
   %step_word = xor i64 %counts, %prefix_word
   %product = mul i64 %step_word, {hash}
-  %first = lshr i64 %product, 48
+  %first = lshr i64 %product, 32
   br label %search
 search:
   %at = phi i64 [ %first, %hashed ], [ %at_next, %other ]

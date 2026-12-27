@@ -206,7 +206,7 @@ impl SpreadStep {
     #[inline]
     fn hash(&self) -> usize {
         let word = self.keys.counts ^ u64::from(self.prefix) ^ self.absent;
-        (word.wrapping_mul(perry_abi::SPREAD_STEP_HASH) >> 48) as usize
+        (word.wrapping_mul(perry_abi::SPREAD_STEP_HASH) >> 32) as usize
     }
 }
 
