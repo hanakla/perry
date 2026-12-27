@@ -316,8 +316,11 @@ return crate::lower_array_record_length::lower(ctx, &args[0]);
             // `Expr::ArrayIterationPatched` produces for the proven arm.
             "arrayDestructureNeedsIterator" | "arrayRecordNeedsIterator" => {
                 if method == "arrayRecordNeedsIterator" && args.is_empty() {
-                    let writable = crate::expr::array_iteration_facts(&ctx.wpfacts).to_string();
-                    let needs = ctx.block().call(I32, "js_array_record_literal_needs_iterator", &[(I32, &writable)]);
+                    let facts = crate::expr::array_iteration_facts(&ctx.wpfacts);
+                    if facts == 0 {
+                        return Ok(double_literal(f64::from_bits(crate::nanbox::TAG_FALSE)));
+                    }
+                    let needs = ctx.block().call(I32, "js_array_record_literal_needs_iterator", &[(I32, &facts.to_string())]);
                     return Ok(crate::expr::i32_bool_to_nanbox(ctx.block(), &needs));
                 }
                 let source = args.first().map_or_else(
