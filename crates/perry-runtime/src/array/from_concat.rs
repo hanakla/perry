@@ -157,6 +157,10 @@ pub extern "C" fn js_array_from_value(boxed: f64) -> *mut ArrayHeader {
         let result = array_from_full(undefined, boxed, undefined, undefined);
         return crate::value::js_nanbox_get_pointer(result) as *mut ArrayHeader;
     }
+    let raw = crate::value::js_nanbox_get_pointer(boxed) as usize;
+    if let Some(elements) = super::iterator::typed_array_elements(raw) {
+        return elements;
+    }
     // #9846: the copies below never call `.next()`, so a source whose
     // iteration the program can observe takes the steps of the specification.
     if array_from_family_not_pristine(boxed) {

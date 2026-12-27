@@ -92,8 +92,8 @@ pub(crate) unsafe fn bag_holds_each<const N: usize>(
 /// of its own keys: one pass over its key list comparing each key's bytes
 /// (a view's bag usually holds one internal key, its materialized
 /// `ArrayBuffer` or owner). `false` when the shape alone does not list the
-/// keys (an overflow table) or a key matches, live or deleted: the caller
-/// then asks the complete way. Allocation-free.
+/// keys (an overflow table), a key matches, live or deleted, or a key is a
+/// symbol: the caller then asks the complete way. Allocation-free.
 ///
 /// # Safety
 /// `bag` is a live property bag.
@@ -122,7 +122,7 @@ pub(crate) unsafe fn bag_lacks_each<const N: usize>(
             Some(stored) => !keys
                 .iter()
                 .any(|k| crate::string::key_bytes_equal(stored, k)),
-            None => true,
+            None => false,
         }
     })
 }

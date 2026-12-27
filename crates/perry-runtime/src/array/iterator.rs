@@ -891,7 +891,7 @@ pub(crate) fn intrinsic_array_like_iteration() -> bool {
 /// # Safety
 /// `addr` is a live typed array or byte cell.
 pub(super) unsafe fn typed_array_iterates_as_born(addr: usize) -> bool {
-    use crate::buffer::store::{bag, bag_get, PROTOTYPE_KEY};
+    use crate::buffer::store::{bag, bag_get, bag_lacks_each, PROTOTYPE_KEY};
     use crate::object::shaped_symbols::position;
     if super::array_iteration_facts() & super::ITERATION_MEMBER_WRITABLE != 0
         || !intrinsic_array_like_iteration()
@@ -899,7 +899,7 @@ pub(super) unsafe fn typed_array_iterates_as_born(addr: usize) -> bool {
         return false;
     }
     let bag = bag(addr);
-    if bag.is_null() {
+    if bag.is_null() || bag_lacks_each(bag, [PROTOTYPE_KEY.as_bytes()]) {
         return true;
     }
     let iterator = crate::symbol::well_known_symbol_if_cached("iterator") as usize;
@@ -928,6 +928,24 @@ pub(super) unsafe fn typed_array_iterates_as_born(addr: usize) -> bool {
         link = crate::object::prototype_chain::object_static_prototype(proto);
     }
     false
+}
+
+/// The elements of the typed array or Buffer at `addr`, copied in place of
+/// its iteration. `None` when the program can observe that iteration, and for
+/// any other value.
+pub(super) fn typed_array_elements(addr: usize) -> Option<*mut ArrayHeader> {
+    use crate::typedarray_hook_slots::{lookup_typed_array_kind, typed_array_to_array};
+    let bytes = crate::buffer::is_byte_indexed_buffer(addr);
+    if !bytes && lookup_typed_array_kind(addr).is_none()
+        || !unsafe { typed_array_iterates_as_born(addr) }
+    {
+        return None;
+    }
+    Some(if bytes {
+        crate::buffer::buffer_to_array(addr as *const _)
+    } else {
+        typed_array_to_array(addr as *const _)
+    })
 }
 
 /// May the elements of arguments object `obj` be copied in place of its
@@ -1133,17 +1151,12 @@ fn spread_values_into(
     if let Some(entries) = entries_array_for_small_handle_id(raw_ptr() as i64) {
         return (entries, false);
     }
-    // Byte views iterate their bytes. An ArrayBuffer / DataView is not
-    // iterable: it takes the protocol below, which throws. The byte copy is
-    // the builtin walk only while the program's iteration facts prove it;
-    // otherwise the view takes the protocol like any other iterable.
+    // An ArrayBuffer / DataView is not iterable: it takes the protocol below,
+    // which throws.
+    if let Some(elements) = typed_array_elements(raw_ptr()) {
+        return (elements, false);
+    }
     if crate::buffer::is_byte_indexed_buffer(raw_ptr()) {
-        if unsafe { typed_array_iterates_as_born(raw_ptr()) } {
-            return (
-                crate::buffer::buffer_to_array(raw_ptr() as *const crate::buffer::BufferHeader),
-                false,
-            );
-        }
         return (
             js_iterator_to_array(crate::symbol::js_get_iterator(value.get_nanbox_f64())),
             false,
@@ -1221,16 +1234,6 @@ fn spread_values_into(
         let snap = crate::array::array_subclass_dense_snapshot(value.get_nanbox_f64());
         return (
             crate::value::js_nanbox_get_pointer(snap) as *mut ArrayHeader,
-            false,
-        );
-    }
-    if crate::typedarray_hook_slots::lookup_typed_array_kind(raw_ptr()).is_some()
-        && unsafe { typed_array_iterates_as_born(raw_ptr()) }
-    {
-        return (
-            crate::typedarray_hook_slots::typed_array_to_array(
-                raw_ptr() as *const crate::typedarray_hook_slots::TypedArrayHeader
-            ),
             false,
         );
     }
