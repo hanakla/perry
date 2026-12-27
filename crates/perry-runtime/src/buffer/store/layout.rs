@@ -751,7 +751,7 @@ pub(crate) fn is_foreign_backed_buffer(addr: usize) -> bool {
 
 /// Drop every attribute-table entry keyed by a dead buffer cell's address and
 /// run a foreign-backed buffer's finalizer. The `ByteStore` finalize
-/// hook calls this for every buffer-family cell the sweep frees (#10694). The brand
+/// hook calls this for every buffer-family owner the sweep frees (#10694). The brand
 /// itself needs no pruning: it is the dead cell's type byte, and the next
 /// tenant of the address writes its own. Without this the attribute entries
 /// would leak and a recycled address would inherit them (the #6080 ABA class).
