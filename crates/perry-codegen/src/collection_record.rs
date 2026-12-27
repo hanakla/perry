@@ -5,8 +5,8 @@
 //! compaction epoch the cursor counts from in its `state` word. What the record
 //! walks never changes while the loop runs, so the loop asks once, in front of
 //! its first test ([`begin`]). A step whose cursor names a live entry reads it
-//! here; a hole, a squeeze since the last step and the end of the entries take
-//! the record's cold dispatcher.
+//! here, and a cursor behind the last entry ends the loop here; a hole and a
+//! squeeze since the last step take the record's cold dispatcher.
 //!
 //! The entry of a `Map` is a pair. A loop whose head only takes it apart
 //! (`for (const [k, v] of m)`) makes none: the step leaves the key and the value
@@ -220,16 +220,24 @@ fn payload(ctx: &mut FnCtx<'_>, r: &Record) -> String {
     blk.and(I64, &bits, POINTER_MASK_I64)
 }
 
+/// An edge of a step into the merge of the record's test.
+pub(crate) struct StepEdge {
+    pub value: String,
+    /// `i1`: there is an entry.
+    pub ready: &'static str,
+    pub pred: String,
+}
+
 /// The step of a record in protocol mode, from the current block. It enters
-/// `merge` with the value of an entry, or `cold` with the record unchanged.
-/// Returns the edges into `merge`, as value and predecessor, and the
-/// dispatcher's operation for `cold`.
+/// `merge` with the value of an entry or at the end, or `cold` with the record
+/// unchanged. Returns the edges into `merge` and the dispatcher's operation for
+/// `cold`.
 pub(crate) fn lower_step(
     ctx: &mut FnCtx<'_>,
     r: &Record,
     cold: &str,
     merge: &str,
-) -> (Vec<(String, String)>, &'static str) {
+) -> (Vec<StepEdge>, &'static str) {
     let of = ctx.collection_loop.as_ref().filter(|of| of.mode == r.mode);
     let Some(of) = of else {
         ctx.block().br(cold);
@@ -253,14 +261,20 @@ pub(crate) fn lower_step(
     blk.cond_br(&is_map, &map_label, &set_label);
 
     ctx.current_block = set_idx;
-    let (element, _) = live_entry(ctx, &SET, &handle, &cursor, &epoch, cold);
+    let end_idx = ctx.new_block("collection.end");
+    let end_label = ctx.block_label(end_idx);
+    let (element, _) = live_entry(ctx, &SET, &handle, &cursor, &epoch, (&end_label, cold));
     advance(ctx, r, &cursor);
-    let mut steps = vec![(element, ctx.block().label.clone())];
+    let mut steps = vec![StepEdge {
+        value: element,
+        ready: "true",
+        pred: ctx.block().label.clone(),
+    }];
     ctx.block().br(merge);
 
     if let Some(map_idx) = map {
         ctx.current_block = map_idx;
-        let (key, address) = live_entry(ctx, &MAP, &handle, &cursor, &epoch, cold);
+        let (key, address) = live_entry(ctx, &MAP, &handle, &cursor, &epoch, (&end_label, cold));
         advance(ctx, r, &cursor);
         let blk = ctx.block();
         let value_addr = blk.add(I64, &address, "8");
@@ -268,9 +282,27 @@ pub(crate) fn lower_step(
         let value = blk.load(DOUBLE, &value_ptr);
         blk.store_volatile(DOUBLE, &key, &r.fields[5]);
         blk.store_volatile(DOUBLE, &value, &r.fields[2]);
-        steps.push((undefined(), blk.label.clone()));
+        steps.push(StepEdge {
+            value: undefined(),
+            ready: "true",
+            pred: blk.label.clone(),
+        });
         blk.br(merge);
     }
+
+    // The plan's release after the loop ends the custody of the collection.
+    ctx.current_block = end_idx;
+    let blk = ctx.block();
+    if unpaired {
+        blk.store_volatile(DOUBLE, &undefined(), &r.fields[5]);
+        blk.store_volatile(DOUBLE, &undefined(), &r.fields[2]);
+    }
+    steps.push(StepEdge {
+        value: undefined(),
+        ready: "false",
+        pred: blk.label.clone(),
+    });
+    blk.br(merge);
     (steps, if unpaired { "7" } else { "6" })
 }
 
@@ -296,37 +328,37 @@ fn undefined() -> String {
     crate::nanbox::double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED))
 }
 
-/// The key and the address of the entry `cursor` names. Leaves for `cold`
-/// unless nothing was squeezed since `epoch` and the entry exists and is live.
-/// It is then the next one: every raw index below a collection's first live
-/// entry holds a hole.
+/// The key and the address of the entry `cursor` names. Leaves for `end` when
+/// the cursor is behind the last entry, and for `cold` when the entry is a hole
+/// or entries were squeezed since `epoch`. The entry is the next one: every raw
+/// index below a collection's first live entry holds a hole.
 fn live_entry(
     ctx: &mut FnCtx<'_>,
     layout: &Layout,
     handle: &str,
     cursor: &str,
     epoch: &str,
-    cold: &str,
+    (end, cold): (&str, &str),
 ) -> (String, String) {
+    let current_idx = ctx.new_block(&format!("collection.{}.current", layout.stem));
+    let current_label = ctx.block_label(current_idx);
     let probe_idx = ctx.new_block(&format!("collection.{}.probe", layout.stem));
     let live_idx = ctx.new_block(&format!("collection.{}.live", layout.stem));
     let probe_label = ctx.block_label(probe_idx);
     let live_label = ctx.block_label(live_idx);
 
+    let epoch_now = header_field(ctx, handle, layout.epoch);
     let blk = ctx.block();
-    let mut field = |offset: &str| {
-        let addr = blk.add(I64, handle, offset);
-        let ptr = blk.inttoptr(I64, &addr);
-        blk.load(I32, &ptr)
-    };
-    let used = field(layout.used);
-    let current = field(layout.epoch);
-    let current = blk.uitofp(I32, &current, DOUBLE);
-    let same_epoch = blk.fcmp("oeq", &current, epoch);
+    let epoch_now = blk.uitofp(I32, &epoch_now, DOUBLE);
+    let same_epoch = blk.fcmp("oeq", &epoch_now, epoch);
+    blk.cond_br(&same_epoch, &current_label, cold);
+
+    ctx.current_block = current_idx;
+    let used = header_field(ctx, handle, layout.used);
+    let blk = ctx.block();
     let index = blk.fptoui(DOUBLE, cursor, I32);
     let in_range = blk.icmp_ult(I32, &index, &used);
-    let readable = blk.and(I1, &same_epoch, &in_range);
-    blk.cond_br(&readable, &probe_label, cold);
+    blk.cond_br(&in_range, &probe_label, end);
 
     ctx.current_block = probe_idx;
     let blk = ctx.block();
@@ -343,6 +375,13 @@ fn live_entry(
     blk.cond_br(&is_live, &live_label, cold);
     ctx.current_block = live_idx;
     (key, address)
+}
+
+fn header_field(ctx: &mut FnCtx<'_>, handle: &str, offset: &str) -> String {
+    let blk = ctx.block();
+    let addr = blk.add(I64, handle, offset);
+    let ptr = blk.inttoptr(I64, &addr);
+    blk.load(I32, &ptr)
 }
 
 fn advance(ctx: &mut FnCtx<'_>, r: &Record, cursor: &str) {

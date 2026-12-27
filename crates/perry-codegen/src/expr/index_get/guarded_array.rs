@@ -1359,9 +1359,9 @@ pub(crate) fn lower_record_next(
     let mut values: Vec<(&str, &str)> =
         vec![(&fast_value, &fp), (&absent, &ep), (&cold_value, &cp)];
     let mut readies: Vec<(&str, &str)> = vec![("true", &fp), ("false", &ep), (&cold_ready, &cp)];
-    for (value, pred) in &steps {
-        values.push((value, pred));
-        readies.push(("true", pred));
+    for step in &steps {
+        values.push((&step.value, &step.pred));
+        readies.push((step.ready, &step.pred));
     }
     let value = ctx.block().phi(DOUBLE, &values);
     let ready = ctx.block().phi(I1, &readies);
