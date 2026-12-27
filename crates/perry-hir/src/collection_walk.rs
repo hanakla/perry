@@ -7,7 +7,7 @@
 //! an entry read by slot. `untrust_items` takes the annotation's types off its
 //! bindings: its iterator may bring any value.
 use crate::analysis::collect_local_refs_stmt;
-use crate::ir::{Expr, Function, Module, Stmt, UnaryOp};
+use crate::ir::{Expr, Function, IteratorClose, Module, Stmt, UnaryOp};
 use crate::iterator_record::walk_stmt;
 use crate::types::{LocalId, Type};
 use crate::walker::{module_for_each_code_root_mut, walk_expr_children_mut};
@@ -193,7 +193,7 @@ impl Pick<'_> {
             body,
             catch: Some(catch),
             finally,
-            forof_completion: Some(state),
+            forof_completion: Some(IteratorClose::Completion(state)),
             ..
         } = &list[end]
         else {

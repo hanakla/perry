@@ -92,7 +92,7 @@ impl SH for Stmt {
                 body,
                 catch,
                 finally,
-                forof_completion: _,
+                forof_completion,
                 byte_offset,
             } => {
                 tag(h, 13);
@@ -100,6 +100,8 @@ impl SH for Stmt {
                 body.hash(h);
                 catch.hash(h);
                 finally.hash(h);
+                // Codegen drops a try that has this mark.
+                matches!(forof_completion, Some(IteratorClose::Catch)).hash(h);
             }
             Stmt::Switch {
                 discriminant,

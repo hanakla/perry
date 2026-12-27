@@ -187,4 +187,69 @@ async function inAsync(source: any): Promise<string> {
   [a, b] = [b, a];
   return `${a},${b}`;
 }
-inAsync([1]).then((text) => show("async", text, "end"));
+
+// Each generator says when it is closed.
+const closes: string[] = [];
+function* values(name: string): Generator<any> {
+  try {
+    yield undefined;
+    yield 2;
+    yield 3;
+  } finally {
+    closes.push(name);
+  }
+}
+const closed = (): string => closes.splice(0).join("+");
+const target: any = {
+  set x(_: unknown) {
+    throw new Error("setter");
+  },
+};
+function consecutive(q: any): string {
+  let b: any = "before";
+  const [] = [closed()];
+  try {
+    [target.x, b] = q;
+  } catch (error) {
+    return `${(error as Error).message} ${b} ${closed()}`;
+  }
+  return "no error";
+}
+function consecutiveNames(p: any, q: any): string {
+  const [] = p;
+  let a: any;
+  let b: any;
+  [a, b] = q;
+  return `${a},${b} ${closed()}`;
+}
+show("consecutive", consecutive(values("q")), consecutiveNames(values("p"), values("q")), consecutiveNames([1], [2, 3]));
+function leavesThroughFinally(p: any): string {
+  let a: any;
+  let b: any;
+  try {
+    [a, b] = p;
+    return `${a},${b}`;
+  } finally {
+    closes.push("finally");
+  }
+}
+show("finally", leavesThroughFinally([1, 2]), closed(), leavesThroughFinally(values("p")), closed());
+async function awaitThrows(p: any): Promise<string> {
+  let a: any = "before";
+  let b: any = "before";
+  const fails = async (): Promise<any> => {
+    throw new Error("awaited");
+  };
+  try {
+    [a = await fails(), b] = p;
+  } catch (error) {
+    return `${(error as Error).message} ${a},${b} ${closed()}`;
+  }
+  return `${a},${b} ${closed()}`;
+}
+inAsync([1])
+  .then((text) => show("async", text, "end"))
+  .then(() => awaitThrows(values("p")))
+  .then((text) => show("await throws", text))
+  .then(() => awaitThrows([1, 2]))
+  .then((text) => show("await not needed", text));

@@ -440,9 +440,15 @@ fn a_finally_with_an_enclosing_handler_is_linearized() {
     };
     // Innermost first.
     assert_eq!(linearized(false, None), [true, false]);
-    assert_eq!(linearized(false, Some(7)), [true, false]);
+    assert_eq!(
+        linearized(false, Some(perry_hir::IteratorClose::Completion(7))),
+        [true, false]
+    );
     assert_eq!(linearized(true, None), [true, false]);
-    assert_eq!(linearized(true, Some(7)), [false, false]);
+    assert_eq!(
+        linearized(true, Some(perry_hir::IteratorClose::Completion(7))),
+        [false, false]
+    );
 }
 
 /// A suspending `finally` inside a suspending `finally` has a completion

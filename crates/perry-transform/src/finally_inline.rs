@@ -809,6 +809,46 @@ mod exit_tests {
         assert!(finally.is_some() && finally < ret, "{body:?}");
     }
 
+    /// Codegen drops the `try` of an array pattern by its mark alone, so the
+    /// guard around the `catch` must leave its rethrow on every path.
+    #[test]
+    fn the_catch_of_an_array_pattern_keeps_its_mark_and_its_rethrow() {
+        let mut body = vec![Stmt::Try {
+            byte_offset: 0,
+            body: Vec::new(),
+            catch: Some(perry_hir::CatchClause {
+                param: Some((2, "error".into())),
+                body: vec![Stmt::Throw(Expr::LocalGet(2))],
+            }),
+            finally: None,
+            forof_completion: Some(perry_hir::IteratorClose::Catch),
+        }];
+        process_stmts(&mut body, &[], 0, 0, &mut HashMap::new(), &mut 3);
+        let [Stmt::Try {
+            catch: Some(catch),
+            finally: None,
+            forof_completion: Some(perry_hir::IteratorClose::Catch),
+            ..
+        }] = body.as_slice()
+        else {
+            panic!("{body:?}");
+        };
+        let [Stmt::If {
+            then_branch,
+            else_branch: Some(otherwise),
+            ..
+        }] = catch.body.as_slice()
+        else {
+            panic!("{catch:?}");
+        };
+        for branch in [then_branch, otherwise] {
+            assert!(matches!(
+                branch.last(),
+                Some(Stmt::Throw(Expr::LocalGet(2)))
+            ));
+        }
+    }
+
     #[test]
     fn generated_exit_guards_keep_boolean_constructor_evidence() {
         let mut body = vec![Stmt::Try {
