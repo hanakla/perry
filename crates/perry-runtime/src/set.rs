@@ -1959,16 +1959,16 @@ fn js_set_foreach_impl(
     // TypeError before iterating (and before any null-set early return).
     crate::array::js_validate_array_callback(callback);
     let set = clean_set_ptr(set);
-    if set.is_null() {
+    if set.is_null() || unsafe { (*set).size } == 0 {
         return;
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let set_handle = scope.root_raw_const_ptr(set);
-    let callback_handle = scope.root_nanbox_f64(callback);
     let this_handle = scope.root_nanbox_f64(this_arg);
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
-    set_foreach_enter(set);
+    let (callback, enters_body) = crate::closure::bind_loop_callback(&scope, callback, this_arg);
+    set_foreach_enter(set_handle.get_raw_const_ptr());
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
     #[cfg(feature = "native-host-objects")]
@@ -2002,7 +2002,7 @@ fn js_set_foreach_impl(
                 continue;
             }
             let args = [value, value, set_value];
-            let cb = callback_handle.get_nanbox_f64();
+            let cb = callback.get_nanbox_f64();
             let this_v = crate::closure::JsThis::from_f64(this_handle.get_nanbox_f64());
             #[cfg(feature = "native-host-objects")]
             if host_callbacks {
@@ -2022,7 +2022,7 @@ fn js_set_foreach_impl(
                 }
                 continue;
             }
-            let _ = crate::closure::native_call_value_this(cb, this_v, args.as_ptr(), args.len());
+            crate::closure::call_loop_callback(cb, enters_body, this_v, args);
         }
     }
     let set = set_handle.get_raw_const_ptr::<SetHeader>();

@@ -3342,7 +3342,7 @@ fn js_map_foreach_impl(
     // numeric value — is dereferenced as a function pointer and segfaults.
     crate::array::js_validate_array_callback(callback);
     let map = clean_map_ptr(map);
-    if map.is_null() {
+    if map.is_null() || unsafe { (*map).size } == 0 {
         return;
     }
     if !map_foreach_is_active(map) {
@@ -3350,13 +3350,13 @@ fn js_map_foreach_impl(
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let map_handle = scope.root_raw_const_ptr(map);
-    let callback_handle = scope.root_nanbox_f64(callback);
     let this_handle = scope.root_nanbox_f64(this_arg);
     // When a subclass instance is the observable receiver, root it too so it
     // survives a GC triggered inside the callback.
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
-    map_foreach_enter(map);
+    let (callback, enters_body) = crate::closure::bind_loop_callback(&scope, callback, this_arg);
+    map_foreach_enter(map_handle.get_raw_const_ptr());
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
     #[cfg(feature = "native-host-objects")]
@@ -3393,10 +3393,8 @@ fn js_map_foreach_impl(
                 continue;
             }
             let args = [value, key, map_value];
-            let cb = callback_handle.get_nanbox_f64();
+            let cb = callback.get_nanbox_f64();
             let this_v = crate::closure::JsThis::from_f64(this_handle.get_nanbox_f64());
-            // `thisArg` is the callback's receiver; the value-call path
-            // dispatches the NaN-boxed callback with the full arg vector.
             #[cfg(feature = "native-host-objects")]
             if host_callbacks {
                 if let Err(reason) =
@@ -3415,7 +3413,7 @@ fn js_map_foreach_impl(
                 }
                 continue;
             }
-            let _ = crate::closure::native_call_value_this(cb, this_v, args.as_ptr(), args.len());
+            crate::closure::call_loop_callback(cb, enters_body, this_v, args);
         }
     }
     let map = map_handle.get_raw_const_ptr::<MapHeader>();
