@@ -365,15 +365,6 @@ pub(crate) fn finish_in_place_promotion(
             super::block::old_gen_in_use_bytes_add(offset);
             install_block_into(old, block);
             retag_block_space(base, size, HeapGeneration::Old, HeapSpace::Old);
-            // Ownership/generation are committed; speculative retag and its
-            // rollback never change backing advice.
-            unsafe {
-                super::region::advise(
-                    data,
-                    size,
-                    super::region::kind_for(HeapGeneration::Old, size),
-                );
-            }
         }
     });
 

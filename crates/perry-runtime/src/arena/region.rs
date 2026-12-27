@@ -151,28 +151,25 @@ pub(super) fn backing_len(len: usize) -> usize {
 
 /// Complete payload units are dense backing in every generation, including
 /// refilled nursery blocks. Sub-unit extents and partial tails stay on base
-/// pages. Advice precedes writes; neither prefault nor collapse.
-pub(super) unsafe fn advise(data: *mut u8, len: usize, kind: Kind) {
-    #[cfg(target_os = "linux")]
-    {
-        let mapped = mapped_len(len).expect("invalid region extent");
-        let _ = kind;
-        // Units are counted from the extent base, metadata included.
-        let base = data.sub(META);
-        let dense = (len + META) / ALIGN * ALIGN;
-        if dense != 0 {
-            advise_thp(base.cast(), dense, libc::MADV_HUGEPAGE);
-        }
-        if dense < mapped {
-            advise_thp(
-                base.add(dense).cast(),
-                mapped - dense,
-                libc::MADV_NOHUGEPAGE,
-            );
-        }
+/// pages. Advice precedes writes; neither prefault nor collapse. It follows from
+/// the length alone and stays with the mapping, so a pooled or promoted
+/// extent keeps it.
+#[cfg(target_os = "linux")]
+unsafe fn advise(data: *mut u8, len: usize) {
+    let mapped = mapped_len(len).expect("invalid region extent");
+    // Units are counted from the extent base, metadata included.
+    let base = data.sub(META);
+    let dense = (len + META) / ALIGN * ALIGN;
+    if dense != 0 {
+        advise_thp(base.cast(), dense, libc::MADV_HUGEPAGE);
     }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (data, len, kind);
+    if dense < mapped {
+        advise_thp(
+            base.add(dense).cast(),
+            mapped - dense,
+            libc::MADV_NOHUGEPAGE,
+        );
+    }
 }
 
 /// THP advice is a hint: kernels built without CONFIG_TRANSPARENT_HUGEPAGE
@@ -221,7 +218,7 @@ unsafe fn map_extent(kind: Kind, len: usize) -> *mut u8 {
         // The reservation publishes and returns the usable start.
         let data = reservation::map(kind, mapped);
         if !data.is_null() {
-            advise(data, len, kind);
+            advise(data, len);
         }
         data
     }
@@ -476,7 +473,7 @@ mod tests {
     fn reused_whole_region_keeps_dense_advice_in_nursery() {
         unsafe {
             let data = map(Kind::OldBlock, ALIGN);
-            advise(data, ALIGN, Kind::NurseryBlock);
+            advise(data, ALIGN);
             assert!(flags_for(data).split_whitespace().any(|v| v == "hg"));
             unmap(data, ALIGN);
         }

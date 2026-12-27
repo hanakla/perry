@@ -1,6 +1,8 @@
 use super::super::*;
 use super::support::*;
 use std::cell::Cell;
+#[cfg(target_os = "linux")]
+mod array_growth_pages;
 mod array_spread_birth;
 mod arraylike_callbacks;
 mod arraylike_mutators;
