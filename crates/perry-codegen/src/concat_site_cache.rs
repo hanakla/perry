@@ -157,7 +157,8 @@ fn concat_site_global_name(ctx: &FnCtx<'_>, site_id: u32) -> String {
 
 /// `left` is a string literal and `right` is proven small: the site gets a table.
 pub(crate) fn admits(ctx: &FnCtx<'_>, left: &Expr, right: &Expr) -> bool {
-    concat_site_cache_enabled()
+    false
+        && concat_site_cache_enabled()
         && matches!(left, Expr::String(_))
         && right_operand_proven_small(ctx, right)
 }
