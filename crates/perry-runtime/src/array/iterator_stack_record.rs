@@ -1,5 +1,7 @@
 //! Cold protocol and completion operations over a caller-owned GC stack range.
-use crate::value::TAG_UNDEFINED;
+use crate::collection_iter_object::{make_pair_array, next_collection_entry};
+use crate::object::map_set_subclass::CollectionBacking;
+use crate::value::{JSValue, TAG_UNDEFINED};
 
 /// All six words are mutable roots in the caller's native home map (or its
 /// shadow frame). Numeric words decode to no heap pointer. Never keep a Rust
@@ -12,6 +14,68 @@ pub struct ArrayStackRecord {
     pub state: f64,
     pub protocol: f64,
     pub value: f64,
+}
+
+/// Enter a loop over a Map or a Set that iterates by default. As for an array,
+/// the record holds the source and a cursor, and no iterator is made: `next` is
+/// the raw cursor (a number, which no captured `next` is) and `state`, which
+/// the loop writes only when it completes, the compaction epoch it counts from.
+pub(super) unsafe fn enter_collection(
+    record: *mut ArrayStackRecord,
+    collection: CollectionBacking,
+) {
+    let raw = match collection {
+        CollectionBacking::Map(map) => map as i64,
+        CollectionBacking::Set(set) => set as i64,
+    };
+    let payload = crate::value::js_nanbox_pointer(raw);
+    // GC_STORE_AUDIT(STACK): the caller publishes this whole home range.
+    std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).payload), payload);
+    // GC_STORE_AUDIT(STACK): a number.
+    std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).next), 0.0);
+    std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).state), 0.0);
+}
+
+/// One step of a collection record. Returns done. With `unpaired`, an entry of a
+/// Map leaves its key in `value` and its value in `index`.
+unsafe fn step_collection(record: *mut ArrayStackRecord, unpaired: bool) -> bool {
+    let payload = std::ptr::read_volatile(std::ptr::addr_of!((*record).payload));
+    let cursor = std::ptr::read_volatile(std::ptr::addr_of!((*record).next)) as u32;
+    let epoch = std::ptr::read_volatile(std::ptr::addr_of!((*record).state)) as u32;
+    let raw = crate::value::js_nanbox_get_pointer(payload) as usize;
+    let is_map = crate::value::addr_class::pointer_value_header(payload.to_bits())
+        .is_some_and(|header| header.obj_type == crate::gc::GC_TYPE_MAP);
+    let collection = if is_map {
+        CollectionBacking::Map(raw as *mut crate::map::MapHeader)
+    } else {
+        CollectionBacking::Set(raw as *mut crate::set::SetHeader)
+    };
+    let Some(entry) = next_collection_entry(collection, cursor, epoch) else {
+        clear_record(record);
+        return true;
+    };
+    // GC_STORE_AUDIT(STACK): numbers.
+    std::ptr::write_volatile(
+        std::ptr::addr_of_mut!((*record).next),
+        f64::from(entry.cursor),
+    );
+    std::ptr::write_volatile(
+        std::ptr::addr_of_mut!((*record).state),
+        f64::from(entry.epoch),
+    );
+    // The pair may collect. The record's own word keeps the collection.
+    let value = if !is_map {
+        entry.value
+    } else if unpaired {
+        // GC_STORE_AUDIT(STACK): the caller publishes this whole home range.
+        std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).index), entry.value);
+        entry.key
+    } else {
+        make_pair_array(entry.key, entry.value)
+    };
+    // GC_STORE_AUDIT(STACK): the caller publishes this whole home range.
+    std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).value), value);
+    false
 }
 
 /// Release before a reentrant call, after its arguments have been placed in
@@ -44,12 +108,29 @@ pub unsafe extern "C-unwind" fn js_array_record_stack_dispatch(
             std::ptr::write_volatile(std::ptr::addr_of_mut!((*record).$field), $value)
         };
     }
+    // Operation 7 is 6 for a loop whose head takes the pair of an entry apart,
+    // and 8 makes the pair of the entry that 7 left.
+    if op == 8 {
+        return make_pair_array(read!(value), read!(index));
+    }
+    let unpaired = op == 7;
+    let op = if unpaired { 6 } else { op };
+    let collection =
+        read!(protocol) != 0.0 && JSValue::from_bits(read!(next).to_bits()).is_number();
+    if collection && matches!(op, 1 | 6) {
+        return f64::from_bits(if step_collection(record, unpaired) {
+            crate::value::TAG_TRUE
+        } else {
+            crate::value::TAG_FALSE
+        });
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let payload = scope.root_nanbox_f64(read!(payload));
     // Completion may need an error; Capture/Step need captured next instead.
     let auxiliary = scope.root_nanbox_f64(if op == 4 { read!(value) } else { read!(next) });
     let index = read!(index);
-    let state = read!(state);
+    // Closing a collection's intrinsic iterator is unobservable.
+    let state = if collection { 2.0 } else { read!(state) };
     let protocol = read!(protocol);
     clear_record(record);
     match op {
@@ -282,6 +363,81 @@ mod tests {
             assert_eq!(record.value.to_bits(), TAG_UNDEFINED);
         }
     }
+    /// A loop over a Map makes no iterator: the record keeps the Map and a
+    /// cursor, which follows the entries through a squeeze and a collection.
+    #[test]
+    fn a_collection_record_holds_the_collection_and_a_cursor() {
+        let _nursery = crate::gc::CopyingNurseryTestGuard::new(6);
+        let _triggers = crate::gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
+        let _evacuate = crate::gc::knob_overrides::ForcedEvacuationTestGuard::on();
+        let absent = f64::from_bits(TAG_UNDEFINED);
+        let mut record = ArrayStackRecord {
+            payload: absent,
+            next: absent,
+            index: 0.0,
+            state: 2.0,
+            protocol: 1.0,
+            value: absent,
+        };
+        crate::gc::js_shadow_slot_bind(0, std::ptr::addr_of_mut!(record.payload).cast());
+        crate::gc::js_shadow_slot_bind(1, std::ptr::addr_of_mut!(record.next).cast());
+        crate::gc::js_shadow_slot_bind(5, std::ptr::addr_of_mut!(record.value).cast());
+        let map_of = |record: &ArrayStackRecord| {
+            crate::value::js_nanbox_get_pointer(record.payload) as *mut crate::map::MapHeader
+        };
+        let mut map = crate::map::js_map_alloc(4);
+        for key in 0..100 {
+            map = crate::map::js_map_set(map, f64::from(key), f64::from(key * 10));
+        }
+        let source = crate::value::js_nanbox_pointer(map as i64);
+        record.payload = source;
+        unsafe {
+            let enter = super::super::iterator_step::js_array_record_stack_enter;
+            assert_eq!(enter(&mut record, 0, 0), 1);
+            assert_eq!(record.payload.to_bits(), source.to_bits());
+            assert_eq!((record.next, record.state), (0.0, 0.0));
+            let elements = |pair: f64| {
+                let pair =
+                    crate::value::js_nanbox_get_pointer(pair) as *const super::super::ArrayHeader;
+                (
+                    super::super::js_array_get_f64(pair, 0),
+                    super::super::js_array_get_f64(pair, 1),
+                )
+            };
+            for key in 0..90 {
+                let expected = (f64::from(key), f64::from(key * 10));
+                let unpaired = key % 2 == 0;
+                let step = if unpaired { 7 } else { 6 };
+                let done = js_array_record_stack_dispatch(&mut record, step);
+                assert_eq!(done.to_bits(), crate::value::TAG_FALSE);
+                if unpaired {
+                    assert_eq!((record.value, record.index), expected);
+                    let pair = js_array_record_stack_dispatch(&mut record, 8);
+                    assert_eq!(elements(pair), expected);
+                } else {
+                    assert_eq!(elements(record.value), expected);
+                }
+                crate::map::js_map_delete(map_of(&record), f64::from(key));
+                if key % 30 == 0 {
+                    let cycles = crate::gc::copying_minor_cycles();
+                    crate::gc::gc_collect_minor();
+                    assert!(crate::gc::copying_minor_cycles() > cycles);
+                }
+            }
+            assert!(
+                record.next < 90.0,
+                "the deletes must squeeze the entries below the cursor"
+            );
+            // Leaving the loop closes nothing and releases the record.
+            assert_eq!(
+                js_array_record_stack_dispatch(&mut record, 2).to_bits(),
+                TAG_UNDEFINED
+            );
+            assert_eq!(record.payload.to_bits(), TAG_UNDEFINED);
+            assert_eq!(record.next.to_bits(), TAG_UNDEFINED);
+        }
+    }
+
     #[test]
     fn stack_record_abi_is_six_gc_words() {
         assert_eq!(std::mem::size_of::<ArrayStackRecord>(), 48);

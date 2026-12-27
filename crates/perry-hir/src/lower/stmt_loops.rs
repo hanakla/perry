@@ -1079,6 +1079,11 @@ pub(super) fn lower_stmt_for_of_inner(
     // shape produced by `Map<K, V> | undefined` parameters/returns).
     let type_contains_map =
         |ty: &Type| -> bool { matches!(ty, Type::Generic { base, .. } if base == "Map") };
+    // Measurement only: annotated collections take the record too.
+    let iterable_type = iterable_type.filter(|ty| {
+        for_of_stmt.is_await
+            || !matches!(ty, Type::Generic { base, .. } if base == "Map" || base == "Set")
+    });
     let is_iterable_map = match &iterable_type {
         Some(Type::Generic { base, .. }) if base == "Map" => true,
         Some(Type::Union(variants)) => variants.iter().any(type_contains_map),

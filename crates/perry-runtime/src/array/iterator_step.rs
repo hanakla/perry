@@ -38,9 +38,12 @@ pub unsafe extern "C-unwind" fn js_iterator_step(iter: f64, next: f64, out: *mut
                         }
                         crate::collection_iter_object::MAP_ITERATOR_CLASS_ID
                         | crate::collection_iter_object::SET_ITERATOR_CLASS_ID => {
-                            crate::collection_iter_object::dispatch_collection_iterator_step(
-                                obj, &mut step,
-                            )
+                            if let Some(value) =
+                                crate::collection_iter_object::advance_collection_iterator(obj)
+                            {
+                                step.value = f64::from_bits(value.bits());
+                                step.done = false;
+                            }
                         }
                         crate::string::STRING_ITERATOR_CLASS_ID => {
                             crate::string::dispatch_string_iterator_step(obj, &mut step)
@@ -310,6 +313,14 @@ unsafe fn array_record_refused(
     if record.is_null() {
         return 1;
     }
+    if method.is_none() {
+        if let Some(collection) =
+            crate::object::map_set_subclass::default_iteration_collection(value)
+        {
+            super::iterator_stack_record::enter_collection(record, collection);
+            return 1;
+        }
+    }
     // Transfer custody before any user call: its acquisition roots the receiver,
     // and unwinding skips Rust cleanup. No allocation precedes that transfer.
     super::iterator_stack_record::clear_record(record);
@@ -319,7 +330,12 @@ unsafe fn array_record_refused(
     };
     let scope = crate::gc::RuntimeHandleScope::new();
     let iter = scope.root_nanbox_f64(iter);
-    let next = iterator_next_method_rooted(&iter);
+    let mut next = iterator_next_method_rooted(&iter);
+    if JSValue::from_bits(next.to_bits()).is_number() {
+        // A number there is the cursor of a collection record. The first step
+        // throws for either word: neither is callable.
+        next = f64::from_bits(TAG_UNDEFINED);
+    }
     // GC_STORE_AUDIT(STACK): publish the sole captured IteratorRecord after reentry.
     std::ptr::write_volatile(
         std::ptr::addr_of_mut!((*record).payload),

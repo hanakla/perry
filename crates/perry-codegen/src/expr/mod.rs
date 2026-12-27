@@ -139,7 +139,7 @@ pub(crate) fn literal_descriptor_worker_ir() -> String {
     literal_descriptor::tests::worker_program_ir()
 }
 #[cfg(test)]
-mod collection_walk_tests;
+mod map_entry_at_tests;
 #[cfg(test)]
 mod member_update_class_field_tests;
 #[cfg(test)]
@@ -1231,6 +1231,8 @@ pub(crate) struct FnCtx<'a> {
     /// Entry-proved source, scoped to the existing length-property lowering.
     pub array_record_length_local: Option<u32>,
     pub array_stack_records: std::collections::HashMap<u32, crate::array_record_stack::Record>,
+    /// The for-of loop being lowered, if it may walk a `Map` or a `Set`.
+    pub(crate) collection_loop: Option<crate::collection_record::CollectionLoop>,
     pub pending_declares: Vec<(String, crate::types::LlvmType, Vec<crate::types::LlvmType>)>,
 
     /// LocalIds that are provably integer-valued — i.e., initialized from
@@ -1469,9 +1471,6 @@ pub(crate) struct FnCtx<'a> {
     /// The loops that hold an Array local's length by the facts
     /// (`expr::held_len`), innermost last.
     pub held_lens: Vec<held_len::HeldLen>,
-    /// The entry a collection walk's test already read, for the bindings at
-    /// the head of its body (`expr::collection_walk`).
-    pub(crate) walk_entry: Option<collection_walk::WalkEntry>,
     /// The loops being lowered and the polls each may take back
     /// (`stmt::loops::bounded_poll`).
     pub loop_polls: crate::stmt::bounded_poll::Scopes,
@@ -3582,7 +3581,6 @@ pub(crate) mod class_env;
 pub(crate) mod class_field_push;
 pub(crate) mod class_first_evaluation;
 mod closure;
-pub(crate) mod collection_walk;
 #[cfg(test)]
 mod sort_numeric_codegen_tests;
 pub(crate) use closure::{plain_async_step_release_ids, push_capture_word};

@@ -316,41 +316,48 @@ pub(crate) fn subclass_backing_for_default_iteration(value: f64) -> Option<Colle
     subclass_backing_of(value)
 }
 
+/// The collection whose entries a loop over `value` may read itself: a genuine
+/// `Map` / `Set` or the hidden backing of a subclass instance, when `value`
+/// reads the intrinsic `@@iterator`. The `next` of the iterator that member
+/// makes is the intrinsic one too, and it has no `return`: the lock of its
+/// prototype refuses both (`perry_abi::lock`, an image key and `Close`).
+pub(crate) fn default_iteration_collection(value: f64) -> Option<CollectionBacking> {
+    if let Some(collection) = plain_collection_default_iteration(value) {
+        return Some(collection);
+    }
+    match genuine_collection(value) {
+        // Some collection of the program had its `@@iterator` written: this
+        // one keeps the intrinsic member unless it owns one.
+        Some(collection) => collection_reads_intrinsic_iterator(collection).then_some(collection),
+        None => subclass_backing_for_default_iteration(value),
+    }
+}
+
+fn genuine_collection(value: f64) -> Option<CollectionBacking> {
+    if !JSValue::from_bits(value.to_bits()).is_pointer() {
+        return None;
+    }
+    let raw = (value.to_bits() & POINTER_MASK) as usize;
+    if crate::map::is_registered_map(raw) {
+        return Some(CollectionBacking::Map(raw as *mut MapHeader));
+    }
+    crate::set::is_registered_set(raw).then_some(CollectionBacking::Set(raw as *mut SetHeader))
+}
+
 /// May a loop over `value`, annotated as a collection of `kind`, read the
-/// entries of that collection by index? The value must be one (a genuine
-/// `Map` / `Set`, or an instance of a subclass, whose entries are its hidden
-/// backing's) and, unless the loop calls one of its views (`view`), its
-/// `@@iterator` must be the intrinsic one.
+/// entries of that collection by index? The value must be one and, unless the
+/// loop calls one of its views (`view`), iterate them by default.
 pub(crate) fn walked_by_index(value: f64, kind: CollectionKind, view: bool) -> bool {
-    let is_kind = |backing: Option<CollectionBacking>| match backing {
+    let collection = if view {
+        genuine_collection(value).or_else(|| subclass_backing_of(value))
+    } else {
+        default_iteration_collection(value)
+    };
+    match collection {
         Some(CollectionBacking::Map(_)) => kind == CollectionKind::Map,
         Some(CollectionBacking::Set(_)) => kind == CollectionKind::Set,
         None => false,
-    };
-    if is_kind(plain_collection_default_iteration(value)) {
-        return true;
     }
-    let jsv = JSValue::from_bits(value.to_bits());
-    if !jsv.is_pointer() {
-        return false;
-    }
-    let raw = (value.to_bits() & POINTER_MASK) as usize;
-    let genuine = match kind {
-        CollectionKind::Map => crate::map::is_registered_map(raw)
-            .then_some(CollectionBacking::Map(raw as *mut MapHeader)),
-        CollectionKind::Set => crate::set::is_registered_set(raw)
-            .then_some(CollectionBacking::Set(raw as *mut SetHeader)),
-    };
-    if let Some(collection) = genuine {
-        // Some collection of the program had its `@@iterator` written: this
-        // one keeps the intrinsic member unless it owns one.
-        return view || collection_reads_intrinsic_iterator(collection);
-    }
-    is_kind(if view {
-        subclass_backing_of(value)
-    } else {
-        subclass_backing_for_default_iteration(value)
-    })
 }
 
 /// `super()` for a `class X extends Map | Set`. `kind`: 0 = Map, 1 = Set.

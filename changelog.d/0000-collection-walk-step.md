@@ -1,1 +1,0 @@
-perf: the step of a `for…of` walk over a `Map` or a `Set` and the read of its entry are one inline sequence. The runtime functions remain the fallback for a deleted entry, a compaction and a subclass instance.

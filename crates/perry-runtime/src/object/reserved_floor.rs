@@ -284,9 +284,41 @@ mod tests {
             assert_eq!(own, 123.0, "the named property must read back by name");
 
             // And the iterator still walks all three elements.
-            let r1 = crate::collection_iter_object::dispatch_set_iterator_method(iter, "next");
+            let r1 =
+                crate::collection_iter_object::dispatch_collection_iterator_method(iter, "next");
             assert_eq!(result_value(r1), 10.0);
             assert!(!result_done(r1));
+        }
+    }
+
+    /// A step writes the cursor and the epoch straight into their slots. With
+    /// enough named properties to leave the object's own slots, the steps still
+    /// return every element in order and the properties keep their values.
+    #[test]
+    fn steps_after_named_writes_return_every_element_in_order() {
+        unsafe {
+            let iter = set_iter_with_10_20_30();
+            let name = |i: usize| format!("p{i}");
+            for i in 0..12 {
+                js_object_set_field_by_name(iter, key(&name(i)), i as f64);
+            }
+            let step =
+                || crate::collection_iter_object::dispatch_collection_iterator_method(iter, "next");
+            for expected in [10.0, 20.0, 30.0] {
+                let result = step();
+                assert_eq!(result_value(result), expected);
+                assert!(!result_done(result));
+            }
+            assert!(result_done(step()));
+            for i in 0..12 {
+                let name = name(i);
+                let own = js_object_get_own_field_or_undef(
+                    js_nanbox_pointer(iter as i64),
+                    name.as_ptr(),
+                    name.len(),
+                );
+                assert_eq!(own, i as f64, "{name}");
+            }
         }
     }
 
@@ -315,7 +347,8 @@ mod tests {
                 crate::value::js_nanbox_pointer(closure as i64),
             );
 
-            let r = crate::collection_iter_object::dispatch_set_iterator_method(iter, "next");
+            let r =
+                crate::collection_iter_object::dispatch_collection_iterator_method(iter, "next");
             assert_eq!(
                 result_value(r),
                 777.0,
@@ -407,7 +440,8 @@ mod tests {
                 backing_before,
                 "raw fields survive the churn"
             );
-            let r = crate::collection_iter_object::dispatch_set_iterator_method(iter, "next");
+            let r =
+                crate::collection_iter_object::dispatch_collection_iterator_method(iter, "next");
             assert_eq!(result_value(r), 10.0);
         }
     }
@@ -441,7 +475,8 @@ mod tests {
                 backing_before,
                 "delete must not disturb the backing field"
             );
-            let r = crate::collection_iter_object::dispatch_set_iterator_method(iter, "next");
+            let r =
+                crate::collection_iter_object::dispatch_collection_iterator_method(iter, "next");
             assert_eq!(result_value(r), 10.0);
         }
     }
