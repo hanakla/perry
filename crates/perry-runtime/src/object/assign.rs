@@ -1053,9 +1053,27 @@ unsafe fn object_assign_one(target_f64: f64, source_f64: f64, define: bool) -> f
     // an Error. Callable CommonJS exports (such as EventEmitter) can carry lazy
     // accessors: a raw data snapshot omits those exports and cannot observe a
     // getter deleting or redefining a later key.
-    if crate::closure::is_closure_ptr(src_raw)
-        || super::exotic_expando::exotic_expando_kind(src_raw).is_some()
-    {
+    let exotic = super::exotic_expando::exotic_expando_kind(src_raw);
+    if exotic.is_some() || crate::closure::is_closure_ptr(src_raw) {
+        if let Some(kind) = exotic {
+            let bag = super::exotic_expando::property_bag(src_raw);
+            if bag.is_null() {
+                return target_f64;
+            }
+            // The bag is an ordinary object. When it holds only enumerable data
+            // and no code of the program can run, its copy is the copy of the
+            // cell.
+            let plan = positional_source_plan(bag);
+            let bag_f64 = crate::value::js_nanbox_pointer(bag as i64);
+            if !matches!(plan, PositionalPlan::Refused)
+                && super::exotic_expando::bag_lists_own_enumerable_keys(kind, bag)
+                && (define
+                    || (super::spread::proves_no_symbols(bag_f64)
+                        && positional_assign_target_is_safe(target, target_is_array, plan)))
+            {
+                return object_assign_one(target_f64, bag_f64, define);
+            }
+        }
         let scope = crate::gc::RuntimeHandleScope::new();
         let tgt_h = scope.root_raw_mut_ptr(target);
         object_assign_enumerated_source(define, target, target_is_array, source_f64);
