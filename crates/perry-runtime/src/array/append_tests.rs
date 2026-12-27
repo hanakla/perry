@@ -159,3 +159,105 @@ fn append_growth_with_spare_capacity_preserves_live_prefix_and_holes() {
         }
     }
 }
+
+/// The arrays the test below starts from, each with room for three values:
+/// an empty one, and those with the raw-f64-or-holes claim of `new Array(n)`:
+/// over a hole, over a hole a Number has filled, and after a growth.
+unsafe fn arrays_with_room() -> [(&'static str, *mut ArrayHeader); 4] {
+    let filled = js_array_constructor_single(1.0);
+    store_array_slot_resolved(filled, 0, 1.5, array_object_flags_resolved(filled));
+    let births = [
+        ("[]", js_array_alloc(4)),
+        ("new Array(1)", js_array_constructor_single(1.0)),
+        ("new Array(1), filled", filled),
+        (
+            "new Array(5), grown",
+            js_array_grow(js_array_constructor_single(5.0), 8),
+        ),
+    ];
+    for (i, (name, arr)) in births.into_iter().enumerate() {
+        assert!((*arr).capacity - (*arr).length >= 3, "{name} has room");
+        assert_eq!(
+            array_object_flags_resolved(arr) & crate::gc::GC_ARRAY_RAW_F64_HOLES != 0,
+            i != 0,
+            "{name}: the holes claim"
+        );
+    }
+    births
+}
+
+/// The short store of an append, and `push` with several arguments, leave
+/// exactly the header and the words the complete slot-store protocol leaves,
+/// for every kind the array may have before it and every kind of value: a
+/// skipped note is one that would have changed nothing.
+#[test]
+fn append_in_capacity_leaves_what_the_complete_store_leaves() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    let _no_move = crate::gc::GcSuppressScope::new();
+    unsafe fn complete(arr: *mut ArrayHeader, value: f64) {
+        let length = (*arr).length;
+        store_array_slot_resolved(
+            arr,
+            length as usize,
+            value,
+            array_object_flags_resolved(arr),
+        );
+        (*arr).length = length + 1;
+        ek_note_published(arr, length as usize);
+    }
+    unsafe fn assert_same(arr: *mut ArrayHeader, full: *mut ArrayHeader, what: &str) {
+        assert_eq!(
+            array_object_flags_resolved(arr),
+            array_object_flags_resolved(full),
+            "flags: {what}"
+        );
+        assert_eq!((*arr).length, (*full).length, "length: {what}");
+        assert_eq!((*arr).ek_prefix, (*full).ek_prefix, "prefix: {what}");
+        for i in 0..(*full).length as usize {
+            assert_eq!(
+                *array_elements_ptr(arr).add(i),
+                *array_elements_ptr(full).add(i),
+                "word {i}: {what}"
+            );
+        }
+    }
+    unsafe {
+        let object = crate::object::js_object_alloc(0, 0);
+        let text = b"a string past the inline limit";
+        let string = crate::string::js_string_from_bytes(text.as_ptr(), text.len() as u32);
+        let values = [
+            1.5,
+            -0.0,
+            f64::NAN,
+            f64::INFINITY,
+            crate::value::js_nanbox_pointer(object as i64),
+            crate::value::js_nanbox_string(string as i64),
+            f64::from_bits(crate::value::TAG_UNDEFINED),
+            f64::from_bits(crate::value::TAG_TRUE),
+            f64::from_bits(crate::value::TAG_HOLE),
+        ];
+        // Every sequence of three values: the first two choose the state.
+        for a in 0..values.len() {
+            for b in 0..values.len() {
+                for c in 0..values.len() {
+                    let items = [values[a], values[b], values[c]];
+                    let (short, full) = (arrays_with_room(), arrays_with_room());
+                    let at_once = arrays_with_room();
+                    for (i, (birth, full)) in full.into_iter().enumerate() {
+                        let what = format!("{birth}, values {a} {b} {c}");
+                        let (short, at_once) = (short[i].1, at_once[i].1);
+                        for value in items {
+                            let flags = array_object_flags_resolved(short);
+                            append::append_in_capacity(short, (*short).length, value, flags);
+                            complete(full, value);
+                            assert_same(short, full, &what);
+                        }
+                        let head = js_array_push_variadic(at_once, items.as_ptr(), 3);
+                        assert_eq!(head, at_once, "{what} fits");
+                        assert_same(head, full, &format!("push of all: {what}"));
+                    }
+                }
+            }
+        }
+    }
+}

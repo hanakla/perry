@@ -63,39 +63,60 @@ pub(crate) fn try_fill_hole(receiver: f64, index: u32, value: f64) -> bool {
     true
 }
 
+/// Write `value` at `length` and publish the new length: the store of every
+/// append that has room. Most appends change no declaration of the array
+/// (its element kind, its element shape, its GC slot layout), which one test
+/// of `flags` and the value's bits proves; they owe only the barrier.
+///
+/// Allocates no managed object and runs no program code.
+///
+/// # Safety
+/// `arr` is a live, unforwarded plain array with `length < capacity`, `length`
+/// its length and `flags` its `_reserved` word, read since the last store.
+#[inline(always)]
+pub(super) unsafe fn append_in_capacity(
+    arr: *mut ArrayHeader,
+    length: u32,
+    value: f64,
+    flags: u16,
+) {
+    use crate::gc::{
+        GC_ARRAY_ELEMENT_SHAPE, GC_ARRAY_RAW_F64_HOLES, GC_ARRAY_RAW_F64_LAYOUT,
+        GC_LAYOUT_ALL_POINTERS, GC_LAYOUT_POINTER_FREE, GC_LAYOUT_STATE_MASK,
+    };
+    let bits = value.to_bits();
+    let pointer = crate::gc::layout_pointer_bearing_bits(bits);
+    let layout = flags & (GC_LAYOUT_STATE_MASK | GC_LAYOUT_ALL_POINTERS);
+    // Every tagged word is a NaN, so what is none is a canonical double and
+    // keeps a raw-f64 claim true.
+    let keeps_kind = flags & GC_ARRAY_ELEMENT_SHAPE == 0
+        && (flags & (GC_ARRAY_RAW_F64_LAYOUT | GC_ARRAY_RAW_F64_HOLES) == 0
+            || (!pointer && !value.is_nan()));
+    let note_noop = keeps_kind
+        && (layout == 0
+            || (!pointer && layout == GC_LAYOUT_POINTER_FREE)
+            || (pointer && layout == 0xA000));
+    if note_noop {
+        let slot = array_elements_ptr(arr).add(length as usize);
+        // GC_STORE_AUDIT(BARRIERED): a shared exact slot barrier below.
+        std::ptr::write(slot, bits);
+        crate::gc::runtime_write_barrier_resolved_slot(arr as usize, slot as usize, bits);
+    } else {
+        // Kind conversion, homogeneous element proof and layout changes all
+        // stay here, shared across sites, before length is published.
+        store_array_slot_resolved(arr, length as usize, value, flags);
+    }
+    (*arr).length = length + 1;
+    crate::array::ek_note_published(arr, length as usize);
+}
+
 /// The append of [`js_array_append_set`] to the head [`admitted_append`] gave.
 #[inline]
 unsafe fn append_admitted(arr: *mut ArrayHeader, receiver: f64, value: f64, current: f64) -> f64 {
     let length = (*arr).length;
     let flags = array_object_flags_resolved(arr);
     let live = if length < (*arr).capacity {
-        let pointer = crate::gc::layout_pointer_bearing_bits(value.to_bits());
-        let layout = flags & (crate::gc::GC_LAYOUT_STATE_MASK | crate::gc::GC_LAYOUT_ALL_POINTERS);
-        let kind_plain = flags
-            & (crate::gc::GC_ARRAY_RAW_F64_LAYOUT
-                | crate::gc::GC_ARRAY_RAW_F64_HOLES
-                | crate::gc::GC_ARRAY_ELEMENT_SHAPE)
-            == 0;
-        let note_noop = kind_plain
-            && (layout == 0
-                || (!pointer && layout == crate::gc::GC_LAYOUT_POINTER_FREE)
-                || (pointer && layout == 0xA000));
-        if note_noop {
-            let slot = array_elements_ptr(arr).add(length as usize);
-            // GC_STORE_AUDIT(BARRIERED): a shared exact slot barrier below.
-            std::ptr::write(slot, value.to_bits());
-            crate::gc::runtime_write_barrier_resolved_slot(
-                arr as usize,
-                slot as usize,
-                value.to_bits(),
-            );
-        } else {
-            // Kind conversion, homogeneous element proof and layout changes
-            // all stay here, shared across sites, before length is published.
-            store_array_slot_resolved(arr, length as usize, value, flags);
-        }
-        (*arr).length = length + 1;
-        crate::array::ek_note_published(arr, length as usize);
+        append_in_capacity(arr, length, value, flags);
         arr
     } else {
         let scope = crate::gc::RuntimeHandleScope::new();
