@@ -565,10 +565,11 @@ unsafe extern "C" fn dynamic_add_tagged(a: f64, b: f64) -> f64 {
 unsafe extern "C" fn dynamic_add_non_plain(a: f64, b: f64) -> f64 {
     let abits = a.to_bits();
     let bbits = b.to_bits();
-    // Primitive strings need neither ToPrimitive nor SSO materialization.
-    // The shared concat owns rooting only if its allocation can collect.
-    if JSValue::from_bits(abits).is_any_string() && JSValue::from_bits(bbits).is_any_string() {
-        return crate::string::js_string_concat_box(a, b);
+    // Primitives next to a string need no ToPrimitive. The shared concat owns
+    // rooting only if its allocation can collect.
+    let [l, r] = [abits, bbits].map(JSValue::from_bits);
+    if (l.is_any_string() || r.is_any_string()) && !l.is_reference() && !r.is_reference() {
+        return crate::string::concat_pair(a, b);
     }
     if let Some(result) = bigint_pair_op(a, b, crate::bigint_hooks::js_bigint_add) {
         return result;
@@ -583,13 +584,7 @@ unsafe extern "C" fn dynamic_add_non_plain(a: f64, b: f64) -> f64 {
     let a_val = JSValue::from_bits(a_prim_handle.get_nanbox_f64().to_bits());
     let b_val = JSValue::from_bits(b_prim_handle.get_nanbox_f64().to_bits());
 
-    // String concat takes priority: either operand being a string forces
-    // ToPrimitive on the other side via the spec's "if either is a string,
-    // do concat" branch. js_string_concat_value handles the
-    // `string + non-string` case (it calls js_jsvalue_to_string on the
-    // non-string side); we use it for both orderings by pre-coercing the
-    // other operand to string via js_jsvalue_to_string when it ISN'T a
-    // string.
+    // Either operand being a string forces a concatenation.
     // A Symbol fails ToString here and ToNumeric below, with different messages.
     let has_symbol = is_symbol_value(a_prim_handle.get_nanbox_f64())
         || is_symbol_value(b_prim_handle.get_nanbox_f64());
@@ -597,29 +592,10 @@ unsafe extern "C" fn dynamic_add_non_plain(a: f64, b: f64) -> f64 {
         if has_symbol {
             throw_add_type_error(b"Cannot convert a Symbol value to a string");
         }
-        let a_str = if JSValue::from_bits(a_prim_handle.get_nanbox_f64().to_bits()).is_any_string()
-        {
-            js_get_string_pointer_unified(a_prim_handle.get_nanbox_f64())
-                as *const crate::string::StringHeader
-        } else {
-            js_jsvalue_to_string(a_prim_handle.get_nanbox_f64())
-                as *const crate::string::StringHeader
-        };
-        let a_str_handle = scope.root_string_ptr(a_str);
-        let b_str = if JSValue::from_bits(b_prim_handle.get_nanbox_f64().to_bits()).is_any_string()
-        {
-            js_get_string_pointer_unified(b_prim_handle.get_nanbox_f64())
-                as *const crate::string::StringHeader
-        } else {
-            js_jsvalue_to_string(b_prim_handle.get_nanbox_f64())
-                as *const crate::string::StringHeader
-        };
-        let b_str_handle = scope.root_string_ptr(b_str);
-        let result = crate::string::js_string_concat(
-            a_str_handle.get_raw_const_ptr(),
-            b_str_handle.get_raw_const_ptr(),
+        return crate::string::concat_pair(
+            a_prim_handle.get_nanbox_f64(),
+            b_prim_handle.get_nanbox_f64(),
         );
-        return f64::from_bits(JSValue::string_ptr(result).bits());
     }
 
     if has_symbol {

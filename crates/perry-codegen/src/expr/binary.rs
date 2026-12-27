@@ -5,12 +5,10 @@
 //! `lower_expr`'s outer dispatch.
 
 use anyhow::Result;
-use perry_hir::types::Type as HirType;
 use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp};
 
 use crate::lower_string_concat::{
-    flatten_string_add_chain, lower_string_coerce_concat, lower_string_concat,
-    lower_string_concat_chain,
+    flatten_string_add_chain, lower_string_concat, lower_string_concat_chain, lower_string_pair,
 };
 use crate::native_value::{
     BufferAccessMode, LoweredValue, MaterializationReason,
@@ -1618,7 +1616,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // Use the stricter `is_definitely_string_expr` check for
                 // the string-concat fast path. A union type `string|number`
                 // that happens to contain a number at runtime would get
-                // misrouted through lower_string_coerce_concat, which
+                // misrouted through a string concatenation, which
                 // treats the operand as a string pointer (bitcast + mask)
                 // and reads garbage. The numeric Add path below handles
                 // narrowed-number unions correctly via js_number_coerce.
@@ -1666,40 +1664,10 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     return super::facts_string::lower_concat(ctx, left, right);
                 }
                 if l_is_str || r_is_str {
-                    let other_known_primitive = if l_is_str {
-                        crate::type_analysis::is_numeric_expr(ctx, right)
-                            || is_bigint_expr(ctx, right)
-                            || is_bool_expr(ctx, right)
-                            || matches!(
-                                right.as_ref(),
-                                Expr::LocalGet(id)
-                                    if matches!(
-                                        ctx.local_type_hint(id),
-                                        Some(HirType::Number | HirType::Int32)
-                                    )
-                            )
-                    } else {
-                        crate::type_analysis::is_numeric_expr(ctx, left)
-                            || is_bigint_expr(ctx, left)
-                            || is_bool_expr(ctx, left)
-                            || matches!(
-                                left.as_ref(),
-                                Expr::LocalGet(id)
-                                    if matches!(
-                                        ctx.local_type_hint(id),
-                                        Some(HirType::Number | HirType::Int32)
-                                    )
-                            )
-                    };
-                    if other_known_primitive {
-                        return lower_string_coerce_concat(ctx, left, right, l_is_str, r_is_str);
+                    if chain_fold_is_sound(ctx, &[left, right]) {
+                        return lower_string_pair(ctx, left, right);
                     }
-                    return lower_rooted_dynamic_binary(
-                        ctx,
-                        "js_dynamic_string_or_number_add",
-                        left,
-                        right,
-                    );
+                    return lower_rooted_dynamic_binary(ctx, "js_string_concat_box", left, right);
                 }
                 if is_bigint_expr(ctx, left) && is_bigint_expr(ctx, right) {
                     if let Some(value) = try_lower_small_bigint_literal_binary(

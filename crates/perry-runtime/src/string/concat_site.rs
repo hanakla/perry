@@ -13,7 +13,7 @@
 //! into an ~850-instruction function.
 //!
 //! Slots are write-once. The miss arm fills a slot with exactly the value
-//! [`js_string_concat_value_box`] returns and registers the slot's address
+//! [`js_string_concat_box`] returns and registers the slot's address
 //! through [`crate::gc::js_gc_register_global_root`] — the funnel
 //! module-global string literals already use — so an evacuating collection
 //! rewrites the slot instead of leaving it holding a moved string's old
@@ -30,8 +30,7 @@
 //! agent fills its own cells and registers their addresses with its own
 //! `GLOBAL_ROOTS`; retiring one worker cannot publish its heap to another.
 
-use super::concat::js_string_concat_value_box;
-use crate::string::StringHeader;
+use super::concat::js_string_concat_box;
 use crate::value::JSValue;
 
 /// Slots per site. Must match `CONCAT_SITE_SLOTS` in
@@ -57,7 +56,7 @@ fn concat_site_slot(value: f64) -> Option<usize> {
 
 /// Fill arm of the per-site concat cache.
 ///
-/// Answers exactly what [`js_string_concat_value_box`]`(prefix, value)` does
+/// Answers exactly what [`js_string_concat_box`]`(prefix, value)` does
 /// for every input, so callers may route any value here; codegen only routes
 /// values inside the table (an out-of-range value takes the plain fused call
 /// directly, paying no extra call level). As a side effect, when `value`
@@ -73,11 +72,7 @@ fn concat_site_slot(value: f64) -> Option<usize> {
 /// for each site in worker programs (a private global for single-agent
 /// programs), and a filled slot's address is handed to that agent's GC.
 #[unsafe(no_mangle)]
-pub extern "C" fn js_string_concat_site_value(
-    table: *mut u64,
-    prefix: *const StringHeader,
-    value: f64,
-) -> f64 {
+pub extern "C" fn js_string_concat_site_value(table: *mut u64, prefix: f64, value: f64) -> f64 {
     if crate::hot_diag::enum_on() {
         crate::hot_diag::enum_with(|d| d.concat_site_calls += 1);
     }
@@ -88,7 +83,7 @@ pub extern "C" fn js_string_concat_site_value(
             return f64::from_bits(cached);
         }
     }
-    let result = js_string_concat_value_box(prefix, value);
+    let result = js_string_concat_box(prefix, value);
     if let Some(k) = slot {
         let bits = result.to_bits();
         let boxed = JSValue::from_bits(bits);
