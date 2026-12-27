@@ -469,6 +469,16 @@ fn type_has_numeric_pointer_free_array_layout_for_fallback(ty: &HirType) -> bool
     }
 }
 
+/// The type of `object` gives it Number elements.
+fn elements_are_declared_numbers(ctx: &FnCtx<'_>, object: &Expr) -> bool {
+    receiver_class_name(ctx, object)
+        .as_deref()
+        .is_some_and(is_numeric_typed_array_class)
+        || static_type_of(ctx, object)
+            .as_ref()
+            .is_some_and(type_has_numeric_pointer_free_array_layout_for_fallback)
+}
+
 pub(crate) fn expr_may_return_boxed_value_from_raw_f64_fallback(
     ctx: &FnCtx<'_>,
     expr: &Expr,
@@ -505,12 +515,11 @@ pub(crate) fn expr_may_return_boxed_value_from_raw_f64_fallback(
             if crate::expr::flat_const_index_get_target(ctx, object).is_some() {
                 return false;
             }
-            receiver_class_name(ctx, object)
-                .as_deref()
-                .is_some_and(crate::type_analysis::is_numeric_typed_array_class)
-                || static_type_of(ctx, object)
-                    .as_ref()
-                    .is_some_and(type_has_numeric_pointer_free_array_layout_for_fallback)
+            // A binding with no number type can have the proof alone, and
+            // `is_numeric_expr` then takes its elements for Numbers.
+            elements_are_declared_numbers(ctx, object)
+                || (super::numeric::elements_are_numbers(ctx, object)
+                    && crate::expr::oob_nan::element_read_may_be_undefined(ctx, expr))
         }
         // Repsel Phase 4a.0: `a || b` / `a && b` / `a ?? b` pass ONE operand
         // value through, so the result carries the boxed-fallback hazard when
@@ -636,7 +645,9 @@ pub(crate) fn numeric_proof_is_declared_only(ctx: &FnCtx<'_>, expr: &Expr) -> bo
             if crate::stmt::stable_packed_loop::has_numeric_index_fact(ctx, expr) {
                 return false;
             }
-            if !expr_may_return_boxed_value_from_raw_f64_fallback(ctx, expr) {
+            if !elements_are_declared_numbers(ctx, object)
+                || !expr_may_return_boxed_value_from_raw_f64_fallback(ctx, expr)
+            {
                 return false;
             }
             if let Expr::LocalGet(arr_id) = object.as_ref() {
