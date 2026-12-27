@@ -8,10 +8,8 @@ use crate::closure::ClosureHeader;
 // %TypedArray%.prototype iteration methods. The generic `js_array_*` helpers
 // detect a TypedArray receiver via `lookup_typed_array_kind` and delegate
 // here (mirroring the existing sort / at / findLast delegation), so these
-// read elements through the element-typed `js_typed_array_get` instead of
-// reinterpreting the raw int/float storage as NaN-boxed f64. The callback can
-// detach or shrink the buffer: each read checks the current length, and a lost
-// element is `undefined`.
+// read elements through [`CallbackLoop::element`] instead of reinterpreting the
+// raw int/float storage as NaN-boxed f64 (which produced garbage values).
 // The callback receives `(element, index)` — same 2-arg convention the rest of
 // this file and the generic array helpers use.
 
@@ -36,6 +34,10 @@ use crate::closure::ClosureHeader;
 /// type.
 pub(super) struct CallbackLoop<'s> {
     scope: &'s crate::gc::RuntimeHandleScope,
+    ta: *const TypedArrayHeader,
+    /// The elements live in a SharedArrayBuffer: a property of the array's
+    /// birth, so it is asked once per loop.
+    shared: bool,
     recv: f64,
     /// The callback's `this` (the `thisArg` argument), rooted: it can be a
     /// movable heap object and the callback can collect.
@@ -86,6 +88,8 @@ impl<'s> CallbackLoop<'s> {
         }
         Self {
             scope,
+            ta,
+            shared: typed_array_has_shared_backing(ta),
             recv: ta_receiver_value(ta),
             this_arg: scope.root_nanbox_f64(this_arg),
             callback: rooted.then(|| scope.root_raw_const_ptr(callback)),
@@ -107,6 +111,18 @@ impl<'s> CallbackLoop<'s> {
     pub(super) fn keep(&self, value: f64) {
         if self.callback.is_some() {
             self.scope.root_nanbox_f64(value);
+        }
+    }
+
+    /// The receiver's element `i` now. The program code that a loop runs can
+    /// detach or shrink the buffer: `js_typed_array_get` answers for a lost
+    /// element (`undefined`, or the TypeError of a disposed native arena).
+    #[inline(always)]
+    unsafe fn element(&self, i: usize) -> f64 {
+        if i < crate::buffer::store::length(self.ta as usize) {
+            load_at_shared(self.ta, i, self.shared)
+        } else {
+            js_typed_array_get(self.ta, i as i32)
         }
     }
 
@@ -203,7 +219,7 @@ pub(crate) fn typed_array_map_this(
         // The result is referenced by nothing but this frame until it returns.
         calls.keep(result);
         for i in 0..len {
-            let v = js_typed_array_get(ta, i as i32);
+            let v = calls.element(i);
             let r = calls.call3(&cb_site, v, i);
             crate::typedarray_props::species_result_store(result_addr, i, r);
         }
@@ -251,7 +267,7 @@ pub(crate) fn typed_array_filter_this(
         // lost. The first one kept throws at its store.
         let mut first_lost = None;
         for i in 0..len {
-            let v = js_typed_array_get(ta, i as i32);
+            let v = calls.element(i);
             let bits = if is_bigint {
                 bigint::bigint_slot_bits(v)
             } else {
@@ -313,7 +329,7 @@ pub(crate) fn typed_array_every_this(
         // exactly one.
         let cb_site = crate::closure::DirectCall3::resolve(callback);
         for i in 0..len {
-            let v = js_typed_array_get(ta, i as i32);
+            let v = calls.element(i);
             let r = calls.call3(&cb_site, v, i);
             if crate::value::js_is_truthy(r) == 0 {
                 return f64::from_bits(crate::value::TAG_FALSE);
@@ -351,7 +367,7 @@ pub(crate) fn typed_array_some_this(
         // exactly one.
         let cb_site = crate::closure::DirectCall3::resolve(callback);
         for i in 0..len {
-            let v = js_typed_array_get(ta, i as i32);
+            let v = calls.element(i);
             let r = calls.call3(&cb_site, v, i);
             if crate::value::js_is_truthy(r) != 0 {
                 return f64::from_bits(crate::value::TAG_TRUE);
@@ -387,7 +403,7 @@ pub(crate) fn typed_array_for_each_this(
             // exactly one.
             let cb_site = crate::closure::DirectCall3::resolve(callback);
             for i in 0..len {
-                let v = js_typed_array_get(ta, i as i32);
+                let v = calls.element(i);
                 let _ = calls.call3(&cb_site, v, i);
             }
         }
@@ -425,7 +441,7 @@ pub(crate) fn typed_array_find_this(
         // A BigInt element is a fresh heap value the callback can move.
         let found = scope.root_nanbox_f64(f64::from_bits(crate::value::TAG_UNDEFINED));
         for i in 0..len {
-            found.set_nanbox_f64(js_typed_array_get(ta, i as i32));
+            found.set_nanbox_f64(calls.element(i));
             let r = calls.call3(&cb_site, found.get_nanbox_f64(), i);
             if crate::value::js_is_truthy(r) != 0 {
                 return found.get_nanbox_f64();
@@ -463,7 +479,7 @@ pub(crate) fn typed_array_find_index_this(
         // exactly one.
         let cb_site = crate::closure::DirectCall3::resolve(callback);
         for i in 0..len {
-            let v = js_typed_array_get(ta, i as i32);
+            let v = calls.element(i);
             let r = calls.call3(&cb_site, v, i);
             if crate::value::js_is_truthy(r) != 0 {
                 return i as f64;
@@ -520,7 +536,7 @@ pub extern "C" fn js_typed_array_reduce(
         // see.
         let acc = scope.root_nanbox_f64(accumulator);
         for i in start_idx..len {
-            let v = js_typed_array_get(ta, i as i32);
+            let v = calls.element(i);
             let next = calls.call4(&cb_site, acc.get_nanbox_f64(), v, i);
             acc.set_nanbox_f64(next);
         }
@@ -573,7 +589,7 @@ pub extern "C" fn js_typed_array_reduce_right(
         let acc = scope.root_nanbox_f64(accumulator);
         if start_idx > 0 {
             for i in (0..start_idx).rev() {
-                let v = js_typed_array_get(ta, i as i32);
+                let v = calls.element(i);
                 let next = calls.call4(&cb_site, acc.get_nanbox_f64(), v, i);
                 acc.set_nanbox_f64(next);
             }
