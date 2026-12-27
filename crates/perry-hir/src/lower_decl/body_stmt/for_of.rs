@@ -63,6 +63,11 @@ pub(super) fn lower_for_of_stmt(
     // through to array iteration and read garbage from MapHeader bytes.
     let type_contains_map =
         |ty: &Type| -> bool { matches!(ty, Type::Generic { base, .. } if base == "Map") };
+    // Measurement only: annotated collections take the record too.
+    let iterable_type = iterable_type.filter(|ty| {
+        for_of_stmt.is_await
+            || !matches!(ty, Type::Generic { base, .. } if base == "Map" || base == "Set")
+    });
     let is_iterable_map = match &iterable_type {
         Some(Type::Generic { base, .. }) if base == "Map" => true,
         Some(Type::Union(variants)) => variants.iter().any(type_contains_map),
