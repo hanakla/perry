@@ -461,7 +461,11 @@ pub extern "C" fn js_object_set_prototype_of(obj_value: f64, proto: f64) -> f64 
                 scope.root_nanbox_f64(proto),
             );
             // SAFETY: `is_closure_ptr` proved a live closure cell.
-            unsafe { crate::object::birth_unborn_family_of(obj_ptr) };
+            let collections = crate::gc::gc_total_collection_count();
+            let born = unsafe { crate::object::birth_unborn_family_of(obj_ptr) };
+            if born && crate::gc::gc_total_collection_count() != collections {
+                std::process::exit(91);
+            }
             crate::closure::closure_set_static_prototype(
                 crate::value::js_nanbox_get_pointer(target.get_nanbox_f64()) as usize,
                 proto.get_nanbox_u64(),
