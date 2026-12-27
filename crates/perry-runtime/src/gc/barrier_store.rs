@@ -316,6 +316,20 @@ macro_rules! validated_parent_hit_test {
                 return validated_parent_store_general(parent_user, slot_addr, child);
             }
         }
+        // The child's generation comes before the parent's bitmap: an old or
+        // longlived child owes an arena parent no record, whatever the slot's
+        // bit says. An image cell (no `GC_FLAG_ARENA`) remembers every
+        // collectable child and goes on to the general path below.
+        let generation = crate::arena::classify_heap_generation(child_addr);
+        if matches!(
+            generation,
+            crate::arena::HeapGeneration::Old | crate::arena::HeapGeneration::Longlived
+        ) && unsafe { (*super::layout::header_from_user_ptr(parent_user as *const u8)).gc_flags }
+            & super::types::GC_FLAG_ARENA
+            != 0
+        {
+            return;
+        }
         let Some(bits) = crate::arena::remembered_bits_for_old(parent_user as usize) else {
             #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
             {
@@ -333,6 +347,7 @@ macro_rules! validated_parent_hit_test {
             parent_user as usize,
             slot_addr as usize,
             child_addr,
+            generation,
             bits,
             $miss,
         )

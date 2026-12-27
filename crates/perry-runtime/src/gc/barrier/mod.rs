@@ -1078,13 +1078,15 @@ pub(in crate::gc) fn old_arena_parent_store(
         parent_addr,
         slot_addr,
         child_addr,
+        crate::arena::classify_heap_generation(child_addr),
         bits,
         old_arena_slot_insert,
     );
 }
 
 /// [`old_arena_parent_store`] for a slot without its bit, in an untraced
-/// store: only a child the minor must keep sets it. An old or longlived child
+/// store, given the `generation` of the child: only a child the minor must
+/// keep sets it. An old or longlived child
 /// returns here, in the caller's own frame; a nursery child goes to `insert`
 /// and a malloc candidate (the registry lookup) to
 /// [`old_arena_slot_unrecorded_general`]. Both get the bitmap as its three
@@ -1095,11 +1097,12 @@ pub(in crate::gc) fn old_arena_slot_unrecorded(
     parent_addr: usize,
     slot_addr: usize,
     child_addr: usize,
+    generation: crate::arena::HeapGeneration,
     bits: crate::arena::RememberedBits,
     insert: fn(usize, usize, usize, usize, usize, *mut u64),
 ) {
     let (base, words, rs) = (bits.base(), bits.words(), bits.rs());
-    match crate::arena::classify_heap_generation(child_addr) {
+    match generation {
         crate::arena::HeapGeneration::Nursery => {
             insert(parent_addr, slot_addr, child_addr, base, words, rs)
         }
