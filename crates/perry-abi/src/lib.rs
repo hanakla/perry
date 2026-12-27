@@ -230,11 +230,27 @@ pub const fn well_known_symbol_atom_hash(number: u32) -> u64 {
 /// `agent_ptrs::PERRY_AGENT_PTRS`: the number of per-agent pointer slots.
 pub const AGENT_PTR_SLOTS: usize = 6 + INTRINSIC_FAMILIES;
 /// The slot after them: this agent's table of the object spreads it made
-/// (`object::spread::SpreadTable`), never null.
+/// (`object::spread::Spreads`), null before the first.
 pub const AGENT_PTR_SPREADS: usize = 5 + INTRINSIC_FAMILIES;
-/// The odd factor of a row's hash in that table, which the emitted copy
-/// computes too.
-pub const SPREAD_HASH: u64 = 0x9e37_79b9_7f4a_7c15;
+/// The rows of that table.
+pub const SPREAD_ROWS: usize = 4096;
+/// How many rows, from its own on, a copy may be in.
+pub const SPREAD_PROBES: usize = 4;
+
+/// The row of a copy from a source on `word` onto a prefix object on `prefix`
+/// (0 for none) in a literal with `counts` (`SpreadKeys::counts`). The compiler
+/// folds the literal's part.
+pub const fn spread_row(word: u32, prefix: u32, counts: u64) -> usize {
+    (word as usize)
+        .wrapping_add(spread_literal_row(counts))
+        .wrapping_add((prefix as usize) << 3)
+        & (SPREAD_ROWS - 1)
+}
+
+/// The part of [`spread_row`] that the literal decides.
+pub const fn spread_literal_row(counts: u64) -> usize {
+    (counts.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 52) as usize
+}
 /// Slot 1: this agent's realm global (the raw object address) once phase A
 /// of its population has bound the core names (`realm_phase`); null before.
 /// A compiled read of a declared data global of [`REALM_CORE_GLOBALS`] loads

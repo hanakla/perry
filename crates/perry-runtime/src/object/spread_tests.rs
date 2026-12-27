@@ -694,15 +694,13 @@ unsafe fn literal(names: &'static str, before: &[f64], source: f64, after: &[f64
     let counts = (before.len() << 16 | after.len() << 24 | names.len() << 32) as u64;
     let mut slots = 0;
     let undefined = empty_prefix();
-    let packed = names.as_ptr();
-    let result = js_object_spread_keys(
-        undefined,
-        source,
-        packed,
+    let constant = shapes::SpreadNames {
+        names: names.as_ptr(),
         counts,
-        before.as_ptr(),
-        &mut slots,
-    );
+    };
+    // A program's constant lives as long as the program, and so does its address.
+    let constant: &'static _ = Box::leak(Box::new(constant));
+    let result = js_object_spread_keys(undefined, source, constant, before.as_ptr(), &mut slots);
     let names = names.split_terminator('\0').skip(before.len());
     for (at, (name, &value)) in names.zip(after).enumerate() {
         let key = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);

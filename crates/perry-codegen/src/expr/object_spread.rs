@@ -17,7 +17,7 @@
 use anyhow::Result;
 use perry_hir::{Expr, ObjectPart};
 
-use super::{lower_expr, nanbox_pointer_inline, FnCtx};
+use super::{inline_cache_global_name, lower_expr, nanbox_pointer_inline, FnCtx};
 use crate::function::LlFunction;
 use crate::nanbox::{double_literal, TAG_UNDEFINED, TAG_UNDEFINED_I64};
 use crate::rooting::{self, Arg, Repr, RootedAcc};
@@ -27,19 +27,12 @@ use crate::types::{DOUBLE, I1, I32, I64, I8, PTR};
 pub(crate) const COPY: &str = "perry_object_spread_copy";
 /// The most keys a spread takes from either side: the bytes of an `i64`.
 const MAX_KEYS: usize = 8;
-/// A row of the table (`SpreadWay`), and of the row the names of its keys.
+/// `sizeof(SpreadWay)` is `1 << ROW_SHIFT`.
 const ROW_SHIFT: u32 = 6;
-const ROW_NAMES: u64 = 32;
-/// The facts of an entry that [`emit_known`] leaves to [`COPY`]: the checks a
-/// source needs (the top bits of `count` and `width`) and keys that do not
-/// follow each other (the top bit of `base`).
-const NOT_PLAIN: u64 = 1 << 39 | 1 << 47 | 1 << 55;
 /// A source is an object of the ordinary kind without a mark that its layout
 /// does not show: its header word under this mask is the kind alone.
 const KIND_MASK: u64 = 0xff
     | ((perry_abi::OBJ_FLAG_STABLE_TOMBSTONES | perry_abi::OBJ_FLAG_HAS_DESCRIPTORS) as u64) << 16;
-/// The header word of a literal's birth, without its size.
-const BORN: u64 = 2 | 0x02 << 8 | (perry_abi::OBJ_FLAG_PLAIN_ORDINARY as u64) << 16;
 
 /// The static keys a spread takes with it.
 struct Around<'a> {
@@ -330,7 +323,8 @@ fn emit_copy(
             })
             >> 48)
             << 48;
-    let counts = counts.to_string();
+    let literal_row = crate::runtime_abi::spread_literal_row(counts).to_string();
+    let literal = literal_global(ctx, &names, counts);
     let values = if before.is_empty() {
         "null".to_string()
     } else {
@@ -346,8 +340,7 @@ fn emit_copy(
             &[
                 (DOUBLE, prefix.unwrap_or(&undefined)),
                 (DOUBLE, source),
-                (PTR, &names),
-                (I64, &counts),
+                (PTR, &literal),
                 (PTR, &values),
                 (PTR, &slots),
             ],
@@ -370,7 +363,7 @@ fn emit_copy(
     let table = crate::expr::agent_ptr::emit_agent_ptr_or(
         ctx,
         crate::runtime_abi::AGENT_PTR_SPREADS,
-        "@PERRY_EMPTY_SPREADS",
+        "null",
     );
     let bits = ctx.block().bitcast_double_to_i64(source);
     let (ready, ready_label) = block(ctx, "spread.ready");
@@ -387,7 +380,7 @@ fn emit_copy(
                 ctx,
                 &bits,
                 before,
-                (&table, &names, &counts),
+                (&table, &literal, &literal_row),
                 &state,
                 &ready_label,
             ));
@@ -405,8 +398,8 @@ fn emit_copy(
             (PTR, &table),
             (PTR, &state),
             (PTR, &slots),
-            (PTR, &names),
-            (I64, &counts),
+            (PTR, &literal),
+            (I64, &literal_row),
         ],
     );
     let copied = ctx.block().icmp_ne(I64, &copy, "0");
@@ -459,7 +452,7 @@ fn emit_known(
     ctx: &mut FnCtx<'_>,
     source: &str,
     before: &[String],
-    (table, names, counts): (&str, &str, &str),
+    (table, literal, literal_row): (&str, &str, &str),
     state: &str,
     ready: &str,
 ) -> (String, String, String) {
@@ -477,69 +470,53 @@ fn emit_known(
     let tagged = ctx
         .block()
         .icmp_eq(I64, &tag, crate::nanbox::POINTER_TAG_TOP16_I64);
-    check(ctx, &tagged, "spread.cell");
+    let some = ctx.block().icmp_ne(PTR, table, "null");
+    let both = ctx.block().and(I1, &tagged, &some);
+    check(ctx, &both, "spread.cell");
     let address = ctx
         .block()
         .and(I64, source, crate::nanbox::POINTER_MASK_I64);
     let object = ctx.block().inttoptr(I64, &address);
     let header = field(ctx, &object, -8);
-    let header = ctx.block().load(I64, &header);
-    let kind = ctx.block().and(I64, &header, &KIND_MASK.to_string());
-    let ordinary = ctx.block().icmp_eq(I64, &kind, "2");
+    let header = ctx.block().load(I32, &header);
+    let kind = ctx.block().and(I32, &header, &KIND_MASK.to_string());
+    let ordinary = ctx.block().icmp_eq(I32, &kind, "2");
     check(ctx, &ordinary, "spread.layout");
     let layout = field(ctx, &object, 4);
     let layout = ctx.block().load(I32, &layout);
     let layout = ctx.block().zext(I32, &layout, I64);
-    let mixed = ctx.block().xor(I64, &layout, counts);
-    let hash = (crate::runtime_abi::SPREAD_HASH as i64).to_string();
-    let hash = ctx.block().mul(I64, &mixed, &hash);
-    let hash = ctx.block().lshr(I64, &hash, "32");
-    let mask = ctx.block().load(I64, table);
-    let at = ctx.block().and(I64, &hash, &mask);
+    let at = ctx.block().add(I64, &layout, literal_row);
+    let mask = (crate::runtime_abi::SPREAD_ROWS - 1).to_string();
+    let at = ctx.block().and(I64, &at, &mask);
     let at = ctx.block().shl(I64, &at, &ROW_SHIFT.to_string());
-    let first = field(ctx, table, 1 << ROW_SHIFT);
-    let row = ctx.block().gep(I8, &first, &[(I64, &at)]);
+    let row = ctx.block().gep(I8, table, &[(I64, &at)]);
     let row = &row;
     let key = ctx.block().load(I64, row);
     let same = ctx.block().icmp_eq(I64, &key, &layout);
-    let row_names = field(ctx, row, ROW_NAMES as i64);
-    let row_names = ctx.block().load(PTR, &row_names);
-    let same_names = ctx.block().icmp_eq(PTR, &row_names, names);
-    let row_counts = field(ctx, row, ROW_NAMES as i64 + 8);
-    let row_counts = ctx.block().load(I64, &row_counts);
-    let same_counts = ctx.block().icmp_eq(I64, &row_counts, counts);
-    let same = ctx.block().and(I1, &same, &same_names);
-    let same = ctx.block().and(I1, &same, &same_counts);
+    let row_literal = field(ctx, row, 8);
+    let row_literal = ctx.block().load(PTR, &row_literal);
+    let same_literal = ctx.block().icmp_eq(PTR, &row_literal, literal);
+    let same = ctx.block().and(I1, &same, &same_literal);
     check(ctx, &same, "spread.known");
-    let facts = field(ctx, row, 8);
-    let facts = ctx.block().load(I64, &facts);
-    let byte = |ctx: &mut FnCtx<'_>, shift: u32| {
-        let shifted = ctx.block().lshr(I64, &facts, &shift.to_string());
-        ctx.block().and(I64, &shifted, "255")
-    };
-    let checks = ctx.block().and(I64, &facts, &NOT_PLAIN.to_string());
-    let plain = ctx.block().icmp_eq(I64, &checks, "0");
-    let (count, base, width) = (byte(ctx, 32), byte(ctx, 40), byte(ctx, 48));
-    let bytes = ctx.block().shl(I64, &width, "3");
-    let size = ctx.block().add(I64, &bytes, "24");
+    let packed = field(ctx, row, 16);
+    let packed = ctx.block().load(I64, &packed);
+    let size = ctx.block().lshr(I64, &packed, "32");
     let arena = crate::target_layout::inline_arena_layout(ctx.target_triple);
     let (cursor_at, cursor) =
         super::inline_birth::arena_load(ctx.block(), &arena, state, arena.offset);
     let next = ctx.block().add(I64, &cursor, &size);
     let (_, limit) = super::inline_birth::arena_load(ctx.block(), &arena, state, arena.limit);
     let fits = ctx.block().icmp_ule(I64, &next, &limit);
-    let both = ctx.block().and(I1, &plain, &fits);
-    check(ctx, &both, "spread.birth");
+    check(ctx, &fits, "spread.birth");
     super::inline_birth::arena_store(ctx.block(), &arena, &next, &cursor_at);
     let nursery = ctx.block().load(PTR, state);
     let raw = ctx.block().gep(I8, &nursery, &[(I64, &cursor)]);
-    let size_word = ctx.block().shl(I64, &size, "32");
-    let packed = ctx.block().or(I64, &size_word, &BORN.to_string());
     // GC_STORE_AUDIT(INIT): the header, class 0 and the layout word, and no
     // meta record.
     ctx.block().store(I64, &packed, &raw);
     let born = field(ctx, &raw, 8);
-    let target = ctx.block().shl(I64, &facts, "32");
+    let target = field(ctx, row, 24);
+    let target = ctx.block().load(I64, &target);
     ctx.block().store(I64, &target, &born);
     let meta = field(ctx, &raw, 16);
     ctx.block().store(PTR, "null", &meta);
@@ -549,6 +526,14 @@ fn emit_known(
         // GC_STORE_AUDIT(INIT): an unpublished nursery birth outside a cycle.
         ctx.block().store(DOUBLE, value, &slot);
     }
+    let facts = field(ctx, row, 32);
+    let facts = ctx.block().load(I32, &facts);
+    let facts = ctx.block().zext(I32, &facts, I64);
+    let byte = |ctx: &mut FnCtx<'_>, shift: u32| {
+        let shifted = ctx.block().lshr(I64, &facts, &shift.to_string());
+        ctx.block().and(I64, &shifted, "255")
+    };
+    let (count, base) = (byte(ctx, 0), byte(ctx, 8));
     let from = field(ctx, &object, 16);
     let to = ctx.block().gep(I64, &fields, &[(I64, &base)]);
     for_each(ctx, "0", &count, |ctx, at| {
@@ -558,23 +543,32 @@ fn emit_known(
         // GC_STORE_AUDIT(INIT): as above.
         ctx.block().store(I64, &bits, &to);
     });
-    let filled = ctx.block().add(I64, &base, &count);
-    let own = before.len().to_string();
-    let covers = ctx.block().icmp_ugt(I64, &filled, &own);
-    let filled = ctx.block().select(I1, &covers, I64, &filled, &own);
+    let (width, filled) = (byte(ctx, 16), byte(ctx, 24));
     for_each(ctx, &filled, &width, |ctx, at| {
         let slot = ctx.block().gep(I64, &fields, &[(I64, at)]);
         // GC_STORE_AUDIT(INIT): a slot whose key is not evaluated yet, or no
         // key's.
         ctx.block().store(I64, TAG_UNDEFINED_I64, &slot);
     });
-    let after = field(ctx, row, 16);
+    let after = field(ctx, row, 40);
     let after = ctx.block().load(I64, &after);
     let handle = ctx.block().ptrtoint(&born, I64);
     let end = ctx.block().label.clone();
     ctx.block().br(ready);
     ctx.current_block = other;
     (handle, after, end)
+}
+
+/// The constant that names one spread (`SpreadNames`).
+fn literal_global(ctx: &mut FnCtx<'_>, names: &str, counts: u64) -> String {
+    let site = ctx.ic_site_counter;
+    ctx.ic_site_counter += 1;
+    let name = format!("@{}_spread", inline_cache_global_name(ctx, site));
+    ctx.typed_parse_rodata.push(format!(
+        "{name} = private constant {{ ptr, i64 }} {{ ptr {names}, i64 {} }}, align 8",
+        counts as i64
+    ));
+    name
 }
 
 /// Can [`COPY`] run? It writes the 64-bit header words and the nursery cursor
@@ -601,8 +595,8 @@ fn publish_copy(ctx: &mut FnCtx<'_>) {
             (PTR, "%table".into()),
             (PTR, "%state".into()),
             (PTR, "%slots".into()),
-            (PTR, "%names".into()),
-            (I64, "%counts".into()),
+            (PTR, "%literal".into()),
+            (I64, "%literal_row".into()),
         ],
     );
     f.set_gc_effects(ctx.func.gc_effects());
@@ -613,7 +607,9 @@ fn publish_copy(ctx: &mut FnCtx<'_>) {
         r#"
   %tag = lshr i64 %source, 48
   %tagged = icmp eq i64 %tag, 32765
-  br i1 %tagged, label %cell, label %miss
+  %table_some = icmp ne ptr %table, null
+  %tagged_known = and i1 %tagged, %table_some
+  br i1 %tagged_known, label %cell, label %miss
 cell:
   %address = and i64 %source, {pointer_mask}
   %object = inttoptr i64 %address to ptr
@@ -629,36 +625,41 @@ layout:
   %high = zext i32 %prefix_layout to i64
   %high_word = shl i64 %high, 32
   %key = or i64 %high_word, %low
-  %mixed = xor i64 %key, %counts
-  %product = mul i64 %mixed, {hash}
-  %hash = lshr i64 %product, 32
-  %mask = load i64, ptr %table
-  %index = and i64 %hash, %mask
+  %wanted = ptrtoint ptr %literal to i64
+  %spaced = shl i64 %high, 3
+  %own_a = add i64 %low, %literal_row
+  %own = add i64 %own_a, %spaced
+  br label %search
+search:
+  %probe = phi i64 [ 0, %layout ], [ %probe_next, %other ]
+  %place = add i64 %own, %probe
+  %index = and i64 %place, {row_mask}
   %offset = shl i64 %index, {row_shift}
-  %rows = getelementptr i8, ptr %table, i64 {row_bytes}
-  %way = getelementptr i8, ptr %rows, i64 %offset
+  %way = getelementptr i8, ptr %table, i64 %offset
   %way_key = load i64, ptr %way
   %same_key = icmp eq i64 %way_key, %key
-  %way_names_at = getelementptr i8, ptr %way, i64 {row_names}
-  %way_names = load ptr, ptr %way_names_at
-  %same_names = icmp eq ptr %way_names, %names
-  %way_counts_at = getelementptr i8, ptr %way_names_at, i64 8
-  %way_counts = load i64, ptr %way_counts_at
-  %same_counts = icmp eq i64 %way_counts, %counts
-  %same_two = and i1 %same_key, %same_names
-  %known = and i1 %same_two, %same_counts
-  br i1 %known, label %found, label %miss
+  %way_literal_at = getelementptr i8, ptr %way, i64 8
+  %way_literal_bits = load i64, ptr %way_literal_at
+  %way_literal = and i64 %way_literal_bits, -2
+  %same_literal = icmp eq i64 %way_literal, %wanted
+  %known = and i1 %same_key, %same_literal
+  br i1 %known, label %found, label %other
+other:
+  %probe_next = add i64 %probe, 1
+  %more = icmp ult i64 %probe_next, {probes}
+  br i1 %more, label %search, label %miss
 found:
-  %facts_at = getelementptr i8, ptr %way, i64 8
+  %facts_at = getelementptr i8, ptr %way, i64 32
   %facts = load i64, ptr %facts_at
-  %target_word = shl i64 %facts, 32
-  %count_bits = lshr i64 %facts, 32
-  %count = and i64 %count_bits, 127
-  %base_bits = lshr i64 %facts, 40
+  %count = and i64 %facts, 255
+  %base_bits = lshr i64 %facts, 8
   %base = and i64 %base_bits, 255
-  %width_bits = lshr i64 %facts, 48
-  %width = and i64 %width_bits, 127
-  %prefix_count = lshr i64 %facts, 56
+  %width_bits = lshr i64 %facts, 16
+  %width = and i64 %width_bits, 255
+  %filled_bits = lshr i64 %facts, 24
+  %filled = and i64 %filled_bits, 255
+  %prefix_bits = lshr i64 %facts, 32
+  %prefix_count = and i64 %prefix_bits, 255
   %from = getelementptr i8, ptr %object, i64 16
   %shadowed = and i64 %facts, {shadowed}
   %unshadowed = icmp eq i64 %shadowed, 0
@@ -683,8 +684,9 @@ present_next:
   %k_more = icmp ult i64 %k_next, %count
   br i1 %k_more, label %present, label %room
 room:
-  %field_bytes = shl i64 %width, 3
-  %size = add i64 %field_bytes, 24
+  %packed_at = getelementptr i8, ptr %way, i64 16
+  %packed = load i64, ptr %packed_at
+  %size = lshr i64 %packed, 32
   %cursor_at = getelementptr i8, ptr %state, i64 8
   %cursor = load i64, ptr %cursor_at
   %cursor_next = add i64 %cursor, %size
@@ -696,16 +698,16 @@ birth:
   store i64 %cursor_next, ptr %cursor_at
   %nursery = load ptr, ptr %state
   %raw = getelementptr i8, ptr %nursery, i64 %cursor
-  %size_word = shl i64 %size, 32
-  %packed = or i64 %size_word, {born}
   ; GC_STORE_AUDIT(INIT): the header, class 0 and the layout word, and no meta record.
   store i64 %packed, ptr %raw
   %born = getelementptr i8, ptr %raw, i64 8
+  %target_word_at = getelementptr i8, ptr %way, i64 24
+  %target_word = load i64, ptr %target_word_at
   store i64 %target_word, ptr %born
   %meta = getelementptr i8, ptr %raw, i64 16
   store ptr null, ptr %meta
   %fields = getelementptr i8, ptr %raw, i64 24
-  %after_at = getelementptr i8, ptr %way, i64 16
+  %after_at = getelementptr i8, ptr %way, i64 40
   %after = load i64, ptr %after_at
   store i64 %after, ptr %slots
   %has_prefix = icmp ne i64 %prefix_count, 0
@@ -738,9 +740,6 @@ order_copy:
   %o_more = icmp ult i64 %o_next, %count
   br i1 %o_more, label %order_copy, label %order_end
 order_end:
-  %order_filled = add i64 %base, %count
-  %order_covers = icmp ugt i64 %order_filled, %prefix_count
-  %filled = select i1 %order_covers, i64 %order_filled, i64 %prefix_count
   %slack_any = icmp ult i64 %filled, %width
   br i1 %slack_any, label %slack, label %done
 slack:
@@ -752,7 +751,7 @@ slack:
   %s_more = icmp ult i64 %s_next, %width
   br i1 %s_more, label %slack, label %done
 map_start:
-  %map_at = getelementptr i8, ptr %way, i64 24
+  %map_at = getelementptr i8, ptr %way, i64 48
   %map = load i64, ptr %map_at
   %clear_any = icmp ult i64 %prefix_count, %width
   br i1 %clear_any, label %clear, label %map_copy
@@ -785,13 +784,11 @@ miss:
 "#,
         pointer_mask = crate::nanbox::POINTER_MASK_I64,
         kind_mask = KIND_MASK,
-        hash = crate::runtime_abi::SPREAD_HASH as i64,
+        row_mask = crate::runtime_abi::SPREAD_ROWS - 1,
         row_shift = ROW_SHIFT,
-        row_bytes = 1 << ROW_SHIFT,
-        row_names = ROW_NAMES,
-        born = BORN,
-        optional = 1u64 << 39,
-        shadowed = 1u64 << 55,
+        probes = crate::runtime_abi::SPREAD_PROBES,
+        optional = 1u64 << 40,
+        shadowed = 1u64 << 41,
         hole = crate::nanbox::TAG_HOLE,
         undefined = TAG_UNDEFINED_I64,
     ));

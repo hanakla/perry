@@ -31,15 +31,23 @@ pub(in crate::object) struct ShapeSteps {
 }
 
 /// The static keys of a literal that belong to one spread of it, named by
-/// their constant in the program: `packed` is the address of their bytes, each
-/// name ended by a zero byte, the keys before the spread first.
+/// their constant in the program: `packed` is the address of a [`SpreadNames`],
+/// or 0 for a spread without a constant.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SpreadKeys {
     pub(crate) packed: usize,
     /// How many further keys the literal defines (bits 0-15), the keys before
-    /// (16-23) and after the spread (24-31), the bytes at `packed` (32-47) and
+    /// (16-23) and after the spread (24-31), the bytes of the names (32-47) and
     /// bits of a hash of them (48-63).
+    pub(crate) counts: u64,
+}
+
+/// The constant of one spread of the program.
+#[repr(C)]
+pub struct SpreadNames {
+    /// The names, each ended by a zero byte, the keys before the spread first.
+    pub(crate) names: *const u8,
     pub(crate) counts: u64,
 }
 
@@ -84,8 +92,12 @@ impl SpreadKeys {
         if self.packed == 0 {
             return Vec::new();
         }
-        let len = (self.counts >> 32) as usize & 0xffff;
-        crate::object::packed_key_names(std::slice::from_raw_parts(self.packed as *const u8, len))
+        let constant = &*(self.packed as *const SpreadNames);
+        let len = (constant.counts >> 32) as usize & 0xffff;
+        if len == 0 {
+            return Vec::new();
+        }
+        crate::object::packed_key_names(std::slice::from_raw_parts(constant.names, len))
     }
 }
 

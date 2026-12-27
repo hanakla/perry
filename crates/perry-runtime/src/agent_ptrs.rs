@@ -62,8 +62,6 @@ pub static PERRY_AGENT_PTRS: AgentPtrs = AgentPtrs({
     // miss front reads it without a null test.
     slots[AGENT_PTR_SHAPE_DIR] =
         Cell::new(std::ptr::addr_of!(crate::object::shapes::PERRY_EMPTY_SHAPE_DIR) as *const u8);
-    slots[crate::codegen_abi::AGENT_PTR_SPREADS] =
-        Cell::new(std::ptr::addr_of!(crate::object::spread::PERRY_EMPTY_SPREADS) as *const u8);
     // The intrinsic slots (prototypes and namespaces) are never null either:
     // until the realm is sealed they name the pristine stand-in, whose layout
     // word is 0.
