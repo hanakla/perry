@@ -1012,8 +1012,8 @@ fn own_values_or_entries(value: f64, what: HandleEnum) -> *mut ArrayHeader {
     };
     let has_getter = unsafe { has_added_getter(value) };
     let keys = scope.root_raw_const_ptr(js_object_keys_value(value));
-    // Each key, and whether to ask for its enumerability.
-    let mut names: Vec<(Vec<u8>, bool)> = Vec::new();
+    // Where each key is, and whether to ask for its enumerability.
+    let mut places: Vec<(bool, u32)> = Vec::new();
     let mut list = |keys: &crate::gc::RuntimeHandle<'_>, take_added: bool| {
         let n = keys.with_const_ptr::<ArrayHeader, _>(|keys| crate::array::js_array_length(keys));
         for i in 0..n {
@@ -1022,33 +1022,41 @@ fn own_values_or_entries(value: f64, what: HandleEnum) -> *mut ArrayHeader {
             let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
             // SAFETY: a live key, read before anything can collect.
             let name = unsafe { crate::string::js_string_key_bytes(key, &mut scratch) };
-            if let Some(name) = name
-                && (!has_getter || added(name) == take_added)
-            {
-                names.push((name.to_vec(), has_getter && take_added));
+            if name.is_some_and(|name| !has_getter || added(name) == take_added) {
+                places.push((has_getter && take_added, i));
             }
         }
     };
     list(&keys, false);
+    let all = scope.root_raw_const_ptr(if has_getter {
+        crate::value::js_nanbox_get_pointer(
+            super::super::descriptors::js_object_get_own_property_names(source.get_nanbox_f64()),
+        ) as *const ArrayHeader
+    } else {
+        std::ptr::null()
+    });
     if has_getter {
-        let all =
-            super::super::descriptors::js_object_get_own_property_names(source.get_nanbox_f64());
-        let all = scope
-            .root_raw_const_ptr(crate::value::js_nanbox_get_pointer(all) as *const ArrayHeader);
         list(&all, true);
     }
-    let out = scope.root_raw_mut_ptr(crate::array::js_array_alloc(names.len() as u32));
+    let out = scope.root_raw_mut_ptr(crate::array::js_array_alloc(places.len() as u32));
     let push = |array: &crate::gc::RuntimeHandle<'_>, value: f64| {
         let grown = array
             .with_mut_ptr::<ArrayHeader, _>(|array| crate::array::js_array_push_f64(array, value));
         array.set_raw_mut_ptr(grown);
     };
-    for (mut name, ask) in names {
+    for (ask, at) in places {
         let step = crate::gc::RuntimeHandleScope::new();
+        let key = if ask { &all } else { &keys }
+            .with_const_ptr::<ArrayHeader, _>(|keys| crate::array::js_array_get(keys, at));
+        let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
+        // SAFETY: a live key, read before anything can collect.
+        let Some(mut name) =
+            (unsafe { crate::string::js_string_key_bytes(key, &mut scratch) }).map(<[u8]>::to_vec)
+        else {
+            continue;
+        };
         let length = name.len();
-        let key = step.root_nanbox_f64(crate::value::js_nanbox_string(
-            crate::string::js_string_from_bytes(name.as_ptr(), length as u32) as i64,
-        ));
+        let key = step.root_nanbox_u64(key.bits());
         if ask
             && !unsafe {
                 super::super::assign::own_property_is_enumerable(

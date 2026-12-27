@@ -53,6 +53,11 @@ for (const [kind, make] of kinds) {
   dropped.toJSON = () => undefined;
   const members = { a: dropped, b: 1, c: dropped };
   console.log(kind, "| left out |", JSON.stringify(dropped), JSON.stringify(members), JSON.stringify([members, members, { a: dropped, b: dropped, c: dropped }]), JSON.stringify([{ a: 1, b: 2 }, { a: dropped, b: 2 }, { a: 1, b: dropped }]), JSON.stringify([dropped]), JSON.stringify(members, null, 1), JSON.stringify(members, (_, v) => v), JSON.stringify(members, ["c", "b"]));
+  let found = 0;
+  const self = make();
+  self.toJSON = function () { found++; return this; };
+  JSON.stringify({ a: self, b: [self] }, (k, v) => (k === "a" ? 1 : v));
+  console.log(kind, "| replaced |", found);
   JSON.stringify(own, () => 1);
   JSON.stringify({ own }, (k, v) => (k === "own" ? 1 : v));
   console.log(kind, "| again |", JSON.stringify(own), JSON.stringify(own, null, 1));

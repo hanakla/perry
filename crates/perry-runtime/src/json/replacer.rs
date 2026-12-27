@@ -40,6 +40,9 @@ pub(crate) unsafe fn call_replacer(
     value_f64: f64,
     holder_f64: f64,
 ) -> f64 {
+    // The function can answer with another value: the verdict of the lookup that
+    // came before it has no walk to go to.
+    TO_JSON_RESOLVED_FOR.with(|c| c.set(0));
     let result = crate::closure::js_closure_call2(
         replacer,
         crate::closure::JsThis::from_f64(holder_f64),
