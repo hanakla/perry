@@ -679,17 +679,18 @@ pub(crate) fn string_proof_is_declared_only(ctx: &FnCtx<'_>, e: &Expr) -> bool {
     is_definitely_string_expr(ctx, e) && !string_value_is_runtime_guaranteed(ctx, e)
 }
 
-/// `arr[i]` with `arr` declared a `string[]`. Nothing checks a store into the
-/// array, and the read is `undefined` past the end, so a lowering that uses
-/// this tests the tag of the value.
+/// `list[i]` with `list` declared a `string[]` or a `string`. Nothing checks a
+/// store into the array, and either read is `undefined` past the end, so a
+/// lowering that uses this tests the tag of the value.
 pub(crate) fn is_declared_string_element(ctx: &FnCtx<'_>, e: &Expr) -> bool {
     let (Expr::IndexGet { object, .. } | Expr::RegionOut { object, .. }) = e else {
         return false;
     };
-    matches!(
-        static_type_of(ctx, object),
-        Some(HirType::Array(element)) if matches!(*element, HirType::String)
-    )
+    match static_type_of(ctx, object) {
+        Some(HirType::String) => true,
+        Some(HirType::Array(element)) => matches!(*element, HirType::String),
+        _ => false,
+    }
 }
 
 /// Resolve the declared type of `<object>.<field>` when `object` is a
@@ -725,13 +726,6 @@ pub(crate) fn is_string_expr(ctx: &FnCtx<'_>, e: &Expr) -> bool {
                 }
                 _ => false,
             }
-        }
-        // str[i] on a string-typed receiver returns a single-character
-        // string, so the tokenizer pattern `input[pos] >= "0"` routes
-        // through string comparison. An element of a `string[]` is a claim
-        // only ([`is_declared_string_element`]).
-        Expr::IndexGet { object, .. } | Expr::RegionOut { object, .. } => {
-            matches!(static_type_of(ctx, object), Some(HirType::String))
         }
         // Enum string members lower to string literals at the use
         // site, so a comparison like `c === Color.Red` should fire

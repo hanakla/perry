@@ -36,7 +36,7 @@ use crate::nanbox::POINTER_MASK_I64;
 use crate::rooting::with_operands_rooted;
 use crate::type_analysis::{
     expr_may_return_boxed_value_from_raw_f64_fallback, is_bigint_expr, is_bool_expr,
-    is_numeric_expr, is_string_expr,
+    is_declared_string_element, is_declared_string_expr, is_numeric_expr, is_string_expr,
 };
 use crate::types::{DOUBLE, I1, I8, I32, I64};
 
@@ -1401,6 +1401,20 @@ fn lower_string_strict_eq_inline(
     )
 }
 
+/// `l === r` as an `i1` for two values that are declared strings: the inline
+/// form for strings, and `js_jsvalue_equals` for any other pair. Equal bits
+/// settle the inline form, and a NaN has equal bits but is not equal to itself.
+fn lower_claimed_strings_strict_eq(ctx: &mut FnCtx<'_>, l: &str, r: &str) -> String {
+    let equal = lower_string_strict_eq_inline(ctx, l, r, false, true);
+    let blk = ctx.block();
+    let equal = blk.icmp_ne(I32, &equal, "0");
+    let bits = blk.bitcast_double_to_i64(l);
+    let top = blk.lshr(I64, &bits, "48");
+    let unsigned = blk.and(I64, &top, "32767");
+    let not_nan = blk.icmp_ne(I64, &unsigned, "32760"); // 0x7FF8
+    blk.and(I1, &equal, &not_nan)
+}
+
 /// A compare operand that is statically a number (not a BigInt, not a value
 /// that may come back boxed from a raw-f64 fallback): two of them take the
 /// bare `fcmp`.
@@ -1904,6 +1918,29 @@ pub(crate) fn lower_unfused(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> 
                     let tagged = blk.select(
                         I1,
                         &bit_final,
+                        I64,
+                        crate::nanbox::TAG_TRUE_I64,
+                        crate::nanbox::TAG_FALSE_I64,
+                    );
+                    return Ok(blk.bitcast_i64_to_double(&tagged));
+                }
+                let left_element = is_declared_string_element(ctx, left);
+                let right_element = is_declared_string_element(ctx, right);
+                if matches!(op, CompareOp::Eq | CompareOp::Ne)
+                    && (left_element || right_element)
+                    && (left_element || is_declared_string_expr(ctx, left))
+                    && (right_element || is_declared_string_expr(ctx, right))
+                {
+                    let equal = lower_claimed_strings_strict_eq(ctx, &l, &r);
+                    let blk = ctx.block();
+                    let result = if matches!(op, CompareOp::Ne) {
+                        blk.xor(I1, &equal, "true")
+                    } else {
+                        equal
+                    };
+                    let tagged = blk.select(
+                        I1,
+                        &result,
                         I64,
                         crate::nanbox::TAG_TRUE_I64,
                         crate::nanbox::TAG_FALSE_I64,
