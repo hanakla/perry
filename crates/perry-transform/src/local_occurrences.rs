@@ -332,10 +332,9 @@ pub(crate) fn count_list_occurrences(stmts: &[Stmt]) -> Counts {
 /// found in the list must leave these alone. An exported local is one of them:
 /// its consumers are not in this HIR.
 ///
-/// Two lists can declare one local. The copies of a closure that the inliner
-/// leaves do, and each reads only its own declaration. A declaration nested in
-/// the list of another, or one without a value, is a `var` again: a use may
-/// read what the other one stored.
+/// Two lists can declare one local. In one function body that is a `var`: a use
+/// in one list may read what the other stored. In two bodies they are copies of
+/// a closure that the inliner left, and each reads only its own declaration.
 pub(crate) fn locals_used_outside_their_list(module: &Module) -> HashSet<LocalId> {
     let mut counter = Counter::new(false);
     counter.lists = Some(DeclaringLists::default());
@@ -432,9 +431,6 @@ fn count_module_into(module: &Module, c: &mut Counter) {
 /// What [`WriteCensus::with_helpers`] asks of the walk besides the writes.
 #[derive(Default)]
 struct Sharing {
-    /// The function or closure the walk is in; 0 is the module's top level.
-    body: usize,
-    bodies: usize,
     /// The body that declares a local; `None` for two.
     declared: HashMap<LocalId, Option<usize>>,
     written: HashSet<(LocalId, usize)>,
@@ -446,8 +442,7 @@ struct Sharing {
 }
 
 impl Sharing {
-    fn declare(&mut self, id: LocalId) {
-        let body = self.body;
+    fn declare(&mut self, id: LocalId, body: usize) {
         self.declared
             .entry(id)
             .and_modify(|b| *b = b.filter(|b| *b == body))
@@ -479,33 +474,35 @@ impl Sharing {
 struct DeclaringLists {
     /// The locals of the lists the walk is in.
     open: HashSet<LocalId>,
-    /// The locals of every list so far, and whether each declaration of one
-    /// gives it a value.
-    declared: HashMap<LocalId, bool>,
+    /// The locals of every list so far, each with the body of the list.
+    declared: HashSet<(LocalId, usize)>,
     outside: HashSet<LocalId>,
 }
 
 impl DeclaringLists {
-    fn enter(&mut self, stmts: &[Stmt]) -> Vec<LocalId> {
-        let mut entered: HashMap<LocalId, bool> = HashMap::new();
-        for s in stmts {
-            if let Stmt::Let { id, init, .. } = s {
-                *entered.entry(*id).or_insert(true) &= init.is_some();
-            }
-        }
-        entered.retain(|id, has_value| {
-            let earlier = self.declared.insert(*id, *has_value);
+    fn enter(&mut self, stmts: &[Stmt], body: usize) -> Vec<LocalId> {
+        let mut entered: HashSet<LocalId> = stmts
+            .iter()
+            .filter_map(|s| match s {
+                Stmt::Let { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        entered.retain(|id| {
             let nested = !self.open.insert(*id);
-            if nested || earlier.is_some_and(|earlier| !(earlier && *has_value)) {
+            if !self.declared.insert((*id, body)) || nested {
                 self.outside.insert(*id);
             }
             !nested
         });
-        entered.into_keys().collect()
+        entered.into_iter().collect()
     }
 }
 
 struct Counter {
+    /// The function or closure the walk is in; 0 is the module's top level.
+    body: usize,
+    bodies: usize,
     sharing: Option<Sharing>,
     lists: Option<DeclaringLists>,
     counts: Counts,
@@ -526,6 +523,8 @@ struct Counter {
 impl Counter {
     fn new(writes_only: bool) -> Self {
         Counter {
+            body: 0,
+            bodies: 0,
             sharing: None,
             lists: None,
             counts: Counts::new(),
@@ -540,21 +539,17 @@ impl Counter {
 
     /// The walk goes into a function or closure: the body it leaves.
     fn enter(&mut self) -> usize {
-        self.sharing.as_mut().map_or(0, |s| {
-            s.bodies += 1;
-            std::mem::replace(&mut s.body, s.bodies)
-        })
+        self.bodies += 1;
+        std::mem::replace(&mut self.body, self.bodies)
     }
 
     fn leave(&mut self, outer: usize) {
-        if let Some(s) = &mut self.sharing {
-            s.body = outer;
-        }
+        self.body = outer;
     }
 
     fn declare(&mut self, id: LocalId) {
         if let Some(s) = &mut self.sharing {
-            s.declare(id);
+            s.declare(id, self.body);
         }
     }
 
@@ -562,7 +557,7 @@ impl Counter {
         let Some(s) = &mut self.sharing else {
             return;
         };
-        s.declare(p.id);
+        s.declare(p.id, self.body);
         if p.default.is_some() {
             s.defaulted.insert(p.id);
         }
@@ -591,7 +586,7 @@ impl Counter {
     fn write(&mut self, id: LocalId) {
         self.occurs(id);
         if let Some(s) = &mut self.sharing {
-            s.written.insert((id, s.body));
+            s.written.insert((id, self.body));
         }
         bump(&mut self.counts, id);
     }
@@ -633,7 +628,7 @@ fn count_function(f: &Function, c: &mut Counter) {
 }
 
 fn count_stmts(stmts: &[Stmt], c: &mut Counter) {
-    let entered = c.lists.as_mut().map(|lists| lists.enter(stmts));
+    let entered = c.lists.as_mut().map(|lists| lists.enter(stmts, c.body));
     for s in stmts {
         count_stmt(s, c);
     }
@@ -854,6 +849,27 @@ mod tests {
         }
     }
 
+    fn closure(body: Vec<Stmt>) -> Expr {
+        Expr::Closure {
+            func_id: 1,
+            byte_offset: 0,
+            params: Vec::new(),
+            type_params: Vec::new(),
+            return_type: Type::Any,
+            body,
+            captures: Vec::new(),
+            mutable_captures: Vec::new(),
+            captures_this: false,
+            captures_new_target: false,
+            enclosing_class: None,
+            is_arrow: true,
+            is_async: false,
+            is_generator: false,
+            is_strict: true,
+            construct_only: false,
+        }
+    }
+
     fn outside(init: Vec<Stmt>) -> Vec<LocalId> {
         let mut module = Module::new("test");
         module.init = init;
@@ -898,15 +914,18 @@ mod tests {
     }
 
     #[test]
+    fn a_var_that_two_lists_of_one_body_declare_is_outside_its_list() {
+        let list = || branch(vec![declare(1), read(1)]);
+        assert_eq!(outside(vec![list(), list()]), [1]);
+    }
+
+    #[test]
     fn copies_of_a_closure_body_each_read_their_own_declaration() {
-        let copy = || branch(vec![declare(1), read(1)]);
-        assert!(outside(vec![copy(), copy()]).is_empty());
-        assert_eq!(outside(vec![copy(), copy(), read(1)]), [1]);
-        let mut again = declare(1);
-        if let Stmt::Let { init, .. } = &mut again {
-            *init = None;
-        }
-        assert_eq!(outside(vec![copy(), branch(vec![again, read(1)])]), [1]);
+        let copy = |last| Stmt::Expr(closure(vec![declare(1), read(1), branch(last)]));
+        assert!(outside(vec![copy(vec![]), copy(vec![read(1)])]).is_empty());
+        // One list of each copy still sees the other lists of its own body.
+        assert_eq!(outside(vec![copy(vec![]), copy(vec![declare(1)])]), [1]);
+        assert_eq!(outside(vec![copy(vec![]), copy(vec![]), read(1)]), [1]);
     }
 
     #[test]

@@ -73,3 +73,24 @@ class Owner { base = 3; run(op: number, out: any[]): void { switch (op) { case 0
 run("function", inFunction);
 run("method", (op, out) => new Owner().run(op, out));
 for (const op of [0]) { switch (op) { case 0: const next = (x: number): number => x + 1; console.log("module", next(4)); case 1 as number: console.log("module", next(5)); } }
+
+// A `var` of the module that a later case, or a later block, declares again.
+const seen: any[] = [];
+for (const op of [0, 1]) {
+  switch (op) {
+    case 0: var arrowAgain: any = () => 1; seen.push(arrowAgain()); break;
+    default: seen.push(arrowAgain()); var arrowAgain: any = () => 2; seen.push(arrowAgain());
+  }
+  switch (op) {
+    case 0: var recordsAgain: any = [{ x: 1 }, { x: 2 }]; seen.push(recordsAgain[0].x); break;
+    default: seen.push(recordsAgain[1].x); var recordsAgain: any = [{ x: 3 }]; seen.push(recordsAgain[0].x);
+  }
+  switch (op) {
+    case 0: var copiedAgain = collect(2); for (let j = 0; j < copiedAgain.length; j++) seen.push(copiedAgain[j]); break;
+    default: seen.push(copiedAgain!.length); var copiedAgain = collect(3); for (let j = 0; j < copiedAgain.length; j++) seen.push(copiedAgain[j]);
+  }
+}
+let readShared: any;
+{ var shared: any = () => 1; seen.push(shared()); readShared = () => shared(); }
+{ var shared: any = () => 2; seen.push(shared()); }
+console.log("module, declared again", seen.join(), readShared());
