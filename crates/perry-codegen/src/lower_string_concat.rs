@@ -17,6 +17,7 @@ pub(crate) mod concat_operand;
 use anyhow::{Result, anyhow};
 use perry_hir::Expr;
 
+use crate::block::LlBlock;
 use crate::expr::{
     FnCtx, current_closure_ptr_value, emit_root_nanbox_store_on_block, lower_expr,
     nanbox_string_inline, operand_keeps_string, unbox_str_handle,
@@ -1110,11 +1111,35 @@ fn emit_chain_result(ctx: &mut FnCtx<'_>, parts: &[&Expr], args: &[ConcatPartArg
     emit_string_concat_parts(ctx, args)
 }
 
-/// Emit the parts buffer for `js_string_concat_parts`: two words per operand,
-/// `{bits, -1}` for a value and `{rodata address, byte_len | utf16_len << 32}`
-/// for a literal. The buffer is hoisted to the entry block like the chain's
-/// (issue #167).
+/// The two words of an operand: `{bits, -1}` for a value and
+/// `{rodata address, byte_len | utf16_len << 32}` for a literal.
+fn emit_operand_words(blk: &mut LlBlock, part: &ConcatPartArg) -> (String, String) {
+    match part {
+        ConcatPartArg::Value(value) => (blk.bitcast_double_to_i64(value), "-1".to_string()),
+        ConcatPartArg::Literal(literal) => (
+            literal_address_operand(literal),
+            literal_meta_operand(literal),
+        ),
+    }
+}
+
+/// Concatenate converted operands. More than two go through a buffer, which is
+/// hoisted to the entry block (issue #167).
 pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartArg]) -> String {
+    if let [left, right] = parts {
+        let [(left, left_meta), (right, right_meta)] =
+            [left, right].map(|part| emit_operand_words(ctx.block(), part));
+        return ctx.block().call(
+            DOUBLE,
+            "js_string_concat_two",
+            &[
+                (I64, &left),
+                (I64, &left_meta),
+                (I64, &right),
+                (I64, &right_meta),
+            ],
+        );
+    }
     debug_assert!(parts.len() >= 2);
     debug_assert!(parts.len() <= CONCAT_CHAIN_MAX_PARTS);
     let n = parts.len();
@@ -1123,17 +1148,9 @@ pub(crate) fn emit_string_concat_parts(ctx: &mut FnCtx<'_>, parts: &[ConcatPartA
     for (i, part) in parts.iter().enumerate() {
         let word = blk.gep(I64, &buf_reg, &[(I64, &(2 * i).to_string())]);
         let meta = blk.gep(I64, &buf_reg, &[(I64, &(2 * i + 1).to_string())]);
-        match part {
-            ConcatPartArg::Value(value) => {
-                let bits = blk.bitcast_double_to_i64(value);
-                blk.store(I64, &bits, &word);
-                blk.store(I64, "-1", &meta);
-            }
-            ConcatPartArg::Literal(literal) => {
-                blk.store(I64, &literal_address_operand(literal), &word);
-                blk.store(I64, &literal_meta_operand(literal), &meta);
-            }
-        }
+        let (part_word, part_meta) = emit_operand_words(blk, part);
+        blk.store(I64, &part_word, &word);
+        blk.store(I64, &part_meta, &meta);
     }
     let base_i64 = blk.next_reg();
     blk.emit_raw(format!("{} = ptrtoint ptr {} to i64", base_i64, buf_reg));

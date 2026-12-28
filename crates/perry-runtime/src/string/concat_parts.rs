@@ -72,13 +72,40 @@ pub extern "C" fn js_string_concat_parts(parts: *const ConcatPartSlot, n: i32) -
     // SAFETY: codegen passes `n` initialized slots.
     let slots = unsafe { std::slice::from_raw_parts(parts, n as usize) };
     super::growing::switched(
-        concat_in_open_block(slots).unwrap_or_else(|| concat_collecting(slots)),
+        concat_in_open_block(|text, room| unsafe { write_operands(slots, text, room) })
+            .unwrap_or_else(|| concat_collecting(slots)),
     )
 }
 
-/// [`js_string_concat_parts`] for two values.
+/// [`js_string_concat_parts`] for two operands, the most common number. They
+/// come in registers, and no loop needs its counters.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_string_concat_two(
+    left: u64,
+    left_meta: u64,
+    right: u64,
+    right_meta: u64,
+) -> f64 {
+    let slots = [(left, left_meta), (right, right_meta)]
+        .map(|(word, part_meta)| ConcatPartSlot { word, part_meta });
+    let write = |text, room| {
+        let mut written = Written::NOTHING;
+        // SAFETY: `text` has `room` bytes.
+        unsafe {
+            written.add(slots[0], text, room)?;
+            written.add(slots[1], text, room)?;
+        }
+        Some(written)
+    };
+    super::growing::switched(
+        concat_in_open_block(write).unwrap_or_else(|| concat_collecting(&slots)),
+    )
+}
+
+/// [`js_string_concat_two`] for two values.
 pub(crate) fn concat_pair(l: f64, r: f64) -> f64 {
-    js_string_concat_parts([l, r].map(ConcatPartSlot::value).as_ptr(), 2)
+    let [l, r] = [l, r].map(ConcatPartSlot::value);
+    js_string_concat_two(l.word, l.part_meta, r.word, r.part_meta)
 }
 
 /// [`js_string_concat_parts`] for operands that are all values.
@@ -116,7 +143,7 @@ pub(super) fn word_text(value: JSValue) -> Option<&'static [u8]> {
 /// bytes that were written. Nothing here can collect, so the operands stay
 /// where they are. `None`: write the result another way.
 #[inline(always)]
-fn concat_in_open_block(slots: &[ConcatPartSlot]) -> Option<f64> {
+fn concat_in_open_block(write: impl FnOnce(*mut u8, usize) -> Option<Written>) -> Option<f64> {
     let cell = crate::arena::open_cell()?;
     // Eight bytes stay for the zeros behind the text.
     let room = cell.room.checked_sub(STRING_HEADER_SIZE + 8)?;
@@ -124,16 +151,7 @@ fn concat_in_open_block(slots: &[ConcatPartSlot]) -> Option<f64> {
     // allocated before the claim.
     unsafe {
         let text = cell.payload().add(STRING_HEADER_SIZE);
-        let written = if let [first, second] = slots {
-            // Most concatenations have two operands. Without the loop they need
-            // no counters on the stack.
-            let mut written = Written::NOTHING;
-            written.add(*first, text, room)?;
-            written.add(*second, text, room)?;
-            written
-        } else {
-            write_operands(slots, text, room)?
-        };
+        let written = write(text, room)?;
         if let Some(inline) = inline_string(text, &written) {
             return Some(inline);
         }

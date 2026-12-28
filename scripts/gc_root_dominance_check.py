@@ -1911,7 +1911,7 @@ POLL_CAPABLE_RUNTIME = {
     "js_tls_create_secure_context", "js_tls_secure_context_new",
     # The site cache calls `js_string_concat_box` on its miss path, and both
     # that and `js_string_concat_parts` allocate when the open block has no room.
-    "js_string_concat_site_value", "js_string_concat_parts",
+    "js_string_concat_site_value", "js_string_concat_parts", "js_string_concat_two",
     # `js_private_brand_add` is the referent-with-no-name that NEITHER audit can
     # ask for: `--audit-poll-reach` only walks symbols `ALLOC_RE` matches, and
     # `js_private_brand_add` matches no alloc/new/create convention, so the one
