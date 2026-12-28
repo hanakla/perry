@@ -137,22 +137,9 @@ crate::cteval!(pure);
 /// which. A wrong annotation, an object and a Symbol take the full `+`.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_concat_box(l_value: f64, r_value: f64) -> f64 {
-    // Two short ASCII strings whose join fits inline are built from the bits
-    // (see `short_pair`).
-    if super::short_pair::short_pairs_enabled() {
-        if let Some(joined) = super::short_pair::concat_short_pair(l_value, r_value) {
-            return joined;
-        }
-    }
     if let Some(joined) = super::growing::switched_append(l_value, r_value) {
         return joined;
     }
-    concat_box_general(l_value, r_value)
-}
-
-/// Not a part of [`js_string_concat_box`]: a short pair would pay for its frame.
-#[inline(never)]
-fn concat_box_general(l_value: f64, r_value: f64) -> f64 {
     let [l, r] = [l_value, r_value].map(|value| JSValue::from_bits(value.to_bits()));
     if (l.is_any_string() || r.is_any_string()) && !l.is_reference() && !r.is_reference() {
         return concat_pair(l_value, r_value);
