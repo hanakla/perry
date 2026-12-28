@@ -40,7 +40,7 @@
 use std::collections::{HashMap, HashSet};
 
 use perry_hir::types::FuncId;
-use perry_hir::{BinaryOp, Expr, Module, Param, Stmt};
+use perry_hir::{BinaryOp, CompareOp, Expr, Module, Param, Stmt};
 
 use super::mutation::body_contains_call;
 
@@ -75,10 +75,21 @@ pub(crate) fn option_stable_bindings(hir: &Module) -> HashSet<u32> {
 /// The bindings whose array holds string primitives only, with no hole, for the
 /// binding's whole life, by id, and a length the array never falls below: an
 /// array literal of string literals that nothing writes but a `push` of
-/// strings. A read of it below its length is a string.
+/// strings. A read of it below its length is a string. This holds in a program
+/// that writes no iteration member of arrays: only such a member gets the
+/// array in a `for...of`.
 pub(crate) fn string_only_arrays(hir: &Module) -> HashMap<u32, usize> {
+    let literal_returns = hir
+        .functions
+        .iter()
+        .filter(|f| !f.is_async && !f.is_generator && !f.was_plain_async)
+        .filter_map(|f| match f.body.as_slice() {
+            [Stmt::Return(Some(literal @ Expr::Array(..)), _)] => Some((f.id, literal.clone())),
+            _ => None,
+        })
+        .collect();
     let mut scan = Scan {
-        string_pushes: true,
+        strings: Some(StringArrays { literal_returns }),
         ..Scan::default()
     };
     walk_module(hir, &mut scan);
@@ -106,6 +117,33 @@ fn constructs_string(e: &Expr) -> bool {
         } => constructs_string(left) || constructs_string(right),
         _ => false,
     }
+}
+
+/// What `string_only_arrays` knows more than `contents_stable_bindings`: a
+/// `push` of strings is no write.
+struct StringArrays {
+    /// The functions that only return an array literal: a call makes the array.
+    literal_returns: HashMap<FuncId, Expr>,
+}
+
+/// `arrayRecordNeedsIterator(array) === false`: the condition of a `for...of`
+/// that walks an ordinary array by index in its first branch, and runs the
+/// iterator of any other value in its second one.
+fn walks_ordinary_array(condition: &Expr) -> bool {
+    let Expr::Compare {
+        op: CompareOp::Eq,
+        left,
+        right,
+        ..
+    } = condition
+    else {
+        return false;
+    };
+    matches!(right.as_ref(), Expr::Bool(false))
+        && matches!(left.as_ref(), Expr::NativeMethodCall { module, method, args, .. }
+            if module == "__perry_runtime"
+                && method == "arrayRecordNeedsIterator"
+                && matches!(args.as_slice(), [Expr::LocalGet(_)]))
 }
 
 /// The calls whose arguments are read as options (`option_stable_bindings`).
@@ -237,8 +275,8 @@ struct Scan {
     /// `Some` for `option_stable_bindings`: an argument a call reads as
     /// options is no escape.
     options: Option<OptionReads>,
-    /// For `string_only_arrays`: a `push` of strings is no write.
-    string_pushes: bool,
+    /// `Some` for `string_only_arrays`.
+    strings: Option<StringArrays>,
     /// Bindings of the innermost function frame (for `return`).
     frames: Vec<HashSet<u32>>,
 }
@@ -318,6 +356,13 @@ impl Scan {
             Stmt::If {
                 condition,
                 then_branch,
+                ..
+            } if self.strings.is_some() && walks_ordinary_array(condition) => {
+                self.stmts(then_branch);
+            }
+            Stmt::If {
+                condition,
+                then_branch,
                 else_branch,
             } => {
                 self.expr(condition, Use::Consume);
@@ -393,6 +438,10 @@ impl Scan {
     /// `id` is bound to `init` (a `let`, or a scoped temporary).
     fn bind(&mut self, id: u32, init: Option<&Expr>) {
         self.declare(id);
+        if let Some(literal) = init.and_then(|e| self.returned_literal(e)) {
+            self.fresh_inits.entry(id).or_default().push(literal);
+            return;
+        }
         match init {
             Some(Expr::LocalGet(other)) => self.union(id, *other),
             Some(e) if is_literal_construction(e) => {
@@ -418,6 +467,18 @@ impl Scan {
                 self.entry_aliased.insert(id);
             }
         }
+    }
+
+    /// The array literal that the call `e` makes.
+    fn returned_literal(&self, e: &Expr) -> Option<Expr> {
+        let (Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args, .. }) = e else {
+            return None;
+        };
+        let Expr::FuncRef(function) = callee.as_ref() else {
+            return None;
+        };
+        let literal = self.strings.as_ref()?.literal_returns.get(function)?;
+        args.is_empty().then(|| literal.clone())
     }
 
     /// A store through `target` (the object whose slot is written).
@@ -555,11 +616,11 @@ impl Scan {
                 }
                 other => self.expr(other, Use::Consume),
             },
-            Expr::ArrayPush { value, .. } if self.string_pushes && constructs_string(value) => {
+            Expr::ArrayPush { value, .. } if self.strings.is_some() && constructs_string(value) => {
                 self.expr(value, Use::Value);
             }
             Expr::Call { callee, args, .. }
-                if self.string_pushes
+                if self.strings.is_some()
                     && matches!(callee.as_ref(), Expr::PropertyGet { object, property, .. }
                         if property == "push" && matches!(object.as_ref(), Expr::LocalGet(_)))
                     && args.iter().all(constructs_string) =>

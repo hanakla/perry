@@ -74,12 +74,13 @@ fn joins_as_a_proven_string(read: &str) -> bool {
         const item: any = {{}};
         function wide(list: (string | object)[], at: number): void {{ list[at] = item; }}
         function pick(list: string[], at: number): string {{ return list[at]; }}
+        function made(): string[] {{ return ["a", "b"]; }}
         function text(at: number): string {{
             const names: string[] = ["a", "b"];
             const local: string = "a";
             {read}
         }}
-        console.log(text(1), wide, pick);
+        console.log(text(1), text(7), wide, pick);
         "#
     ));
     !body(&ir, "text").contains("@js_to_primitive_default_for_add(")
@@ -110,6 +111,7 @@ fn a_present_element_of_a_string_only_array_is_a_proven_string() {
         r#"names.push("c", "d"); for (const name of names) return "[" + name + "]"; return "";"#,
         r#"for (let i = 0; i < names.length; i++) return "[" + names[i] + "]"; return "";"#,
         r#"const name: string = names[at & 1]; return "[" + name + "]";"#,
+        r#"const list = made(); for (const name of list) return "[" + name + "]"; return "";"#,
     ];
     let left: Vec<_> = reads
         .into_iter()
