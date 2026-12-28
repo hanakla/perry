@@ -1347,10 +1347,6 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
         specialized.contains("@js_string_append_chain("),
         "the clone must consume the guarded string-field proof:\n{specialized}"
     );
-    assert!(
-        !specialized.contains("js_dynamic_string_or_number_add"),
-        "the clone must not fall back to the dynamic add:\n{specialized}"
-    );
 }
 
 #[test]

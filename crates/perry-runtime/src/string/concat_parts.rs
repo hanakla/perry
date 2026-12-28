@@ -89,6 +89,9 @@ pub extern "C" fn js_string_concat_two(
 ) -> f64 {
     let slots = [(left, left_meta), (right, right_meta)]
         .map(|(word, part_meta)| ConcatPartSlot { word, part_meta });
+    if crate::value::is_growing_string_bits(left) {
+        return append_piece(f64::from_bits(left), slots[1]);
+    }
     let write = |text, room| {
         let mut written = Written::NOTHING;
         // Two texts that need no escape in JSON join to one that needs none.
@@ -123,41 +126,62 @@ fn count_append(first: ConcatPartSlot, len: usize) -> Option<u32> {
     (flags & STRING_APPENDS != STRING_APPENDS).then(|| next_append(flags))
 }
 
-/// [`concat_collecting`] of two operands. The piece goes behind the text of a
-/// growing string.
+/// Whether a piece behind `text` goes into the buffer of a growing string: it
+/// is one, or its count of appends is full.
+#[inline(always)]
+fn takes_piece_in_buffer(text: JSValue) -> bool {
+    crate::value::is_growing_string_bits(text.bits())
+        // SAFETY: a valid heap string.
+        || heap_header(text).is_some_and(|header| unsafe {
+            (*header).flags & STRING_APPENDS == STRING_APPENDS
+        })
+}
+
+/// [`js_string_concat_two`] for a text that [`takes_piece_in_buffer`].
+#[inline(never)]
+fn append_piece(text: f64, slot: ConcatPartSlot) -> f64 {
+    if !slot.is_literal() && JSValue::from_bits(slot.word).is_any_string() {
+        let piece = f64::from_bits(slot.word);
+        return super::growing::append_long(text, piece)
+            .unwrap_or_else(|| append_piece_by_copy(text, piece));
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let text = scope.root_nanbox_f64(text);
+    let piece = if slot.is_literal() {
+        // SAFETY: codegen passes the address and the length of a source literal.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(slot.word as *const u8, lit_blen(slot.part_meta) as usize)
+        };
+        JSValue::try_short_string(bytes).unwrap_or_else(|| {
+            JSValue::string_ptr(js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32))
+        })
+    } else {
+        JSValue::string_ptr(js_jsvalue_to_string(f64::from_bits(slot.word)))
+    };
+    let piece = ConcatPartSlot::value(f64::from_bits(piece.bits()));
+    append_piece(text.get_nanbox_f64(), piece)
+}
+
+/// The buffer of `text` is closed, or a surrogate pair can form.
+#[cold]
+#[inline(never)]
+fn append_piece_by_copy(text: f64, piece: f64) -> f64 {
+    if crate::string::with_string_value_bytes(piece, |piece| piece.is_empty()) == Some(true) {
+        return text;
+    }
+    concat_collecting(&[text, piece].map(ConcatPartSlot::value))
+}
+
+/// Not in the open block: the block has no room, an operand is not text yet, or
+/// the count of appends is full.
 #[cold]
 #[inline(never)]
 fn concat_two_collecting(slots: [ConcatPartSlot; 2]) -> f64 {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let first = scope.root_nanbox_u64(slots[0].word);
-    let grows = !slots[0].is_literal() && {
-        let value = JSValue::from_bits(slots[0].word);
-        crate::value::is_growing_string_bits(value.bits())
-            // SAFETY: a valid heap string.
-            || heap_header(value).is_some_and(|header| unsafe {
-                (*header).flags & STRING_APPENDS == STRING_APPENDS
-            })
-    };
-    if !grows {
-        return concat_collecting(&slots);
+    let text = JSValue::from_bits(slots[0].word);
+    if !slots[0].is_literal() && takes_piece_in_buffer(text) {
+        return append_piece(f64::from_bits(text.bits()), slots[1]);
     }
-    let piece = JSValue::from_bits(slots[1].word);
-    let piece = if slots[1].is_literal() {
-        let len = lit_blen(slots[1].part_meta);
-        JSValue::string_ptr(js_string_from_bytes(slots[1].word as *const u8, len))
-    } else if piece.is_any_string() {
-        piece
-    } else {
-        JSValue::string_ptr(js_jsvalue_to_string(f64::from_bits(piece.bits())))
-    };
-    let piece = scope.root_nanbox_u64(piece.bits());
-    let texts = || [&first, &piece].map(|text| text.get_nanbox_f64());
-    let [text, added] = texts();
-    if crate::string::with_string_value_bytes(added, |added| added.is_empty()) == Some(true) {
-        return text;
-    }
-    super::growing::append_long(text, added)
-        .unwrap_or_else(|| concat_collecting(&texts().map(ConcatPartSlot::value)))
+    concat_collecting(&slots)
 }
 
 /// [`js_string_concat_two`] for two values.
@@ -454,8 +478,10 @@ pub(super) unsafe fn finish(
         refcount,
         written.flags,
     );
-    // With the count of appends, which the line above leaves out.
-    (*header).flags = written.flags;
+    // The call above leaves out the count of appends.
+    if written.flags & STRING_APPENDS != 0 {
+        (*header).flags = written.flags;
+    }
     // Two lone surrogates that meet become one character, in a new string.
     let string = if written.flags & STRING_FLAG_HAS_LONE_SURROGATES != 0 {
         canonicalize_surrogate_pairs(header)

@@ -1020,6 +1020,9 @@ pub(crate) fn lower_string_pair(
         });
     }
     let parts = add_operands(ctx, add, [left, right]);
+    if let Some(joined) = lower_next_to_short_literal(ctx, parts)? {
+        return Ok(joined);
+    }
     // A `charAt` operand answers an inline string here (`expr/short_string.rs`).
     crate::expr::short_string::with_char_operands(&[left, right], || {
         lower_string_concat_chain(ctx, &parts)
@@ -1126,7 +1129,7 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, chain: &[ChainPart<'_>]) -> Result<Str
                     ),
                 });
             }
-            emit_chain_result(ctx, parts, &lowered)
+            Ok(emit_chain_result(ctx, parts, &lowered))
         });
     }
 
@@ -1148,30 +1151,26 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, chain: &[ChainPart<'_>]) -> Result<Str
                 None => ConcatPartArg::Value(value.clone()),
             })
             .collect();
-        emit_chain_result(ctx, parts, &args)
+        Ok(emit_chain_result(ctx, parts, &args))
     })
 }
 
 /// The concatenation of `args`, the converted values of `parts`. Two inline
 /// strings of at most five bytes together are joined here.
-fn emit_chain_result(
-    ctx: &mut FnCtx<'_>,
-    parts: &[&Expr],
-    args: &[ConcatPartArg],
-) -> Result<String> {
+fn emit_chain_result(ctx: &mut FnCtx<'_>, parts: &[&Expr], args: &[ConcatPartArg]) -> String {
+    let inline = |part: &Expr, arg: &ConcatPartArg| match (part, arg) {
+        (Expr::String(text), _) => crate::expr::short_string::canonical_literal(text),
+        (_, ConcatPartArg::Value(value)) if !is_number_operand(ctx, part) => Some(value.clone()),
+        _ => None,
+    };
     if let ([left, right], [a, b]) = (parts, args) {
-        if may_join_inline(ctx, left, right) && may_join_inline(ctx, right, left) {
-            let left_text = emit_inline_text(ctx, left, a, right)?;
-            let right_text = emit_inline_text(ctx, right, b, left)?;
-            return Ok(crate::expr::short_string::emit_concat_pair(
-                ctx,
-                &left_text,
-                &right_text,
-                |ctx| emit_string_concat_parts(ctx, args),
-            ));
+        if let (Some(left), Some(right)) = (inline(left, a), inline(right, b)) {
+            return crate::expr::short_string::emit_concat_pair(ctx, &left, &right, |ctx| {
+                emit_string_concat_parts(ctx, args)
+            });
         }
     }
-    Ok(emit_string_concat_parts(ctx, args))
+    emit_string_concat_parts(ctx, args)
 }
 
 /// The operand of a `ToString`, or `part` itself.
@@ -1192,44 +1191,96 @@ fn is_number_operand(ctx: &FnCtx<'_>, part: &Expr) -> bool {
         )
 }
 
-/// Whether the digits of a small number next to `other` often make an inline
-/// string. Only then are they worth their code.
-fn leaves_room_for_digits(other: &Expr) -> bool {
-    matches!(other, Expr::String(text) if text.len() <= 2)
-}
-
-/// Whether `part` next to `other` can make an inline string.
-fn may_join_inline(ctx: &FnCtx<'_>, part: &Expr, other: &Expr) -> bool {
-    match part {
-        Expr::String(text) => crate::expr::short_string::canonical_literal(text).is_some(),
-        _ => leaves_room_for_digits(other) || !is_number_operand(ctx, part),
-    }
-}
-
-/// The value of `part` for `emit_concat_pair`: an inline string where that is
-/// known or cheap to make, and the operand as it is otherwise. An operand whose
-/// type is not known is tested for a small number too.
-fn emit_inline_text(
+/// `"k" + value` and `value + "k"`, where the literal leaves room for the
+/// digits of a small number in an inline string: such a result is made here.
+/// `None`: another pair, or `value` is declared a string.
+fn lower_next_to_short_literal(
     ctx: &mut FnCtx<'_>,
-    part: &Expr,
-    arg: &ConcatPartArg,
-    other: &Expr,
-) -> Result<String> {
-    let value = match (part, arg) {
-        (_, ConcatPartArg::Value(value)) => value,
-        (Expr::String(text), _) => {
-            return crate::expr::short_string::canonical_literal(text)
-                .ok_or_else(|| anyhow!("string concatenation: the literal is not inline"));
-        }
-        _ => bail!("string concatenation: a literal operand without its text"),
+    [left, right]: [ChainPart<'_>; 2],
+) -> Result<Option<String>> {
+    let is_short = |e: &Expr| matches!(e, Expr::String(text) if text.len() <= 2);
+    let (literal, part) = match (is_short(left.expr), is_short(right.expr)) {
+        (true, false) => (left, right),
+        (false, true) => (right, left),
+        _ => return Ok(None),
     };
-    let is_string = crate::type_analysis::is_declared_string_expr(ctx, converted_operand(part));
-    if is_string || !leaves_room_for_digits(other) {
-        return Ok(value.clone());
-    }
-    crate::expr::number_to_string_inline::emit_number_to_string_inline(ctx, value, |_| {
-        Ok(value.clone())
-    })
+    let operand = converted_operand(part.expr);
+    let (Expr::String(text), false) = (
+        literal.expr,
+        crate::type_analysis::is_declared_string_expr(ctx, operand),
+    ) else {
+        return Ok(None);
+    };
+    let Some(short) = crate::expr::short_string::canonical_literal(text) else {
+        return Ok(None);
+    };
+    let conversion = match part.expr {
+        Expr::StringCoerce(_) => Some(("js_string_coerce_box", false)),
+        Expr::TemplateStringCoerce(_) => Some(("js_template_string_coerce_box", false)),
+        _ if chain_part_needs_default_primitive(ctx, part) => {
+            Some(("js_to_primitive_default_for_add", true))
+        }
+        _ => None,
+    };
+    let raw = lower_expr(ctx, operand)?;
+    witness_plain_part(ctx, part, &raw);
+    let convert = |ctx: &mut FnCtx<'_>| match conversion {
+        Some((helper, throw_if_symbol)) => emit_convert_tested(ctx, &raw, helper, throw_if_symbol),
+        None => raw.clone(),
+    };
+    let digits = |ctx: &mut FnCtx<'_>| {
+        crate::expr::number_to_string_inline::emit_number_to_string_inline(ctx, &raw, |ctx| {
+            Ok(convert(ctx))
+        })
+    };
+    let value = if is_number_operand(ctx, part.expr) {
+        digits(ctx)?
+    } else {
+        // A string pays one test for a type that is not known.
+        let number_idx = ctx.new_block("cat.number");
+        let other_idx = ctx.new_block("cat.other");
+        let merge_idx = ctx.new_block("cat.text");
+        let number_label = ctx.block_label(number_idx);
+        let other_label = ctx.block_label(other_idx);
+        let merge_label = ctx.block_label(merge_idx);
+        let is_number = ctx.block().fcmp("ord", &raw, &raw);
+        ctx.block().cond_br(&is_number, &number_label, &other_label);
+
+        ctx.current_block = number_idx;
+        let number = digits(ctx)?;
+        let number_pred = ctx.block().label.clone();
+        ctx.block().br(&merge_label);
+
+        ctx.current_block = other_idx;
+        let other = convert(ctx);
+        let other_pred = ctx.block().label.clone();
+        ctx.block().br(&merge_label);
+
+        ctx.current_block = merge_idx;
+        ctx.block()
+            .phi(DOUBLE, &[(&number, &number_pred), (&other, &other_pred)])
+    };
+    let literal_arg = chain_literal_part(ctx, literal.expr).expect("a short literal");
+    let args = [
+        ConcatPartArg::Literal(literal_arg),
+        ConcatPartArg::Value(value.clone()),
+    ];
+    let literal_first = is_short(left.expr);
+    let args = if literal_first {
+        args
+    } else {
+        let [literal, value] = args;
+        [value, literal]
+    };
+    let [a, b] = if literal_first {
+        [&short, &value]
+    } else {
+        [&value, &short]
+    };
+    let joined = crate::expr::short_string::emit_concat_pair(ctx, a, b, |ctx| {
+        emit_string_concat_parts(ctx, &args)
+    });
+    Ok(Some(joined))
 }
 
 /// The two words of an operand: `{bits, -1}` for a value and
