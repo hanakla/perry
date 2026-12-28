@@ -27,7 +27,10 @@ use crate::native_value::{
     BoundsState, BufferAccessMode, LoweredValue, MaterializationReason, NativeRep, SemanticKind,
 };
 use crate::rooting;
-use crate::type_analysis::{is_array_expr, is_numeric_expr, is_string_expr, receiver_class_name};
+use crate::type_analysis::{
+    is_array_expr, is_claimed_string_key, is_numeric_expr, is_string_claim, is_string_expr,
+    receiver_class_name,
+};
 use crate::types::{DOUBLE, I1, I8, I32, I64};
 
 use super::{
@@ -769,6 +772,7 @@ pub(crate) fn lower_unknown_local_index_get_for_number_context(
         index.as_ref(),
         Expr::String(_) | Expr::WtfString(_) | Expr::SymbolFor(_) | Expr::WellKnownSymbol(_)
     ) || is_string_expr(ctx, index)
+        || is_string_claim(ctx, index)
         || super::compare::is_proven_symbol_expr(ctx, index);
     if index_is_static_string_or_symbol {
         return Ok(None);
@@ -1430,8 +1434,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             // String indexing fast path: `s[i]` returns the char at
             // position i as a single-char string. Handled before the
             // array path so `str[0]` doesn't fall through to a raw
-            // double load.
-            if is_string_expr(ctx, object) {
+            // double load. The entry tests the tag of the receiver, so a claim
+            // is enough.
+            if is_string_expr(ctx, object) || is_string_claim(ctx, object) {
                 // #7640 section B: the receiver is a HEAP STRING and the index
                 // is unconstrained here — `s[f()]` lowers arbitrary user code
                 // between the two. The group states the decision; when the
@@ -1517,6 +1522,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     | Expr::SymbolFor(_)
                     | Expr::WellKnownSymbol(_)
             ) || is_string_expr(ctx, index)
+                || is_string_claim(ctx, index)
                 || super::compare::is_proven_symbol_expr(ctx, index);
             // #7854 recovered a receiver's declared array type for a LOCAL
             // (`const names = e.names`), never for the read used directly as a
@@ -1877,7 +1883,8 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     handle_read,
                 ));
             }
-            if is_string_expr(ctx, index) {
+            if is_string_expr(ctx, index) || is_string_claim(ctx, index) {
+                let claimed_key = is_claimed_string_key(ctx, index);
                 // Dynamic string key: pass the key VALUE. It may be an SSO
                 // value (e.g. from JSON.parse, .slice, or any
                 // short-string-producing op); the by-key entry's generic
@@ -1931,7 +1938,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     // (`perry_probe_get_keyed`, a GC leaf); only a decline
                     // takes the complete keyed read.
                     Ok(symbol_ic::emit_keyed_probe(ctx, obj_box, key_box, |ctx| {
-                        symbol_ic::keyed_slow(ctx, obj_box, key_box, &site_id, false)
+                        symbol_ic::keyed_slow(ctx, obj_box, key_box, &site_id, claimed_key)
                     }))
                 });
             }
