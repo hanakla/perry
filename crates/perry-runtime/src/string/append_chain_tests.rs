@@ -31,8 +31,13 @@ pub(super) fn append_heap_string(
     dest: *mut StringHeader,
     src: *const StringHeader,
 ) -> *mut StringHeader {
-    let [dest, src] = [dest, src.cast_mut()].map(|text| f64::from_bits(STRING_TAG | text as u64));
-    header(append(dest, &[ConcatPartSlot::value(src)])).cast_mut()
+    append_text(dest, STRING_TAG | src as u64)
+}
+
+/// `dest` with the string value `src` behind it.
+pub(super) fn append_text(dest: *mut StringHeader, src: u64) -> *mut StringHeader {
+    let dest = f64::from_bits(STRING_TAG | dest as u64);
+    header(append(dest, &[ConcatPartSlot::value(f64::from_bits(src))])).cast_mut()
 }
 
 fn header(value: f64) -> *const StringHeader {

@@ -4,7 +4,7 @@
 //! stores mark nothing.
 
 use super::{StringHeader, js_string_from_bytes, string_data};
-use crate::string::append_chain_tests::append_heap_string;
+use crate::string::append_chain_tests::{append_heap_string, append_text};
 
 /// The growth arm's result: a fresh refcount-1 accumulator with spare capacity.
 fn accumulator() -> *mut StringHeader {
@@ -34,4 +34,36 @@ fn a_sole_owner_still_grows_in_place() {
     let grown = grow(acc);
     assert_eq!(grown, acc, "no other holder: the fast append is kept");
     assert_eq!(text(grown), b"abcd");
+}
+
+/// An inline piece answers as the same piece with a header does:
+/// every length, a full buffer, a held string, text that is not ASCII.
+#[test]
+fn a_short_word_appends_as_its_flat_string_does() {
+    for piece in ["", "x", "cd", "efg", "hijk", "lmnop", "é", "a€b"] {
+        let short = crate::value::JSValue::try_short_string(piece.as_bytes())
+            .unwrap()
+            .bits();
+        let (mut fast, mut flat) = (accumulator(), accumulator());
+        let mut expected = b"ab".to_vec();
+        for round in 0..100 {
+            let held = round % 7 == 3;
+            if held {
+                unsafe { (*fast).refcount = 0 };
+            }
+            let before = (fast, text(fast));
+            fast = append_text(fast, short);
+            flat = append_heap_string(
+                flat,
+                js_string_from_bytes(piece.as_ptr(), piece.len() as u32),
+            );
+            expected.extend_from_slice(piece.as_bytes());
+            assert_eq!(text(fast), expected, "{piece:?} round {round}");
+            if held {
+                assert_eq!(text(before.0), before.1, "a held string keeps its text");
+            }
+            let header = |s: *mut StringHeader| unsafe { ((*s).utf16_len, (*s).flags) };
+            assert_eq!(header(fast), header(flat), "{piece:?} round {round}");
+        }
+    }
 }
