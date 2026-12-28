@@ -20,13 +20,13 @@ pub(super) fn push_class_start(
     ctx: &mut LoweringContext,
     module: &mut Module,
     class: &Class,
-    byte_offset: u32,
+    span: swc_common::Span,
 ) {
     if !class.is_nested {
         let id = ctx.fresh_local();
         module
             .init
-            .push(super::class_tdz::start(id, &class.name, byte_offset));
+            .push(super::class_tdz::start(id, &class.name, span));
     }
 }
 
@@ -1227,7 +1227,10 @@ fn lower_stmt_inner(
                         });
                         if let Some(key) = class_key {
                             let at = decl.span.lo.0;
-                            stmts.insert(0, super::class_tdz::start(ctx.fresh_local(), &key, at));
+                            stmts.insert(
+                                0,
+                                super::class_tdz::start(ctx.fresh_local(), &key, decl.span),
+                            );
                             stmts.push(super::class_tdz::marker(ctx.fresh_local(), &key, at));
                         }
                         module.init.extend(stmts);
@@ -1260,7 +1263,7 @@ fn lower_stmt_inner(
                 ast::Decl::Class(class_decl) => {
                     let binding_name = class_decl.ident.sym.to_string();
                     let mut class = lower_class_decl(ctx, class_decl, false)?;
-                    push_class_start(ctx, module, &class, class_decl.class.span.lo.0);
+                    push_class_start(ctx, module, &class, class_decl.class.span);
                     // R9BIRTH6: the init index its evaluation starts at.
                     class.decl_stmt = (!class.is_nested).then_some(module.init.len() as u32);
                     push_written_class_binding(
