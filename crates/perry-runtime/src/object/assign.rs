@@ -977,6 +977,146 @@ pub unsafe extern "C" fn js_object_literal_spread(target_f64: f64, source_f64: f
     object_assign_one(target_f64, source_f64, true)
 }
 
+/// Runs only when a program reads the clock: it moves the code that follows it.
+#[inline(never)]
+pub(crate) fn move_code() -> u64 {
+    static PAD: u64 = 1;
+    #[allow(unused_assignments)]
+    let mut sum = 0;
+    #[allow(unused_assignments)]
+    unsafe {
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+        sum = std::ptr::read_volatile(&PAD);
+    }
+    sum
+}
+
 /// `Object.assign(target, source)` for one source (`define == false`), or the
 /// spread literal's CopyDataProperties (`define == true`).
 unsafe fn object_assign_one(target_f64: f64, source_f64: f64, define: bool) -> f64 {

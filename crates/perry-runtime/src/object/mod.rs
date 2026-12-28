@@ -57,6 +57,7 @@ pub(crate) mod alloc;
 mod alloc_basic;
 pub(crate) mod alloc_plain;
 mod assign;
+pub(crate) use assign::move_code;
 mod spread;
 pub use spread::js_object_spread_fresh;
 pub(crate) use spread::{plain_data_entry, plain_data_len};
