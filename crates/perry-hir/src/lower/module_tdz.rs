@@ -1014,9 +1014,7 @@ pub fn apply_outside_cycles(module: &mut Module) {
     let mut decl: HashMap<LocalId, (usize, String)> = HashMap::new();
     for (index, stmt) in module.init.iter().enumerate() {
         if let Stmt::Let { id, name, .. } = stmt {
-            if super::class_tdz::class_of_binding(name).is_none() {
-                decl.entry(*id).or_insert_with(|| (index, name.clone()));
-            }
+            decl.entry(*id).or_insert_with(|| (index, name.clone()));
         }
     }
     if decl.is_empty() {
