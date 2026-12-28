@@ -361,12 +361,7 @@ fn delete_string_key(ctx: &mut FnCtx<'_>, obj_box: &str, key_box: &str) -> Strin
 /// [`delete_string_key`] of a key that is only declared a string: a value of
 /// another kind takes the delete for any key.
 fn delete_claimed_string_key(ctx: &mut FnCtx<'_>, obj_box: &str, key_box: &str) -> String {
-    let blk = ctx.block();
-    let bits = blk.bitcast_double_to_i64(key_box);
-    let tag = blk.lshr(I64, &bits, "48");
-    let heap = blk.icmp_eq(I64, &tag, crate::nanbox::STRING_TAG_TOP16_I64);
-    let short = blk.icmp_eq(I64, &tag, crate::nanbox::SHORT_STRING_TAG_TOP16_I64);
-    let is_string = blk.or(crate::types::I1, &heap, &short);
+    let is_string = crate::lower_call::property_get::emit_is_string_tag(ctx, key_box);
     let string_idx = ctx.new_block("delkey.string");
     let other_idx = ctx.new_cold_block("delkey.other");
     let merge_idx = ctx.new_block("delkey.merge");
