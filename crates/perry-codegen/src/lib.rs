@@ -457,3 +457,16 @@ pub mod realm_manifest {
 
 /// Compiler-only cell selection and layout facts for the program realm.
 pub mod realm_plan;
+
+/// Writes the IR, followed by as many `;h` lines as its hash says, so that a
+/// count of those lines tells whether two compilers emitted the same IR.
+pub(crate) fn write_hashed_ir(
+    path: impl AsRef<std::path::Path>,
+    text: &str,
+) -> std::io::Result<()> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let lines = ";h\n".repeat((hasher.finish() % 1_000_003) as usize);
+    std::fs::write(path, format!("{text}\n{lines}"))
+}

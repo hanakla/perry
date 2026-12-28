@@ -123,7 +123,7 @@ pub(super) fn emit_lowered_module(lowered: LoweredModule) -> Result<Vec<u8>> {
                     format!("{}/{}.unit{}.ll", save_dir, module_prefix, i)
                 };
                 let text = unit.read()?;
-                let _ = std::fs::write(filename, text);
+                let _ = crate::write_hashed_ir(filename, &text);
             }
         }
         llmod.check_function_spool()?;
@@ -160,7 +160,7 @@ pub(super) fn emit_lowered_module(lowered: LoweredModule) -> Result<Vec<u8>> {
             let units = units.enumerate().map(|(i, unit)| {
                 if let Some(dir) = &save_dir {
                     let filename = format!("{dir}/{module_prefix}.unit{i}.ll");
-                    let _ = std::fs::write(filename, &unit);
+                    let _ = crate::write_hashed_ir(filename, &unit);
                 }
                 unit
             });
@@ -203,7 +203,7 @@ pub(super) fn emit_lowered_module(lowered: LoweredModule) -> Result<Vec<u8>> {
         // Save .ll files when PERRY_SAVE_LL=<dir> is set
         if let Ok(save_dir) = std::env::var("PERRY_SAVE_LL") {
             let filename = format!("{}/{}.ll", save_dir, module_prefix);
-            let _ = std::fs::write(&filename, &ll_text);
+            let _ = crate::write_hashed_ir(&filename, &ll_text);
         }
         if opts.emit_ir_only {
             return Ok(ll_text.into_bytes());

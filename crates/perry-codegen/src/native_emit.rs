@@ -986,7 +986,7 @@ fn debug_dump(module: &Module<'_>, module_prefix: &str) {
     let printed = module.print_to_string().to_string();
     if let Some(dir) = save_dir {
         let path = format!("{}/{}.native.ll", dir, module_prefix);
-        if std::fs::write(&path, &printed).is_ok() {
+        if crate::write_hashed_ir(&path, &printed).is_ok() {
             eprintln!("[perry-codegen] saved native-construction IR: {path}");
         }
     }
