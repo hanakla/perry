@@ -697,6 +697,26 @@ fn guarded_owner_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hir::types::
     }
 }
 
+/// `object[index]` reads below the length of an array that holds strings only.
+fn is_element_of_string_only_array(ctx: &FnCtx<'_>, object: &Expr, index: &Expr) -> bool {
+    let Expr::LocalGet(array) = object else {
+        return false;
+    };
+    let Some(&length) = ctx.string_only_arrays.get(array) else {
+        return false;
+    };
+    // A `push` that the program replaced can store anything.
+    if crate::lower_call::property_get::patched_proto::guards(ctx, object, "push") {
+        return false;
+    }
+    if matches!(index, Expr::LocalGet(i) if ctx.present_elements.contains(&(*array, *i))) {
+        return true;
+    }
+    crate::expr::int_range_expr(ctx, index).is_some_and(|range| {
+        range.min >= 0 && usize::try_from(range.max).is_ok_and(|max| max < length)
+    })
+}
+
 /// The type every value of `expr` has, proven by its construction.
 pub(crate) fn guarded_path_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hir::types::Type> {
     use perry_hir::types::{ObjectType, PropertyInfo, Type};
@@ -710,7 +730,9 @@ pub(crate) fn guarded_path_type(ctx: &FnCtx<'_>, expr: &Expr) -> Option<perry_hi
         }
         // Nothing checks a store into an array, and a read past the end is
         // `undefined`: the element type of the array proves neither.
-        Expr::IndexGet { .. } | Expr::RegionOut { .. } => None,
+        Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
+            is_element_of_string_only_array(ctx, object, index).then_some(Type::String)
+        }
         Expr::Array(elements, _) => {
             if elements.is_empty() {
                 return Some(Type::Array(Box::new(Type::Never)));

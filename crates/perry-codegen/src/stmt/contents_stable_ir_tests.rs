@@ -100,3 +100,55 @@ fn an_array_element_is_no_proven_string() {
         .collect();
     assert!(taken.is_empty(), "{taken:#?}");
 }
+
+/// Reads of an element that is there, of an array that only strings go into.
+#[test]
+fn a_present_element_of_a_string_only_array_is_a_proven_string() {
+    let reads = [
+        r#"for (const name of names) return "[" + name + "]"; return "";"#,
+        r#"names.push("c" + at); for (const name of names) return "[" + name + "]"; return "";"#,
+        r#"names.push("c", "d"); for (const name of names) return "[" + name + "]"; return "";"#,
+        r#"for (let i = 0; i < names.length; i++) return "[" + names[i] + "]"; return "";"#,
+        r#"const name: string = names[at & 1]; return "[" + name + "]";"#,
+    ];
+    let left: Vec<_> = reads
+        .into_iter()
+        .filter(|read| !joins_as_a_proven_string(read))
+        .collect();
+    assert!(left.is_empty(), "{left:#?}");
+}
+
+#[test]
+fn an_element_that_can_be_absent_or_another_value_is_no_proven_string() {
+    let walk = r#"for (const name of names) return "[" + name + "]"; return "";"#;
+    let mut reads: Vec<String> = [
+        "names[1] = item;",
+        "names.push(item);",
+        "names.push(\"c\", item);",
+        "names.length = 3;",
+        "names.pop();",
+        "wide(names, 1);",
+        "const add = () => { names.push(item); }; add();",
+        "const other = { list: names }; wide(other.list, 1);",
+        "const alias = names; alias[1] = item;",
+    ]
+    .into_iter()
+    .map(|write| format!("{write} {walk}"))
+    .collect();
+    reads.extend(
+        [
+            r#"return "[" + names[at & 3] + "]";"#,
+            r#"return "[" + names[at - 1] + "]";"#,
+            r#"const holes: string[] = ["a", , "b"] as any; for (const name of holes) return "[" + name + "]"; return "";"#,
+            r#"for (let i = -1; i < names.length; i++) return "[" + names[i] + "]"; return "";"#,
+            r#"for (let i = 0; i < names.length; i++) { i += at; return "[" + names[i] + "]"; } return "";"#,
+            r#"var i = 0; for (i = 0; i < names.length; i++) {} return "[" + names[i] + "]";"#,
+        ]
+        .map(String::from),
+    );
+    let taken: Vec<_> = reads
+        .iter()
+        .filter(|read| joins_as_a_proven_string(read))
+        .collect();
+    assert!(taken.is_empty(), "{taken:#?}");
+}

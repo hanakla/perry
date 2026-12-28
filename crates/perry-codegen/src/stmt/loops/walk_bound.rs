@@ -31,7 +31,7 @@ pub(super) struct WalkBound {
 }
 
 /// `(a, k)` of `for (let k = n; k < a.length; k++)`.
-fn shape(
+pub(super) fn shape(
     init: Option<&Stmt>,
     condition: Option<&perry_hir::Expr>,
     update: Option<&perry_hir::Expr>,

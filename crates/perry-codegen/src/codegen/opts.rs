@@ -1555,6 +1555,9 @@ pub(crate) struct CrossModuleCtx<'a> {
     /// Bindings no code writes before a call reads them as options
     /// (`collectors::option_stable_bindings`), module-wide.
     pub option_stable_bindings: std::collections::HashSet<u32>,
+    /// Bindings of an array that holds strings only, by a length it never
+    /// falls below (`collectors::string_only_arrays`), module-wide.
+    pub string_only_arrays: std::collections::HashMap<u32, usize>,
     /// Empty-literal bindings a later loop pushes into
     /// (`collectors::loop_pushed_arrays`), module-wide.
     pub loop_pushed_arrays: crate::collectors::PushedArrays,

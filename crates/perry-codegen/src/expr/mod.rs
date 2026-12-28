@@ -963,6 +963,9 @@ pub(crate) struct FnCtx<'a> {
     /// (`collectors::option_stable_bindings`): a bound option literal is read
     /// at compile time only for these (`option_object_locals`).
     pub option_stable_bindings: &'a std::collections::HashSet<u32>,
+    /// Module-wide bindings of an array that holds strings only, by a length
+    /// it never falls below (`collectors::string_only_arrays`).
+    pub string_only_arrays: &'a std::collections::HashMap<u32, usize>,
     /// Empty-literal bindings a later loop pushes into
     /// (`collectors::loop_pushed_arrays`): their `[]` is born with the larger
     /// append reserve.
@@ -1477,6 +1480,9 @@ pub(crate) struct FnCtx<'a> {
     /// The loops that hold an Array local's length by the facts
     /// (`expr::held_len`), innermost last.
     pub held_lens: Vec<held_len::HeldLen>,
+    /// (array, counter) of the enclosing loops in whose body
+    /// `array[counter]` is an element of a `string_only_arrays` binding.
+    pub present_elements: Vec<(u32, u32)>,
     /// The loops being lowered and the polls each may take back
     /// (`stmt::loops::bounded_poll`).
     pub loop_polls: crate::stmt::bounded_poll::Scopes,

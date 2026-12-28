@@ -1,0 +1,1 @@
+Performance: an element of a `string[]` that only string literals and other strings go into is a proven string again in a `for...of`, in a loop up to the `length` of the array, and at an index below the length of its literal.

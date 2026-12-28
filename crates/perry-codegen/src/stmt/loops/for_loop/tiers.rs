@@ -46,6 +46,8 @@ pub(crate) fn lower_for(
     // PR-D: the element bases this loop holds (`stmt::field_base`).
     let controls: Vec<&perry_hir::Expr> = condition.into_iter().chain(update).collect();
     let based = super::field_base::begin(ctx, condition, &controls, body)?;
+    let present = present_element(ctx, init, condition, update, body);
+    ctx.present_elements.extend(present);
     let lowered = super::super::nopoll_clone::lower(
         ctx,
         init,
@@ -55,7 +57,36 @@ pub(crate) fn lower_for(
         lower_for_after_bases,
     );
     super::field_base::end(ctx, based);
+    if present.is_some() {
+        ctx.present_elements.pop();
+    }
     lowered
+}
+
+/// (array, counter) of `for (let counter = 0; counter < array.length; counter++)`
+/// over an array that never shrinks: `array[counter]` is an element of it
+/// everywhere in the body.
+fn present_element(
+    ctx: &FnCtx<'_>,
+    init: Option<&Stmt>,
+    condition: Option<&perry_hir::Expr>,
+    update: Option<&perry_hir::Expr>,
+    body: &[Stmt],
+) -> Option<(u32, u32)> {
+    let (array, counter) = super::super::walk_bound::shape(init, condition, update)?;
+    let from_zero = matches!(
+        init,
+        Some(Stmt::Let {
+            init: Some(perry_hir::Expr::Integer(0)),
+            ..
+        })
+    );
+    (from_zero
+        && ctx.string_only_arrays.contains_key(&array)
+        && !ctx.boxed_vars.contains(&counter)
+        && !ctx.module_globals.contains_key(&counter)
+        && !stmts_mutate_local(body, counter))
+    .then_some((array, counter))
 }
 
 fn lower_for_after_bases(

@@ -40,7 +40,7 @@
 use std::collections::{HashMap, HashSet};
 
 use perry_hir::types::FuncId;
-use perry_hir::{Expr, Module, Param, Stmt};
+use perry_hir::{BinaryOp, Expr, Module, Param, Stmt};
 
 use super::mutation::body_contains_call;
 
@@ -72,6 +72,42 @@ pub(crate) fn option_stable_bindings(hir: &Module) -> HashSet<u32> {
     )
 }
 
+/// The bindings whose array holds string primitives only, with no hole, for the
+/// binding's whole life, by id, and a length the array never falls below: an
+/// array literal of string literals that nothing writes but a `push` of
+/// strings. A read of it below its length is a string.
+pub(crate) fn string_only_arrays(hir: &Module) -> HashMap<u32, usize> {
+    let mut scan = Scan {
+        string_pushes: true,
+        ..Scan::default()
+    };
+    walk_module(hir, &mut scan);
+    let lengths = scan.string_literal_lengths();
+    let stable = scan.resolve();
+    lengths
+        .into_iter()
+        .filter(|(id, _)| stable.contains(id))
+        .collect()
+}
+
+/// `e` is a string primitive whenever its evaluation completes.
+fn constructs_string(e: &Expr) -> bool {
+    match e {
+        Expr::String(_)
+        | Expr::WtfString(_)
+        | Expr::StringCoerce(_)
+        | Expr::TemplateStringCoerce(_)
+        | Expr::TypeOf(_) => true,
+        Expr::Binary {
+            op: BinaryOp::Add,
+            left,
+            right,
+            ..
+        } => constructs_string(left) || constructs_string(right),
+        _ => false,
+    }
+}
+
 /// The calls whose arguments are read as options (`option_stable_bindings`).
 struct OptionReads {
     /// Class names the module declares: a `new` of one runs program code.
@@ -94,6 +130,11 @@ const OPTION_CTORS: [&str; 8] = [
 const STREAM_CLASSES: [&str; 3] = ["ReadableStream", "WritableStream", "TransformStream"];
 
 fn scan_module(hir: &Module, mut scan: Scan) -> HashSet<u32> {
+    walk_module(hir, &mut scan);
+    scan.resolve()
+}
+
+fn walk_module(hir: &Module, scan: &mut Scan) {
     scan.body(&[], &hir.init);
     for f in &hir.functions {
         scan.body(&f.params, &f.body);
@@ -152,7 +193,6 @@ fn scan_module(hir: &Module, mut scan: Scan) -> HashSet<u32> {
             }
         }
     }
-    scan.resolve()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +237,8 @@ struct Scan {
     /// `Some` for `option_stable_bindings`: an argument a call reads as
     /// options is no escape.
     options: Option<OptionReads>,
+    /// For `string_only_arrays`: a `push` of strings is no write.
+    string_pushes: bool,
     /// Bindings of the innermost function frame (for `return`).
     frames: Vec<HashSet<u32>>,
 }
@@ -513,6 +555,19 @@ impl Scan {
                 }
                 other => self.expr(other, Use::Consume),
             },
+            Expr::ArrayPush { value, .. } if self.string_pushes && constructs_string(value) => {
+                self.expr(value, Use::Value);
+            }
+            Expr::Call { callee, args, .. }
+                if self.string_pushes
+                    && matches!(callee.as_ref(), Expr::PropertyGet { object, property, .. }
+                        if property == "push" && matches!(object.as_ref(), Expr::LocalGet(_)))
+                    && args.iter().all(constructs_string) =>
+            {
+                for arg in args {
+                    self.expr(arg, Use::Value);
+                }
+            }
             Expr::ArrayPush { array_id, .. }
             | Expr::ArrayPushSpread { array_id, .. }
             | Expr::ArrayUnshift { array_id, .. }
@@ -651,6 +706,39 @@ impl Scan {
         for c in children {
             self.expr(c, how);
         }
+    }
+
+    /// The length of the array literal of string literals that each binding's
+    /// class is made from, for the classes that nothing else is bound to.
+    fn string_literal_lengths(&mut self) -> HashMap<u32, usize> {
+        let ids: Vec<u32> = self.home.keys().copied().collect();
+        let mut lengths: HashMap<u32, Option<usize>> = HashMap::new();
+        for &id in &ids {
+            let root = self.find(id);
+            if self.entry_aliased.contains(&id) {
+                lengths.insert(root, None);
+            }
+            for init in self.fresh_inits.get(&id).into_iter().flatten() {
+                let length = match init {
+                    Expr::Array(elements, _)
+                        if elements.iter().all(|e| matches!(e, Expr::String(_))) =>
+                    {
+                        Some(elements.len())
+                    }
+                    _ => None,
+                };
+                lengths
+                    .entry(root)
+                    .and_modify(|known| *known = None)
+                    .or_insert(length);
+            }
+        }
+        ids.into_iter()
+            .filter_map(|id| {
+                let root = self.find(id);
+                Some((id, lengths.get(&root).copied().flatten()?))
+            })
+            .collect()
     }
 
     fn resolve(mut self) -> HashSet<u32> {
