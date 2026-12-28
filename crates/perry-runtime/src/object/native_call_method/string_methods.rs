@@ -267,6 +267,7 @@ unsafe fn dispatch_installed(
                             )
                         } else {
                             // ToString, not the ToPrimitive(default) of `+`.
+                            crate::builtins::reject_symbol_to_string(value);
                             let text = crate::value::js_jsvalue_to_string(value);
                             crate::string::js_string_concat(
                                 acc_handle.get_raw_const_ptr::<crate::StringHeader>(),
