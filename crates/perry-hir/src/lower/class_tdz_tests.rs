@@ -184,6 +184,33 @@ fn a_binding_of_a_class_expression_is_checked_where_the_class_is_named() {
 }
 
 #[test]
+fn a_nested_class_reads_its_superclass_where_it_is_evaluated() {
+    // One call from the top level: the definition runs once. Otherwise each
+    // evaluation makes a class.
+    for early in ["make();", "make(); () => make();"] {
+        for body in [
+            "class D extends C {} return D;",
+            "return class extends C {};",
+            "return new (class extends C {})();",
+        ] {
+            let source = |before: &str, after: &str| {
+                format!(
+                    "{before}\nclass C {{}}\n{after}\nfunction make() {{ {body} }}\nexport {{}};"
+                )
+            };
+            let mut module = lower(&source(early, ""));
+            apply_local(&mut module, false);
+            assert_eq!(class_checks(&module), ["C"], "{module:#?}");
+            let mut module = lower(&source("", early));
+            apply_local(&mut module, false);
+            assert!(class_checks(&module).is_empty(), "{module:#?}");
+            strip_unused_markers(&mut module);
+            assert!(!format!("{module:?}").contains("class heritage "));
+        }
+    }
+}
+
+#[test]
 fn a_binding_of_a_class_expression_read_only_later_has_no_marker() {
     let mut module = lower(
         "const C = class { static s = 1; };\n\
@@ -207,6 +234,16 @@ fn a_var_that_holds_a_class_expression_has_no_dead_zone() {
     );
     assert!(!has_marker(&module));
     apply_local(&mut module, false);
+    assert!(class_checks(&module).is_empty(), "{module:#?}");
+}
+
+#[test]
+fn a_class_nested_in_its_superclass_reads_the_inner_binding() {
+    let mut module = lower(
+        "class C { static make() { class D extends C {} return D; } static d = C.make(); }\n\
+         export {};",
+    );
+    apply_local(&mut module, true);
     assert!(class_checks(&module).is_empty(), "{module:#?}");
 }
 
@@ -235,12 +272,37 @@ fn a_class_registered_under_another_key_reports_its_binding() {
     }
 }
 
+#[test]
+fn the_superclass_is_read_before_computed_names_and_after_a_comma() {
+    // The names of the class come after the check, the operands of a comma before.
+    for (made, before) in [
+        ("new (class extends C { [key()]() {} })()", false),
+        ("(key(), new (class extends C {})())", true),
+    ] {
+        let mut module = lower(&format!(
+            "make();\nclass C {{}}\nfunction key() {{}}\n\
+             function make() {{ return {made}; }}\nexport {{}};"
+        ));
+        apply_local(&mut module, false);
+        let make = module.functions.iter().find(|f| f.name == "make").unwrap();
+        let body = format!("{:?}", make.body);
+        let check = body.find(tdz_check::TDZ_CHECK).expect("a check");
+        let key = body.find("FuncRef(").expect("a call of key");
+        assert_eq!(key < check, before, "{body}");
+    }
+}
+
 /// The body of a class sees its inner binding, which is initialized while the
 /// static elements run, and so does a class nested in it at any depth.
 #[test]
 fn a_class_nested_in_a_class_reads_its_inner_binding() {
     for name in ["class C", "const B = class C"] {
-        for used in ["new C()", "C.n"] {
+        for used in [
+            "new C()",
+            "C.n",
+            "class extends C {}",
+            "new (class extends C {})()",
+        ] {
             let mut module = lower(&format!(
                 "{name} {{\n\
                  static n = 1;\n\
@@ -257,6 +319,30 @@ fn a_class_nested_in_a_class_reads_its_inner_binding() {
             assert!(class_checks(&module).is_empty(), "{module:#?}");
         }
     }
+}
+
+#[test]
+fn a_name_of_the_program_is_no_marker_and_no_class_defined_in_place() {
+    let mut module = lower(
+        "new __anon_class_User();\n\
+         let __perry_class_heritage_User = make();\n\
+         class User {}\n\
+         class __anon_class_User extends User {}\n\
+         function make() { class D extends User {} return D; }\n\
+         export {};",
+    );
+    apply_local(&mut module, false);
+    strip_unused_markers(&mut module);
+    let checks = class_checks(&module);
+    assert_eq!(checks, ["__anon_class_User", "User"], "{module:#?}");
+    assert!(
+        module
+            .init
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::Let { name, init: Some(_), .. }
+            if name == "__perry_class_heritage_User")),
+        "{module:#?}"
+    );
 }
 
 /// A function that is declared in a class body becomes a function of the
@@ -296,4 +382,20 @@ fn a_function_copied_into_a_class_body_reads_the_outer_binding() {
     apply_local(&mut module, false);
     // The function itself and its copy.
     assert_eq!(class_checks(&module), ["C", "C"], "{module:#?}");
+}
+
+/// Lowering checks what the module alone shows, and a later pass over the module
+/// gives no access a second check.
+#[test]
+fn an_access_is_checked_once() {
+    let mut module = lower(
+        "early({});\n\
+         function early(v: any) { return [new C(), C.n, v instanceof C, v.x instanceof C, C.n = 1]; }\n\
+         class C { static n = 0; }\n\
+         export {};",
+    );
+    assert_eq!(class_checks(&module), ["C"; 5], "{module:#?}");
+    let lowered = format!("{module:?}");
+    apply_local(&mut module, true);
+    assert_eq!(format!("{module:?}"), lowered);
 }
