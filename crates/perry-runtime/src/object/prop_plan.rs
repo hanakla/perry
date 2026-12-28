@@ -99,6 +99,20 @@ unsafe impl crate::zeroed_cache::ZeroEmpty for PlanEntry {}
 
 const PLAN_CACHE_SIZE: usize = 4096;
 
+/// Counts of the caches a keyed copy asks, printed at every clock read.
+pub(crate) static COUNTS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+pub(crate) fn count(at: usize) {
+    COUNTS[at].fetch_add(1, Ordering::Relaxed);
+}
+pub(crate) fn print_counts() {
+    let c: Vec<u64> = COUNTS.iter().map(|c| c.swap(0, Ordering::Relaxed)).collect();
+    println!(
+        "counts plan_hit={} plan_miss={} plan_record={} edge_hit={} edge_miss={} edge_insert={} row_miss={} row_learn={} plan_rows={}",
+        c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7],
+        STORE_PLAN_CACHE.with(|c| 1u64 << c.bits())
+    );
+}
+
 crate::perry_thread_local! {
     // Off-TLS zero pages (~96KB at most) — oversized inline TLS overflows the
     // ILP32 TLS layout on arm64_32 (same fix as string/intern.rs). Slots come
@@ -134,6 +148,7 @@ pub(crate) fn store_plan_check(shape_id: LayoutWord, key_ptr: usize) -> bool {
             && e.shape_id == shape_id
             && e.epoch == PROP_PLAN_EPOCH.load(Ordering::Relaxed)
     });
+    count(if hit { 0 } else { 1 });
     if plan_diag_enabled() {
         static CHECKS: AtomicU64 = AtomicU64::new(0);
         static HITS: AtomicU64 = AtomicU64::new(0);
@@ -174,6 +189,7 @@ pub(crate) fn store_plan_record(shape_id: LayoutWord, key_ptr: usize) {
     if shape_id == LayoutWord(0) || key_ptr == 0 {
         return;
     }
+    count(2);
     let entry = PlanEntry {
         key_ptr,
         epoch: PROP_PLAN_EPOCH.load(Ordering::Relaxed),
