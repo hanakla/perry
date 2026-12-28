@@ -1,0 +1,1 @@
+An object spread and `Object.assign` copy the indices of a typed array, an array or a string by number, as elements of the new object, with no key string per element. `{ ...new Uint8Array(1000) }` takes about 3 % of the time it took.

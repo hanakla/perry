@@ -92,6 +92,15 @@ pub(crate) unsafe fn owner_length(owner: usize) -> u32 {
     typed_array_owner_length(owner)
 }
 
+/// The own element `index` of a typed-array / Uint8Array-buffer owner, `None`
+/// when it is out of bounds now (the buffer may have been detached or
+/// resized). Allocates for the BigInt kinds.
+pub(crate) unsafe fn owner_index_value(owner: usize, index: u32) -> Option<f64> {
+    let kind = typed_array_owner_kind(owner)?;
+    (index < typed_array_owner_length_for(owner, kind))
+        .then(|| typed_array_owner_get_for(owner, kind, index))
+}
+
 /// Integer-indexed `[[Set]]` used to fill a species-created result. Handles
 /// both the `TypedArrayHeader` and Uint8Array-buffer representations and the
 /// per-kind `ToNumber`/`ToBigInt` element coercion (a bad BigInt coercion
