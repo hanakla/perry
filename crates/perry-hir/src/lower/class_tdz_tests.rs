@@ -273,3 +273,26 @@ fn a_name_of_the_program_is_no_marker_and_no_class_defined_in_place() {
         "{module:#?}"
     );
 }
+
+/// A function that is declared in a class body becomes a function of the
+/// module. It reads the inner binding, and one outside the body the outer one.
+#[test]
+fn a_function_declared_in_a_class_body_reads_its_inner_binding() {
+    let source = |inside: &str, outside: &str| {
+        format!(
+            "class C {{\n\
+             static make() {{ {inside} return f(); }}\n\
+             static x = C.make();\n\
+             }}\n\
+             {outside}\n\
+             export {{}};"
+        )
+    };
+    let function = "function f() { function g() { return new C(); } return g(); }";
+    let mut module = lower(&source(function, ""));
+    apply_local(&mut module, false);
+    assert!(class_checks(&module).is_empty(), "{module:#?}");
+    let mut module = lower(&source("", function));
+    apply_local(&mut module, false);
+    assert_eq!(class_checks(&module), ["C"], "{module:#?}");
+}

@@ -1,5 +1,6 @@
 // Inside a class body its name is the inner binding, which is initialized while
-// the static elements run: also in a class nested in the body, at any depth.
+// the static elements run: also in a class or a function nested in the body, at any
+// depth. A function outside the body reads the outer binding, which is not.
 const t = (f: () => any): string => { try { return String(f()); } catch (e) { return (e as Error).name; } };
 const out: string[] = [];
 class A { static make() { class D { static go() { return class extends A {}; } } return D.go(); } static x = t(() => typeof A.make()); }
@@ -17,4 +18,16 @@ const N = class Inner { v = 1; static make() { class D { static go() { return ne
 const O = class Inner { static n = 2; static make() { class D { static go() { return Inner.n; } } return D.go(); } static x = t(() => Inner.make()); };
 const P = class Inner { v = 3; static make() { class D extends Inner {} return new D().v; } static x = t(() => Inner.make()); };
 const Q = class Inner { v = 4; static x = ""; static { class D { static go() { return new Inner().v; } } this.x = t(() => D.go()); } };
+class R { v = 10; static make() { function f() { return new R().v; } return f(); } static x = t(() => R.make()); }
+class S { static make() { function f() { return class extends S {}; } return typeof f(); } static x = t(() => S.make()); }
+class T { static n = 12; static make() { function f() { function g() { return T.n; } return g(); } return f(); } static x = t(() => T.make()); }
+class U { v = 13; static x = ""; static { function f() { class D { static go() { return new U().v; } } return D.go(); } U.x = t(f); } }
+class W { v = 14; static make() { function* f() { yield new W().v; } return [...f()][0]; } static x = t(() => W.make()); }
+class X { v = 15; run() { function f() { return new X().v; } return f(); } static x = t(() => new X().run()); }
+const V = class Inner { v = 5; static make() { function f() { return new Inner().v; } return f(); } static x = t(() => Inner.make()); };
+const Z = class Inner { static n = 6; static make() { function f() { return () => Inner.n; } return f()(); } static x = t(() => Inner.make()); };
+console.log(R.x, S.x, T.x, U.x, W.x, X.x, "|", V.x, Z.x);
+class Late { v = 1; static direct = t(outside); }
+function outside() { return new Late().v; }
+console.log(Late.direct, t(outside));
 console.log(out.join(" "), "|", N.x, O.x, P.x, Q.x);
