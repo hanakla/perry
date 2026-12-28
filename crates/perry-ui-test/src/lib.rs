@@ -149,3 +149,5 @@ impl std::fmt::Display for Category {
         })
     }
 }
+
+// Selects the unit tests of this crate.

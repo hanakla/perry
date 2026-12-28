@@ -939,3 +939,5 @@ mod static_record_layout_tests {
         }
     }
 }
+
+// Selects the unit tests of this crate.

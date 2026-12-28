@@ -47,3 +47,5 @@ pub mod tray;
 // / `__wrapper_perry_<...>` symbol is preserved exactly so codegen-generated
 // callsites resolve at link time.
 pub mod ffi;
+
+// Selects the unit tests of this crate.

@@ -8,3 +8,5 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod bun;
+
+// Selects the unit tests of this crate.
