@@ -981,6 +981,18 @@ fn chain_part_cannot_be_symbol(ctx: &FnCtx<'_>, part: &Expr, literal: bool) -> b
         || crate::expr::expr_produces_non_pointer_bits_by_construction(ctx, part)
 }
 
+/// A string literal, or a `ToString` of a value that is not known to be a
+/// number: the text of a small number is built at the site.
+pub(crate) fn is_literal_or_converted(ctx: &FnCtx<'_>, e: &Expr) -> bool {
+    match e {
+        Expr::String(_) => true,
+        Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner) => {
+            !crate::type_analysis::is_numeric_expr(ctx, inner)
+        }
+        _ => false,
+    }
+}
+
 /// `add`, which is `left + right` where one side is proven to be a string.
 pub(crate) fn lower_string_pair(
     ctx: &mut FnCtx<'_>,

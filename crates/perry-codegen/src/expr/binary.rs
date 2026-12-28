@@ -8,8 +8,8 @@ use anyhow::Result;
 use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp};
 
 use crate::lower_string_concat::{
-    add_operands, chain_fold_is_sound, flatten_string_add_chain, lower_string_concat,
-    lower_string_concat_chain, lower_string_pair,
+    add_operands, chain_fold_is_sound, flatten_string_add_chain, is_literal_or_converted,
+    lower_string_concat, lower_string_concat_chain, lower_string_pair,
 };
 use crate::native_value::{
     BufferAccessMode, LoweredValue, MaterializationReason,
@@ -1613,8 +1613,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     }
                 }
 
-                // One side is proven to be a string.
-                if chain_fold_is_sound(ctx, &add_operands(ctx, expr, [left, right])) {
+                // `k${value}`: the pair converts `value` and writes its text in
+                // one step.
+                if is_literal_or_converted(ctx, left) && is_literal_or_converted(ctx, right) {
                     return lower_string_pair(ctx, expr, left, right);
                 }
 
@@ -1630,7 +1631,8 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // to `js_dynamic_string_or_number_add` — so string+string,
                 // string+number and number+number all return exactly what the
                 // dynamic path returns. See `is_declared_string_expr` for why
-                // the two arms above must keep the strict predicate.
+                // the chain fold above and the one-sided arm below must keep
+                // the strict predicate.
                 if crate::type_analysis::is_declared_string_expr(ctx, left)
                     && crate::type_analysis::is_declared_string_expr(ctx, right)
                 {
@@ -1642,6 +1644,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     return super::facts_string::lower_concat(ctx, left, right);
                 }
                 if l_is_str || r_is_str {
+                    if chain_fold_is_sound(ctx, &add_operands(ctx, expr, [left, right])) {
+                        return lower_string_pair(ctx, expr, left, right);
+                    }
                     return lower_rooted_dynamic_binary(ctx, "js_string_concat_box", left, right);
                 }
                 if is_bigint_expr(ctx, left) && is_bigint_expr(ctx, right) {
