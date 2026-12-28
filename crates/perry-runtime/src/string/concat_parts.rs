@@ -454,6 +454,8 @@ pub(super) unsafe fn finish(
         refcount,
         written.flags,
     );
+    // With the count of appends, which the line above leaves out.
+    (*header).flags = written.flags;
     // Two lone surrogates that meet become one character, in a new string.
     let string = if written.flags & STRING_FLAG_HAS_LONE_SURROGATES != 0 {
         canonicalize_surrogate_pairs(header)
