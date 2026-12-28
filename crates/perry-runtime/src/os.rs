@@ -931,6 +931,7 @@ pub extern "C" fn js_process_versions() -> f64 {
 /// process.hrtime.bigint() -> bigint of nanoseconds
 #[unsafe(no_mangle)]
 pub extern "C" fn js_process_hrtime_bigint() -> f64 {
+    std::hint::black_box(crate::object::move_code());
     #[cfg(all(perry_gc_instruments, target_os = "linux", target_arch = "x86_64"))]
     {
         return crate::snap_census::input_call("clock.hrtime_bigint", &format!("{:?}", ()), || {
