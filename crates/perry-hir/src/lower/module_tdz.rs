@@ -94,7 +94,7 @@ fn apply_lexical(
         return;
     }
     let last_decl = decl.values().map(|(index, _)| *index).max().unwrap_or(0);
-    drop_needless_checks(module, facts, &decl, reach);
+    drop_needless_checks(module, facts, |at| Rw::strips(&decl, at), reach);
 
     for (index, stmt) in module.init.iter_mut().enumerate() {
         if index > last_decl {
@@ -108,6 +108,7 @@ fn apply_lexical(
                 threshold: index,
                 direct_throws: true,
                 strip: false,
+                closures: true,
                 placeholders: false,
             },
             0,
@@ -195,23 +196,52 @@ fn apply_lexical(
 /// Removes the checks lowering placed (`LoweringContext::guard_builtin_alias`)
 /// where the binding is always initialized: lowering places them before the
 /// order of the module's statements and functions is known.
-fn drop_needless_checks(
+fn drop_needless_checks<'a>(
     module: &mut Module,
     facts: &ModuleTdzFacts<'_>,
-    decl: &HashMap<LocalId, (usize, String)>,
+    strips: impl Fn(usize) -> Rw<'a>,
     reach: &HashMap<FuncId, usize>,
 ) {
     for (index, stmt) in module.init.iter_mut().enumerate() {
-        rw_stmt(stmt, &Rw::strips(decl, index), 0);
+        rw_stmt(stmt, &strips(index), 0);
     }
     for function in &mut module.functions {
         let threshold = reach.get(&function.id).copied().unwrap_or(usize::MAX);
-        rw_function(function, &Rw::strips(decl, threshold));
+        rw_function(function, &strips(threshold));
     }
     for class in &mut module.classes {
         let threshold = facts.class_positions.get(&class.name).copied().unwrap_or(0);
-        rw_class(class, &Rw::strips(decl, threshold), 0);
+        rw_class(class, &strips(threshold), 0);
     }
+}
+
+/// Removes the checks of classes that the inliner copied to code which runs only
+/// after the class is declared. The copies of a closure share one body in the
+/// executable, so the checks in a closure stay.
+pub fn drop_needless_class_checks(module: &mut Module) {
+    let mut decl: HashMap<LocalId, (usize, String)> = HashMap::new();
+    for (index, stmt) in module.init.iter().enumerate() {
+        if let Stmt::Let { id, name, .. } = stmt {
+            if super::class_tdz::class_of_binding(name).is_some() {
+                decl.insert(*id, (index, name.clone()));
+            }
+        }
+    }
+    if decl.is_empty() {
+        return;
+    }
+    let facts = ModuleTdzFacts {
+        lexical_ids: &HashSet::new(),
+        class_positions: &super::class_tdz::starts(module),
+        exports_may_run_early: false,
+        nested_vars: &[],
+    };
+    let reach = function_positions(module, &facts);
+    let strips = |at| Rw {
+        closures: false,
+        ..Rw::strips(&decl, at)
+    };
+    drop_needless_checks(module, &facts, strips, &reach);
 }
 
 // ─── Module-level `var` ─────────────────────────────────────────────────────
@@ -680,6 +710,8 @@ struct Rw<'a> {
     /// True when the walk removes the checks this position no longer needs
     /// (`apply_outside_cycles`) instead of adding the ones it does.
     strip: bool,
+    /// False when the walk leaves the bodies of closures as they are.
+    closures: bool,
     /// True when `decl` holds only `lower::dead_zone` placeholders: each
     /// access throws, also in a synthesized closure, which must not capture
     /// the placeholder.
@@ -728,6 +760,7 @@ impl<'a> Rw<'a> {
             threshold,
             direct_throws: false,
             strip: false,
+            closures: true,
             placeholders: false,
         }
     }
@@ -918,6 +951,9 @@ fn rw_expr(expr: &mut Expr, rw: &Rw<'_>, at: u32) {
         ..
     } = expr
     {
+        if !rw.closures {
+            return;
+        }
         // A closure body runs when the closure is called, not where it is
         // created: it is checked, never a static throw.
         let inner = rw.in_function();
