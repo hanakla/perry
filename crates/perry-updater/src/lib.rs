@@ -31,5 +31,3 @@ mod desktop;
 // they are reachable from the crate root.)
 pub use crate::core::*;
 pub use crate::desktop::*;
-
-// Selects the unit tests of this crate.

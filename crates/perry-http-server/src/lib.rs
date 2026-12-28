@@ -528,5 +528,3 @@ mod tests {
         assert_eq!(headers.len(), 1, "no second Connection header");
     }
 }
-
-// Selects the unit tests of this crate.

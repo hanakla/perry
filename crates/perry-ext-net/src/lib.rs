@@ -246,5 +246,3 @@ pub(crate) fn test_serial() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
-
-// Selects the unit tests of this crate.

@@ -652,5 +652,3 @@ mod tests {
         assert_eq!(v.get_str("path"), Some("/tmp/c.pdf"));
     }
 }
-
-// Selects the unit tests of this crate.

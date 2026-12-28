@@ -1542,5 +1542,3 @@ mod tests {
         assert_eq!(left, vec![2.0]);
     }
 }
-
-// Selects the unit tests of this crate.

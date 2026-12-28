@@ -456,5 +456,3 @@ macro_rules! fn_info {
         $crate::__fn_info_abi::fn_info! { for $crate::RawClosureHeader; export $($rest)* }
     };
 }
-
-// Selects the unit tests of this crate.

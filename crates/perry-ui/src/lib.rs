@@ -88,5 +88,3 @@ impl StandaloneRootScanner for UiRoots {
         reactive::scan_gc_roots(visitor);
     }
 }
-
-// Selects the unit tests of this crate.

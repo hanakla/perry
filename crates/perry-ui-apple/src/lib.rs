@@ -36,5 +36,3 @@ mod unsupported;
 pub mod widgets;
 
 pub use gc::ensure_gc_scanner_registered;
-
-// Selects the unit tests of this crate.

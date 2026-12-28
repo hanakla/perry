@@ -343,5 +343,3 @@ mod buffer_b1_zlib_tests;
 
 #[cfg(test)]
 mod test_runtime;
-
-// Selects the unit tests of this crate.
