@@ -78,25 +78,6 @@ pub(crate) fn marker(id: LocalId, class: &str, byte_offset: u32) -> Stmt {
     }
 }
 
-/// Closure in the body of a class of `marks` -> those classes. The body sees
-/// their inner bindings, and so does each copy of the closure elsewhere.
-fn classes_around_closures(
-    module: &Module,
-    marks: &[(usize, LocalId, String)],
-) -> HashMap<FuncId, Vec<String>> {
-    let mut around: HashMap<FuncId, Vec<String>> = HashMap::new();
-    for class in &module.classes {
-        if marks.iter().any(|(.., marked)| *marked == class.name) {
-            tdz_check::for_each_class_expr(class, &mut |expr| {
-                if let Expr::Closure { func_id, .. } = expr {
-                    around.entry(*func_id).or_default().push(class.name.clone());
-                }
-            });
-        }
-    }
-    around
-}
-
 /// `(init index, binding id, class name)` of every marker in `module`.
 fn markers(module: &Module) -> Vec<(usize, LocalId, String)> {
     module
@@ -171,11 +152,9 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
         .into_iter()
         .filter_map(|(class, start)| Some((start, positions.get(&class).copied()?, class)))
         .collect();
-    let around = classes_around_closures(module, &marks);
-    let guard = |threshold: usize, own: Vec<String>| Local {
+    let guard = |threshold: usize, own: Option<String>| Local {
         decl: &decl,
         reach: &reach,
-        around: &around,
         threshold,
         own,
     };
@@ -185,18 +164,16 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
         let own = own_statements
             .iter()
             .find(|(start, end, _)| (*start..*end).contains(&index))
-            .map(|(.., class)| class.clone())
-            .into_iter()
-            .collect();
+            .map(|(.., class)| class.clone());
         rw_stmt(stmt, &guard(index + 1, own));
     }
     for function in &mut module.functions {
         let position = reach.get(&function.id).copied().unwrap_or(usize::MAX);
-        rw_function(function, &guard(position, Vec::new()));
+        rw_function(function, &guard(position, None));
     }
     for class in &mut module.classes {
         let position = positions.get(&class.name).copied().unwrap_or(0);
-        let own = vec![class.name.clone()];
+        let own = Some(class.name.clone());
         rw_class(class, &guard(position, own));
     }
 }
@@ -387,19 +364,17 @@ fn class_named(expr: &Expr) -> Option<&str> {
 struct Local<'a> {
     /// The closures' reach positions (`function_positions`).
     reach: &'a HashMap<FuncId, usize>,
-    /// The classes around each closure (`classes_around_closures`).
-    around: &'a HashMap<FuncId, Vec<String>>,
     decl: &'a HashMap<String, (usize, LocalId)>,
     /// A class declared at index `>= threshold` may be uninitialized here.
     threshold: usize,
-    /// The classes whose own body this is: it reads their inner bindings.
-    own: Vec<String>,
+    /// The class whose own body this is: it reads the inner binding.
+    own: Option<String>,
 }
 
 impl Guard for Local<'_> {
     fn check_for(&self, expr: &Expr) -> Option<Expr> {
         let class = class_named(expr)?;
-        if self.own.iter().any(|own| own == class) {
+        if self.own.as_deref() == Some(class) {
             return None;
         }
         let (index, id) = self.decl.get(class)?;
@@ -407,12 +382,10 @@ impl Guard for Local<'_> {
     }
 
     fn in_closure(&self, id: FuncId) -> Option<Box<dyn Guard + '_>> {
-        let earliest = self.reach.get(&id).copied().unwrap_or(usize::MAX);
-        let mut own = self.own.clone();
-        own.extend(self.around.get(&id).into_iter().flatten().cloned());
+        let threshold = *self.reach.get(&id).filter(|at| **at < self.threshold)?;
         Some(Box::new(Local {
-            threshold: earliest.min(self.threshold),
-            own,
+            threshold,
+            own: self.own.clone(),
             ..*self
         }))
     }
