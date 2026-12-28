@@ -38,6 +38,7 @@ pub(crate) use layout_registration::{
 
 #[path = "shapes_spread.rs"]
 mod shapes_spread;
+pub(crate) use shapes_spread::shapes_minted;
 
 #[path = "shapes_keys.rs"]
 mod shapes_keys;
@@ -47,7 +48,7 @@ pub(crate) use shapes_keys::ShapeKeys;
 mod shapes_test_hooks;
 #[cfg(test)]
 pub(crate) use shapes_test_hooks::{
-    shape_is_retired, test_descriptor_for_retained_word, test_record_count,
+    retire_layout, shape_is_retired, test_descriptor_for_retained_word, test_record_count,
     test_region_rows_per_page, test_row_committed, test_worker_seed_len,
 };
 
@@ -160,7 +161,10 @@ use shapes_store::{
     RECORD_FLAG_EXTERNAL_CARRIER, RECORD_FLAG_FACTS_INDEXED, RECORD_FLAG_OLD_CARRIER,
     RECORD_FLAG_OLD_CARRIER_SEEN, ShapeRecord, ShapeSlab,
 };
-pub(crate) use shapes_store::{agent_commit_hot_addr, agent_shape_dir_hot_addr};
+pub(crate) use shapes_store::{
+    SpreadKeys, SpreadNames, SpreadStep, SpreadTarget, agent_commit_hot_addr,
+    agent_shape_dir_hot_addr,
+};
 pub(crate) use shapes_worker_seed::{install_worker_shape_seed, worker_shape_seed};
 
 /// What one canonical key list owns in the shape table (CKI S2), held on the
@@ -6438,6 +6442,25 @@ pub(crate) fn prune_uncarried_shape_descriptors_after_full_trace() {
     for id in stale {
         remove_descriptor_and_reverse_indices(&mut inner, id);
     }
+    table.slab().for_each_handle(|_, record| {
+        // SAFETY: as above; the removals are done.
+        unsafe { &mut *record }.drop_dead_spread_edges();
+    });
+}
+
+/// The spread edges that start from an object the literal already is, as
+/// predecessors and targets for [`arm_targets_of_live_predecessors`].
+pub(crate) fn prefixed_spread_steps() -> Vec<(LayoutWord, LayoutWord)> {
+    let mut steps = Vec::new();
+    crate::state::state()
+        .shapes
+        .slab()
+        .for_each_handle(|_, record| {
+            // SAFETY: a live slab record, read under agent ownership.
+            let record = unsafe { &*record };
+            steps.extend(record.spread_steps().filter(|(prefix, _)| prefix.0 != 0));
+        });
+    steps
 }
 
 /// The shape records whose identity names its prototype through a word
@@ -7365,6 +7388,7 @@ pub(crate) fn recompute_record_handle_carriers() {
             pending.extend(
                 r.owned_handles()
                     .into_iter()
+                    .chain(r.spread_targets())
                     .filter(|&w| is_layout_word(w.0)),
             );
         }
@@ -7390,6 +7414,7 @@ fn close_handle_carriers(mut pending: Vec<LayoutWord>, armed: &mut Vec<LayoutWor
                 pending.extend(
                     r.owned_handles()
                         .into_iter()
+                        .chain(r.spread_targets())
                         .filter(|&w| is_layout_word(w.0)),
                 );
             }
