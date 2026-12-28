@@ -345,27 +345,28 @@ fn a_name_of_the_program_is_no_marker_and_no_class_defined_in_place() {
     );
 }
 
-/// A function that is declared in a class body becomes a function of the
-/// module. It reads the inner binding, and one outside the body the outer one.
+/// A generator that is declared in a class body becomes a function of the module.
+/// It reads the inner binding, as a closure there does, and one outside the body
+/// the outer binding.
 #[test]
 fn a_function_declared_in_a_class_body_reads_its_inner_binding() {
-    let source = |inside: &str, outside: &str| {
-        format!(
-            "class C {{\n\
-             static make() {{ {inside} return f(); }}\n\
-             static x = C.make();\n\
-             }}\n\
-             {outside}\n\
-             export {{}};"
-        )
-    };
-    let function = "function f() { function g() { return new C(); } return g(); }";
-    let mut module = lower(&source(function, ""));
-    apply_local(&mut module, false);
-    assert!(class_checks(&module).is_empty(), "{module:#?}");
-    let mut module = lower(&source("", function));
-    apply_local(&mut module, false);
-    assert_eq!(class_checks(&module), ["C"], "{module:#?}");
+    for function in [
+        "function* f() { yield new C(); }",
+        "function f() { function g() { return new C(); } return g(); }",
+    ] {
+        let checks = |inside: &str, outside: &str| {
+            class_checks(&lower(&format!(
+                "class C {{\n\
+                 static make() {{ {inside} return f(); }}\n\
+                 static x = C.make();\n\
+                 }}\n\
+                 {outside}\n\
+                 export {{}};"
+            )))
+        };
+        assert!(checks(function, "").is_empty(), "{function}");
+        assert_eq!(checks("", function), ["C"], "{function}");
+    }
 }
 
 /// The inliner copies the body of a function into a class body, where it still

@@ -632,7 +632,21 @@ impl LoweringContext {
             self.enclosing_class_inner_names
                 .push((inner.clone(), class.clone(), depth));
         }
+        if let Some(entered) = self.current_class.clone() {
+            self.note_in_class_bodies(&entered);
+        }
         len
+    }
+
+    /// Notes `member`, a class or the id of a function that becomes one of the
+    /// module, as written in the body of each class whose own name it can see.
+    pub(crate) fn note_in_class_bodies(&mut self, member: &str) {
+        let enclosing = self.enclosing_class_inner_names.iter();
+        let current = self.current_class_inner_name.as_ref();
+        let current = current.and(self.current_class.as_ref());
+        for class in enclosing.map(|(_, class, _)| class).chain(current) {
+            self.class_bodies.push((class.clone(), member.to_string()));
+        }
     }
 
     /// The compiler-private self-binding local `name` resolves to while a

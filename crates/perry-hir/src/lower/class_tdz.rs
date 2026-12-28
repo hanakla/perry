@@ -66,17 +66,16 @@ pub fn class_of_binding(name: &str) -> Option<&str> {
     name.strip_prefix(CLASS_BINDING_PREFIX)
 }
 
-/// The statement that starts class `class`'s own evaluation statements. It holds
-/// the source range of the class: its offset, and the end as its value.
-pub(crate) fn start(id: LocalId, class: &str, span: swc_common::Span) -> Stmt {
+/// The statement that starts class `class`'s own evaluation statements.
+pub(crate) fn start(id: LocalId, class: &str, byte_offset: u32) -> Stmt {
     Stmt::Let {
         lexical: true,
-        byte_offset: span.lo.0,
+        byte_offset,
         id,
         name: format!("{CLASS_START_PREFIX}{class}"),
-        ty: Type::Number,
+        ty: Type::Boolean,
         mutable: false,
-        init: Some(Expr::Integer(i64::from(span.hi.0))),
+        init: Some(Expr::Bool(true)),
     }
 }
 
@@ -128,59 +127,50 @@ fn named_parents(module: &Module) -> HashMap<String, String> {
         .collect()
 }
 
-/// The classes of a module with their source ranges, `(start, end, name)`. Code
-/// that is written in the range of a class sees its inner binding, which is
-/// initialized while the static elements run.
-struct Written(Vec<(u32, u32, String)>);
-
-impl Written {
-    fn of(module: &Module) -> Self {
-        let ranges = module.init.iter().filter_map(|stmt| match stmt {
-            Stmt::Let {
-                name,
-                byte_offset,
-                init: Some(Expr::Integer(end)),
-                ..
-            } => {
-                let class = name.strip_prefix(CLASS_START_PREFIX)?;
-                Some((*byte_offset, *end as u32, class.to_string()))
+/// Notes `bodies` on the start markers: `(class, member)` for each class and
+/// each function of the module that is written in the body of `class`, a
+/// function by its id. They see the inner binding of `class`, which is
+/// initialized while its static elements run.
+pub(crate) fn note_class_bodies(module: &mut Module, bodies: Vec<(String, String)>) {
+    let mut members: HashMap<String, Vec<Expr>> = HashMap::new();
+    for (class, member) in bodies {
+        members.entry(class).or_default().push(Expr::String(member));
+    }
+    for stmt in &mut module.init {
+        if let Stmt::Let { name, init, ty, .. } = stmt {
+            let class = name.strip_prefix(CLASS_START_PREFIX);
+            if let Some(members) = class.and_then(|class| members.remove(class)) {
+                *init = Some(Expr::Array(members, None));
+                *ty = Type::Any;
             }
-            _ => None,
-        });
-        Written(ranges.collect())
-    }
-
-    /// The classes around the code at source offset `at` (0: no source).
-    fn around(&self, at: u32) -> Vec<String> {
-        let inside =
-            |(start, end, _): &&(u32, u32, String)| at != 0 && (*start..*end).contains(&at);
-        self.0
-            .iter()
-            .filter(inside)
-            .map(|(.., class)| class.clone())
-            .collect()
-    }
-
-    /// The classes whose inner bindings the body of `class` sees.
-    fn around_class(&self, class: &Class) -> Vec<String> {
-        let accessors = class.getters.iter().chain(&class.setters).map(|(_, f)| f);
-        let functions = class.constructor.iter().chain(&class.methods);
-        let functions = functions.chain(&class.static_methods).chain(accessors);
-        let computed = class.computed_members.iter().map(|m| &m.function);
-        let fields = class.fields.iter().chain(&class.static_fields);
-        let heritage = class.extends_expr.iter().filter_map(|e| e.byte_offset());
-        let at = functions
-            .chain(computed)
-            .map(|f| f.byte_offset)
-            .chain(fields.map(|f| f.byte_offset))
-            .chain(heritage)
-            .find(|at| *at != 0);
-        let mut classes = self.around(at.unwrap_or(0));
-        if !classes.contains(&class.name) {
-            classes.push(class.name.clone());
         }
-        classes
     }
+}
+
+/// Class or function -> the classes [`note_class_bodies`] noted it for.
+fn enclosing_classes(module: &Module) -> HashMap<String, Vec<String>> {
+    let mut enclosing: HashMap<String, Vec<String>> = HashMap::new();
+    for stmt in &module.init {
+        if let Stmt::Let {
+            name,
+            init: Some(Expr::Array(members, _)),
+            ..
+        } = stmt
+        {
+            let Some(class) = name.strip_prefix(CLASS_START_PREFIX) else {
+                continue;
+            };
+            for member in members {
+                if let Expr::String(member) = member {
+                    enclosing
+                        .entry(member.clone())
+                        .or_default()
+                        .push(class.to_string());
+                }
+            }
+        }
+    }
+    enclosing
 }
 
 /// `(init index, binding id, class name)` of every marker in `module`.
@@ -285,7 +275,8 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
         .filter_map(|(class, start)| Some((start, positions.get(&class).copied()?, class)))
         .collect();
     let parents = named_parents(module);
-    let written = Written::of(module);
+    let enclosing = enclosing_classes(module);
+    let around = |member: &str| enclosing.get(member).cloned().unwrap_or_default();
     let guard = |threshold: usize, own: Vec<String>| Local {
         decl: &decl,
         parents: &parents,
@@ -307,17 +298,15 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
     for function in &mut module.functions {
         if let Some(&position) = reach.get(&function.id) {
             if position <= last {
-                rw_function(
-                    function,
-                    &guard(position, written.around(function.byte_offset)),
-                );
+                rw_function(function, &guard(position, around(&function.id.to_string())));
             }
         }
     }
     for class in &mut module.classes {
         let position = positions.get(&class.name).copied().unwrap_or(0);
         if position <= last {
-            let own = written.around_class(class);
+            let mut own = around(&class.name);
+            own.push(class.name.clone());
             rw_class(class, &guard(position, own));
         }
     }
