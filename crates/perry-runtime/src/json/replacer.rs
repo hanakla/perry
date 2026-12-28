@@ -146,12 +146,13 @@ unsafe fn apply_to_json_lookup(value: f64) -> ToJson<f64> {
         if !ptr_derefable(ptr as usize) {
             return ToJson::Absent(value);
         }
+        let kind = gc_obj_type(ptr);
         // An array can carry an own `toJSON` expando too (test262
         // JSON/stringify/value-tojson-result) — checked via the array-named-
         // property side table, not `object_get_to_json` (arrays have no
         // `keys_array`). Buffers and typed arrays carry their own GC types
         // and are excluded too (see `stringify_value`'s matching guards).
-        if crate::gc_type_is_array!(gc_obj_type(ptr))
+        if crate::gc_type_is_array!(kind)
             && !crate::buffer::is_registered_buffer(ptr as usize)
             && crate::typedarray_hook_slots::lookup_typed_array_kind(ptr as usize).is_none()
         {
@@ -164,14 +165,12 @@ unsafe fn apply_to_json_lookup(value: f64) -> ToJson<f64> {
         }
         // A cell that keeps its properties in a bag: the verdict is handed to
         // its own walk, as a proxy's is.
-        if super::stringify_proxy::keeps_properties_in_bag(gc_obj_type(ptr)) {
+        if super::stringify_proxy::keeps_properties_in_bag(kind) {
             return super::stringify_proxy::bagged_to_json(value, ptr);
         }
         // Plain JS objects carry a `toJSON` worth probing; buffers and other
         // native layouts don't, and probing them would walk an unrelated layout.
-        if crate::gc_type_is_object!(gc_obj_type(ptr))
-            && !crate::buffer::is_registered_buffer(ptr as usize)
-        {
+        if crate::gc_type_is_object!(kind) && !crate::buffer::is_registered_buffer(ptr as usize) {
             return match object_get_to_json(ptr) {
                 ToJson::Called(to_json_val) => ToJson::Called(to_json_val),
                 ToJson::Absent(live) => ToJson::Absent(f64::from_bits(make_pointer_bits(live))),
@@ -1889,15 +1888,17 @@ pub unsafe extern "C" fn js_json_stringify_full(
         // The root's `toJSON` lookup just ran and found nothing callable;
         // hand that verdict to the root's own walk instead of repeating
         // it there (#10696). The guard repeats `apply_to_json`'s, so the
-        // token names only a value it really probed.
+        // token names only a value it really probed. The indented walk of an
+        // array does not ask for it.
         if after_bits == root_bits {
             if let Some(ptr) = extract_pointer(after_bits) {
                 if !crate::value::addr_class::is_handle_band(ptr as usize)
                     && ptr_derefable(ptr as usize)
-                    && matches!(
-                        gc_obj_type(ptr),
-                        crate::gc_object_type_pat!() | crate::gc_array_type_pat!()
-                    )
+                    && match gc_obj_type(ptr) {
+                        crate::gc_object_type_pat!() => true,
+                        crate::gc_array_type_pat!() => !use_pretty,
+                        _ => false,
+                    }
                     && !crate::buffer::is_registered_buffer(ptr as usize)
                 {
                     TO_JSON_RESOLVED_FOR.with(|c| c.set(ptr as usize));

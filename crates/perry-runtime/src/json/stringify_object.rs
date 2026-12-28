@@ -52,7 +52,10 @@ unsafe fn member_to_json(value: f64) -> ToJson<f64> {
     if crate::value::addr_class::is_handle_band(ptr as usize) {
         return ToJson::Absent(value);
     }
-    if super::stringify_tojson_probe::plain_array_lacks_to_json(ptr) {
+    let kind = gc_obj_type(ptr);
+    if crate::gc_type_is_array!(kind)
+        && super::stringify_tojson_probe::plain_array_lacks_to_json(ptr)
+    {
         TO_JSON_RESOLVED_FOR.with(|c| c.set(ptr as usize));
         return ToJson::Absent(value);
     }
@@ -66,7 +69,7 @@ unsafe fn member_to_json(value: f64) -> ToJson<f64> {
     if crate::builtins::boxed_primitive_json_value(value).is_some() {
         return ToJson::Absent(value);
     }
-    match gc_obj_type(ptr) {
+    match kind {
         crate::gc_array_type_pat!() => match array_get_to_json(ptr as *const crate::ArrayHeader) {
             ToJson::Called(result) => ToJson::Called(result),
             ToJson::Absent(live) => {

@@ -114,8 +114,10 @@ pub(crate) unsafe fn stringify_object_with_array_replacer(
 /// that wraps a callable. Shared with the root, which serializes to `undefined`.
 pub(in crate::json) unsafe fn serializable_member(value: f64) -> bool {
     let bits = value.to_bits();
-    !(bits == TAG_UNDEFINED
-        || is_closure_value(bits)
+    if !crate::value::is_reference_bits(bits) && !crate::value::is_js_handle(value) {
+        return bits != TAG_UNDEFINED;
+    }
+    !(is_closure_value(bits)
         || super::super::stringify::is_symbol_value(bits)
         || crate::proxy_hooks::proxy_wraps_callable(value))
 }
