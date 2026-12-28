@@ -940,8 +940,10 @@ fn strip_expr(expr: &mut Expr, rw: &Rw<'_>, at: u32) {
         }
         return;
     }
+    let mut stripped = false;
     if let Expr::Sequence(parts) = expr {
         let last = parts.len().saturating_sub(1);
+        let whole = parts.len();
         let mut index = 0;
         parts.retain(|part| {
             let keep = index == last
@@ -950,10 +952,11 @@ fn strip_expr(expr: &mut Expr, rw: &Rw<'_>, at: u32) {
             index += 1;
             keep
         });
+        stripped = parts.len() < whole;
     }
     walk_expr_children_mut(expr, &mut |child| rw_expr(child, rw, at));
     if let Expr::Sequence(parts) = expr {
-        if parts.len() == 1 {
+        if stripped && parts.len() == 1 {
             *expr = parts.pop().expect("one part");
         }
     }
