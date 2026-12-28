@@ -311,6 +311,7 @@ fn a_string_method_name_on_an_unproven_receiver_is_guarded() {
 /// The chain reaches the runtime as one concatenation.
 fn has_nway_fold(ir: &str) -> bool {
     ir.contains("call double @js_string_concat_parts(")
+        || ir.contains("call double @js_string_concat_two(")
 }
 
 #[test]

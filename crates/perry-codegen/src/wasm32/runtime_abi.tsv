@@ -4072,6 +4072,7 @@ js_string_concat	ptr	ptr,ptr
 js_string_concat_box	f64	f64,f64
 js_string_concat_parts	f64	ptr,i32s
 js_string_concat_site_value	f64	ptr,f64,f64
+js_string_concat_two	f64	i64,i64,i64,i64
 js_string_decoder_end	f64	i64,f64
 js_string_decoder_new	i64	i64
 js_string_decoder_write	f64	i64,f64

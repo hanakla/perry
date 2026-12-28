@@ -40,6 +40,7 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     // Any number of operands (`string/concat_parts.rs`): a stack array of
     // operand slots and their count.
     module.declare_function("js_string_concat_parts", DOUBLE, &[I64, I32]);
+    module.declare_function("js_string_concat_two", DOUBLE, &[I64, I64, I64, I64]);
     module.declare_function("js_to_primitive_default_for_add", DOUBLE, &[DOUBLE]);
     module.declare_function("js_add_throw_if_symbol", VOID, &[DOUBLE]);
     // The same slots for `s = s + a + b` and `s += a`: the first is the

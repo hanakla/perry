@@ -60,7 +60,7 @@ console.log(parts.join(","));
 
 /// The concatenations of a site without the lane.
 fn plain_concat_calls(ir: &str) -> usize {
-    call_count(ir, "js_string_concat_parts")
+    call_count(ir, "js_string_concat_two")
 }
 
 fn compile(dir: &Path, source: &str, extra_env: &[(&str, &str)]) -> (PathBuf, String) {

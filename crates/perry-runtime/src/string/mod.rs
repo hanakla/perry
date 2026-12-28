@@ -231,7 +231,7 @@ pub use concat::{js_string_concat, js_string_concat_box};
 pub(crate) use concat_parts::concat_pair;
 #[cfg(test)]
 use concat_parts::concat_values;
-pub use concat_parts::js_string_concat_parts;
+pub use concat_parts::{js_string_concat_parts, js_string_concat_two};
 pub use concat_site::{CONCAT_SITE_SLOTS, js_string_concat_site_value};
 pub(crate) use format::ascii_char_string;
 pub(crate) use format::js_format_f64;

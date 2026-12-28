@@ -72,7 +72,7 @@ Open the file named by each `kept LLVM IR:` log line. Count **call/invoke
 instructions** to `@js_string_concat_site_value(` and definitions of
 `@perry_concat_site_*` globals. A `declare` line is not a call site; searching
 for the helper name alone gives a false positive. Confirm the disabled arm
-still calls `js_string_concat_parts` so the negative control is meaningful.
+still calls `js_string_concat_two` so the negative control is meaningful.
 
 Keep these evidence levels separate:
 

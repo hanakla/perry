@@ -214,7 +214,7 @@ fn public_guard_routes_to_proof_clone_and_conservative_fallback() {
     assert!(!specialized.contains("js_param_type_guard"));
     assert!(
         specialized.contains("call double @js_string_concat_box(")
-            || specialized.contains("call double @js_string_concat_parts("),
+            || specialized.contains("call double @js_string_concat_two("),
         "the successful clone must consume the guarded string field proof:\n{specialized}"
     );
     assert!(!specialized.contains("js_dynamic_string_or_number_add"));
@@ -1339,7 +1339,7 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
     let specialized = function_ir(&ir, "renderLabel$spec_b(");
     let generic = function_ir(&ir, "renderLabel$generic(");
     assert!(
-        specialized.contains("js_string_concat_parts")
+        specialized.contains("js_string_concat_two")
             || specialized.contains("js_string_concat_box")
             || specialized.contains("js_get_string_pointer_unified"),
         "the clone must consume the guarded string-field proof:\n{specialized}"

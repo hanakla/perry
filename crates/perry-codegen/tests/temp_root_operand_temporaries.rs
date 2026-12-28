@@ -728,7 +728,7 @@ fn registered_root_operands_are_reloaded_rather_than_rooted() {
 // concat read the string's pre-move address: an empty line, exit code 0.
 
 /// An operand that is statically NUMERIC *and* can collect, so `"lit" + it`
-/// takes the `js_string_concat_parts` path — the exact expression form
+/// takes the `js_string_concat_two` path — the exact expression form
 /// #7114 was reported against.
 ///
 /// A non-`Add` `Expr::Binary` is numeric by construction (`is_numeric_expr`),
@@ -844,7 +844,7 @@ fn string_literal_concat_operand_is_a_constant_below_the_allocating_sibling() {
     // An ASCII source literal reaches the runtime as the address of its rodata,
     // a link-time constant: no register holds it across the collection point.
     assert_eq!(
-        f.matches("call double @js_string_concat_parts(").count(),
+        f.matches("call double @js_string_concat_two(").count(),
         1,
         "exactly one concatenation in @main:\n{f}"
     );
@@ -1041,8 +1041,8 @@ fn wtf8_literal_operand_is_re_derived_under_native_lowering() {
         .expect("the operand is lowered (its handle loaded) before the sibling");
     let concat_arg = first_concat_operand(f).expect("the positive check found the concat");
     let sabotaged = f.replacen(
-        &format!("store i64 {concat_arg}, "),
-        &format!("store i64 {stale}, "),
+        &format!("@js_string_concat_two(i64 {concat_arg},"),
+        &format!("@js_string_concat_two(i64 {stale},"),
         1,
     );
     assert_ne!(
@@ -1076,13 +1076,11 @@ const WTF8_HANDLE_LOAD: &str = "load double, ptr @wtf8_operand_ts_.str.";
 /// as the `i64` literal the pooled temp slot is stored with.
 const REMAT_MARK_I64: i64 = 0x7FFC_0000_0000_4D52_u64 as i64;
 
-/// The register stored as the first operand of the concatenation. A value is
-/// stored right before its `-1` mark.
+/// The register that is the first operand of the concatenation.
 fn first_concat_operand(f: &str) -> Option<String> {
-    let lines: Vec<&str> = f.lines().map(str::trim).collect();
-    let mark = lines.iter().position(|l| l.starts_with("store i64 -1, "))?;
-    let stored = lines[..mark].last()?.strip_prefix("store i64 ")?;
-    Some(stored.split_once(',')?.0.to_string())
+    perry_codegen::testing::temp_slots::call_operands(f, "js_string_concat_two")?
+        .into_iter()
+        .next()
 }
 
 /// #7114's re-derivation discharge, checked on the value the concat receives:
@@ -1097,7 +1095,7 @@ fn wtf8_operand_is_re_derived(f: &str) -> Result<(), String> {
     if object_allocation_count(f) != 1 {
         return Err("expected exactly one allocating sibling in @main".into());
     }
-    if f.matches("@js_string_concat_parts(").count() != 1 {
+    if f.matches("@js_string_concat_two(").count() != 1 {
         return Err("expected exactly one concatenation in @main".into());
     }
     let lines: Vec<&str> = f.lines().map(str::trim).collect();
@@ -1107,7 +1105,7 @@ fn wtf8_operand_is_re_derived(f: &str) -> Result<(), String> {
         .expect("just counted it");
     let concat = lines
         .iter()
-        .position(|l| l.contains("@js_string_concat_parts("))
+        .position(|l| l.contains("@js_string_concat_two("))
         .expect("just counted it");
     if concat < alloc {
         return Err("the concat must consume the operand after the sibling ran".into());
