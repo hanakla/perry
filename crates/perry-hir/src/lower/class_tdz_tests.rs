@@ -192,3 +192,23 @@ fn every_copy_of_a_closure_is_checked_when_one_runs_early() {
         assert_eq!(class_checks(&module).len(), checks, "{module:#?}");
     }
 }
+
+/// The closures of a class body read its inner binding, also where the inliner
+/// copied the method that holds them.
+#[test]
+fn a_copied_closure_of_a_class_body_reads_the_inner_binding() {
+    let mut module = lower(
+        "class C { static make() { return () => new C(); } static x = C.make(); }\n\
+         function later() {}\n\
+         later();\n\
+         export {};",
+    );
+    let Some(Stmt::Return(Some(closure), _)) = module.classes[0].static_methods[0].body.last()
+    else {
+        panic!("{module:#?}")
+    };
+    let copy = Stmt::Expr(closure.clone());
+    module.functions[0].body.push(copy);
+    apply_local(&mut module, false);
+    assert!(class_checks(&module).is_empty(), "{module:#?}");
+}
