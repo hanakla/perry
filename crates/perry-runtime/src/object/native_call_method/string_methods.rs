@@ -260,6 +260,8 @@ unsafe fn dispatch_installed(
                     for i in 0..args_len {
                         let value = arg_at(i)
                             .unwrap_or_else(|| f64::from_bits(JSValue::undefined().bits()));
+                        // ToString, not the ToPrimitive(default) of `+`.
+                        crate::builtins::reject_symbol_to_string(value);
                         let text = crate::value::js_jsvalue_to_string(value);
                         let result = acc_handle.with_const_ptr::<crate::StringHeader, _>(|acc| {
                             crate::string::js_string_concat(acc, text)

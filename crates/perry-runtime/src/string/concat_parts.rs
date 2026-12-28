@@ -8,6 +8,7 @@
 //! was allocated first when the block has no room.
 
 use super::concat::{canonicalize_surrogate_pairs, copy_bytes_small, format_number_into};
+use super::growing::{STRING_APPENDS, next_append};
 use super::*;
 use crate::value::{
     JSValue, SHORT_STRING_LEN_SHIFT, SHORT_STRING_MAX_LEN, SHORT_STRING_TAG, TAG_FALSE, TAG_NULL,
@@ -97,13 +98,66 @@ pub extern "C" fn js_string_concat_two(
         // SAFETY: `text` has `room` bytes.
         unsafe {
             written.add(slots[0], text, room)?;
+            let appends = count_append(slots[0], written.len)?;
             written.add(slots[1], text, room)?;
+            written.flags |= appends;
         }
         Some(written)
     };
     super::growing::switched(
-        concat_in_open_block(write).unwrap_or_else(|| concat_collecting(&slots)),
+        concat_in_open_block(write).unwrap_or_else(|| concat_two_collecting(slots)),
     )
+}
+
+/// The count of long appends that the result of `first + piece` carries, where
+/// the text of `first` has `len` bytes (`growing::STRING_APPENDS`). `None`: the
+/// count is full, so this append starts a growing string.
+#[inline(always)]
+fn count_append(first: ConcatPartSlot, len: usize) -> Option<u32> {
+    if len < perry_abi::GROWING_STRING_MIN_BYTES {
+        return Some(0);
+    }
+    let header = heap_header(JSValue::from_bits(first.word));
+    // SAFETY: a valid heap string.
+    let flags = header.map_or(0, |header| unsafe { (*header).flags });
+    (flags & STRING_APPENDS != STRING_APPENDS).then(|| next_append(flags))
+}
+
+/// [`concat_collecting`] of two operands. The piece goes behind the text of a
+/// growing string.
+#[cold]
+#[inline(never)]
+fn concat_two_collecting(slots: [ConcatPartSlot; 2]) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let first = scope.root_nanbox_u64(slots[0].word);
+    let grows = !slots[0].is_literal() && {
+        let value = JSValue::from_bits(slots[0].word);
+        crate::value::is_growing_string_bits(value.bits())
+            // SAFETY: a valid heap string.
+            || heap_header(value).is_some_and(|header| unsafe {
+                (*header).flags & STRING_APPENDS == STRING_APPENDS
+            })
+    };
+    if !grows {
+        return concat_collecting(&slots);
+    }
+    let piece = JSValue::from_bits(slots[1].word);
+    let piece = if slots[1].is_literal() {
+        let len = lit_blen(slots[1].part_meta);
+        JSValue::string_ptr(js_string_from_bytes(slots[1].word as *const u8, len))
+    } else if piece.is_any_string() {
+        piece
+    } else {
+        JSValue::string_ptr(js_jsvalue_to_string(f64::from_bits(piece.bits())))
+    };
+    let piece = scope.root_nanbox_u64(piece.bits());
+    let texts = || [&first, &piece].map(|text| text.get_nanbox_f64());
+    let [text, added] = texts();
+    if crate::string::with_string_value_bytes(added, |added| added.is_empty()) == Some(true) {
+        return text;
+    }
+    super::growing::append_long(text, added)
+        .unwrap_or_else(|| concat_collecting(&texts().map(ConcatPartSlot::value)))
 }
 
 /// [`js_string_concat_two`] for two values.
@@ -191,7 +245,11 @@ fn concat_collecting(slots: &[ConcatPartSlot]) -> f64 {
         let (header, text) = string_storage_alloc(len as u32);
         // Read again: the allocation can move the texts.
         let texts = &rooted.current()[..slots.len()];
-        let written = write_operands(texts, text, len).expect(FITS);
+        let mut written = write_operands(texts, text, len).expect(FITS);
+        if let [first, _] = texts {
+            let first_len = checked_length(std::slice::from_ref(first));
+            written.flags |= count_append(*first, first_len).unwrap_or(0);
+        }
         finish(header, &written, len, 0)
     }
 }
