@@ -81,6 +81,27 @@ pub(crate) fn family_prototype(family: BuiltinProto, birth: bool) -> usize {
 /// chain leads to, holds; the hole when none does or the prototype is unborn.
 #[inline(always)]
 unsafe fn family_read(family: BuiltinProto, dir: *const u8, key_bits: u64, hash: u64) -> f64 {
+    let value = family_read_uncounted(family, dir, key_bits, hash);
+    if value.to_bits() != TAG_HOLE && crate::value::is_heap_string_bits(key_bits) {
+        let key = (key_bits & POINTER_MASK) as *const crate::StringHeader;
+        let bytes =
+            std::slice::from_raw_parts(crate::string::string_data(key), (*key).byte_len as usize);
+        crate::by_name_counts::note_kind(
+            crate::by_name_counts::PROBE_ANSWER,
+            crate::by_name_counts::family_kind(family),
+            std::str::from_utf8(bytes).ok(),
+        );
+    }
+    value
+}
+
+#[inline(always)]
+unsafe fn family_read_uncounted(
+    family: BuiltinProto,
+    dir: *const u8,
+    key_bits: u64,
+    hash: u64,
+) -> f64 {
     let node = NODES[family as usize].get();
     if node.is_null() {
         return first_read(family, dir, key_bits, hash);

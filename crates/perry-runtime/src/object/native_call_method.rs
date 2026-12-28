@@ -1300,6 +1300,7 @@ unsafe fn native_call_method_tower_keyed(
         }
     }
 
+    crate::by_name_counts::note(crate::by_name_counts::LONG_PART, object, Some(method_name));
     let root_scope = crate::gc::RuntimeHandleScope::new();
     let object_handle = root_scope.root_nanbox_f64(object);
     // The caller's buffer is a plain stack slot that no collection rewrites, so
