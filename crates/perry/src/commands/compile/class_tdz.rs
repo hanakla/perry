@@ -211,12 +211,10 @@ fn link(
     }
 
     for path in &paths {
-        let cyclic = in_cycle(path);
         if let Some(module) = modules.get_mut(path) {
             if let Some(reads) = own_reads.get(path) {
                 class_tdz::guard_own_classes(module, reads);
             }
-            class_tdz::apply_local(module, cyclic);
             class_tdz::strip_unused_markers(module);
         }
     }
