@@ -1857,6 +1857,8 @@ pub fn lower_module_full_with_class_ids(
             nested_vars: &nested_vars,
         },
     );
+    super::class_tdz::note_class_bodies(&mut module, std::mem::take(&mut ctx.class_bodies));
+    super::class_tdz::apply_local(&mut module, false);
 
     super::module_decl::static_import_bindings::prune_unused_named_cells(&mut module);
     super::module_decl::static_import_bindings::init_replaced_default_cells(&mut module);
