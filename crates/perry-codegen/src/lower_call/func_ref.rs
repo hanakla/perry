@@ -705,8 +705,11 @@ fn is_element_of_string_only_array(ctx: &FnCtx<'_>, object: &Expr, index: &Expr)
     let Some(&length) = ctx.string_only_arrays.get(array) else {
         return false;
     };
-    // A `push` that the program replaced can store anything.
-    if crate::lower_call::property_get::patched_proto::guards(ctx, object, "push") {
+    // A `push` that the program replaced can store anything, and code that the
+    // program makes at run time can replace it or write the array itself.
+    if crate::lower_call::property_get::patched_proto::guards(ctx, object, "push")
+        || !crate::proto_constants::method_is_constant("push")
+    {
         return false;
     }
     if matches!(index, Expr::LocalGet(i) if ctx.present_elements.contains(&(*array, *i))) {

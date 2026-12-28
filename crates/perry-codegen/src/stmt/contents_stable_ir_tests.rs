@@ -131,6 +131,20 @@ fn an_element_that_can_be_absent_or_another_value_is_no_proven_string() {
         "const add = () => { names.push(item); }; add();",
         "const other = { list: names }; wide(other.list, 1);",
         "const alias = names; alias[1] = item;",
+        "names.push.call(names, item);",
+        "const push: any = names.push; push.call(names, item);",
+        "Array.prototype.push.call(names, item);",
+        "(names as any)[\"push\"](item);",
+        "names.unshift(item);",
+        "names.fill(item);",
+        "names.splice(1, 1, item);",
+        "names.copyWithin(0, 1);",
+        "Object.defineProperty(names, 1, { value: item });",
+        "Reflect.set(names, 1, item);",
+        "Object.assign(names, [item]);",
+        "[(names as any)[1]] = [item];",
+        "const box: any = {}; box.list = names; box.list[1] = item;",
+        "for (const list of [names]) (list as any)[1] = item;",
     ]
     .into_iter()
     .map(|write| format!("{write} {walk}"))
@@ -151,4 +165,17 @@ fn an_element_that_can_be_absent_or_another_value_is_no_proven_string() {
         .filter(|read| joins_as_a_proven_string(read))
         .collect();
     assert!(taken.is_empty(), "{taken:#?}");
+}
+
+/// `eval` and `new Function` can replace `push` or write the array.
+#[test]
+fn a_program_with_dynamic_code_has_no_string_only_array() {
+    let census = perry_hir::ProtoCensus {
+        dynamic_code: true,
+        ..Default::default()
+    };
+    let read = r#"for (const name of names) return "[" + name + "]"; return "";"#;
+    let proven =
+        crate::proto_constants::with_test_census(census, || joins_as_a_proven_string(read));
+    assert!(!proven);
 }
