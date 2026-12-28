@@ -1244,9 +1244,9 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
             arguments_object: None,
         }],
         return_type: Type::Any,
-        // `result = result + payload.count`: only the guarded `payload.label`
-        // makes `result` a string, so the unguarded body picks the operator at
-        // run time.
+        // `result = result + payload.label`: only the guarded `payload.label`
+        // makes `result` a string, so only the clone joins a short pair at the
+        // site.
         body: vec![
             Stmt::Let {
                 lexical: false,
@@ -1271,7 +1271,7 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
                     right: Box::new(Expr::PropertyGet {
                         byte_end: 0,
                         object: Box::new(Expr::LocalGet(420)),
-                        property: "count".to_string(),
+                        property: "label".to_string(),
                         byte_offset: 0,
                     }),
                 }),
@@ -1332,7 +1332,7 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
     let specialized = function_ir(&ir, "renderLabel$spec_b(");
     let generic = function_ir(&ir, "renderLabel$generic(");
     assert!(
-        specialized.contains("js_string_concat_box"),
+        specialized.contains("strcat.inline"),
         "the clone must consume the guarded string-field proof:\n{specialized}"
     );
     assert!(
@@ -1340,8 +1340,8 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
         "the clone must not fall back to the dynamic add:\n{specialized}"
     );
     assert!(
-        generic.contains("js_dynamic_string_or_number_add"),
-        "the unguarded body must keep the dynamic add — if it does not, the \
+        !generic.contains("strcat.inline"),
+        "the unguarded body has no proof of a pair of strings — if it has, the \
          clone above is buying nothing and this test is vacuous:\n{generic}"
     );
 }
