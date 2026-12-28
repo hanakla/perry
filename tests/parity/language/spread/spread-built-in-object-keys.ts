@@ -87,6 +87,15 @@ for (const [slot, error] of slots) {
   error.code = 1;
   console.log("slot |", slot, "|", show({ ...error }), "|", show(Object.assign({}, error)));
 }
+// A copy does not read the stack, which it leaves out: a later change of the message acts as without one.
+const stackAfter = (copy: (o: any) => any): string => {
+  const error: any = new Error("a");
+  accessor(error, "g", () => 1);
+  copy(error);
+  error.message = "b";
+  return error.stack.split("\n")[0];
+};
+console.log("stack |", copies.map(([form, copy]) => form + " " + (stackAfter(copy) === stackAfter(() => 0))).join());
 const logged: any = missing();
 logged[1] = "added";
 console.log(JSON.stringify(logged), JSON.stringify({ ...logged }));

@@ -269,3 +269,20 @@ fn attaching_fs_properties_keeps_the_ones_an_error_has() {
         assert_eq!((props[0].1, props[1].1), (1.0, -2.0));
     }
 }
+
+/// Whether `stack` is enumerable is a question about its attributes: the string,
+/// which holds the message of the moment it is made, is not made for it.
+#[test]
+fn asking_whether_a_stack_is_enumerable_does_not_make_it() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    let _no_gc = crate::gc::GcSuppressScope::new();
+    unsafe {
+        let error =
+            js_error_new_with_message(crate::string::js_string_from_bytes(b"a".as_ptr(), 1));
+        let value = crate::value::js_nanbox_pointer(error as i64);
+        let key = crate::string::js_string_from_bytes(b"stack".as_ptr(), 5);
+        let key = crate::value::js_nanbox_string(key as i64);
+        assert!(!crate::object::own_property_is_enumerable(value, key));
+        assert!((*error).stack.is_null());
+    }
+}
