@@ -469,10 +469,11 @@ impl Guard for NamespaceTemps<'_> {
     }
 }
 
-/// Whether class `name` is one that `lower_new_non_ident` registers for the
-/// class expression it constructs.
-fn is_defined_in_place(name: &str) -> bool {
-    name.starts_with("__anon_class_")
+/// The superclass of class `name`, when `lower_new_non_ident` registered it for
+/// the class expression it constructs.
+fn parent_in_place<'a>(name: &str, parents: &'a HashMap<String, String>) -> Option<&'a str> {
+    let parent = parents.get(name)?;
+    name.starts_with("__anon_class_").then_some(parent)
 }
 
 /// Whether `expr` evaluates a computed member name of class `class`.
@@ -494,22 +495,18 @@ fn class_named<'a>(expr: &'a Expr, parents: &'a HashMap<String, String>) -> Opti
         // So does `new (class extends C {})()`, which is one `New` or, after
         // its computed names, the last of a sequence (which has its own check
         // by now, after the names).
-        Expr::New { class_name, .. }
-            if is_defined_in_place(class_name) && parents.contains_key(class_name) =>
-        {
-            parents.get(class_name).map(String::as_str)
+        Expr::New { class_name, .. } if parent_in_place(class_name, parents).is_some() => {
+            parent_in_place(class_name, parents)
         }
         Expr::Sequence(parts) => {
             let (last, names) = parts.split_last()?;
-            match tdz_check::without_checks(last) {
-                new @ Expr::New { class_name, .. }
-                    if is_defined_in_place(class_name)
-                        && names.iter().all(|name| evaluates_name(name, class_name)) =>
-                {
-                    class_named(new, parents)
-                }
-                _ => None,
-            }
+            let Expr::New { class_name, .. } = tdz_check::without_checks(last) else {
+                return None;
+            };
+            names
+                .iter()
+                .all(|name| evaluates_name(name, class_name))
+                .then(|| parent_in_place(class_name, parents))?
         }
         Expr::ClassRef(name) | Expr::ExternFuncRef { name, .. } => Some(name),
         Expr::New { class_name, .. }
