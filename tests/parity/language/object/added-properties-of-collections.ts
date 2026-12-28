@@ -76,6 +76,16 @@ for (const [kind, make] of kinds) {
   circular.self = circular;
   console.log(kind, "| circular |", attempt(() => JSON.stringify(circular)));
 }
+// None of them reads the stack of an Error: a later change of the message acts as without them.
+const stackAfter = (read: (o: any) => any): string => {
+  const error: any = new Error("a");
+  Object.defineProperty(error, "g", { enumerable: true, get() { return 1; } });
+  read(error);
+  error.message = "b";
+  return error.stack.split("\n")[0];
+};
+const reads: ((o: any) => any)[] = [Object.keys, Object.values, Object.entries, (o) => JSON.stringify(o), (o) => { for (const _ in o); }];
+console.log("stack |", reads.map((read) => stackAfter(read) === stackAfter(() => 0)).join());
 // The same reads on an object of the platform, and members of one shape whose values are objects.
 const headers: any = new Headers();
 headers[""] = 1;
