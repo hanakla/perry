@@ -52,17 +52,16 @@ pub fn class_of_binding(name: &str) -> Option<&str> {
     name.strip_prefix(CLASS_BINDING_PREFIX)
 }
 
-/// The statement that starts class `class`'s own evaluation statements. It holds
-/// the source range of the class: its offset, and the end as its value.
-pub(crate) fn start(id: LocalId, class: &str, span: swc_common::Span) -> Stmt {
+/// The statement that starts class `class`'s own evaluation statements.
+pub(crate) fn start(id: LocalId, class: &str, byte_offset: u32) -> Stmt {
     Stmt::Let {
         lexical: true,
-        byte_offset: span.lo.0,
+        byte_offset,
         id,
         name: format!("{CLASS_START_PREFIX}{class}"),
-        ty: Type::Number,
+        ty: Type::Boolean,
         mutable: false,
-        init: Some(Expr::Integer(i64::from(span.hi.0))),
+        init: Some(Expr::Bool(true)),
     }
 }
 
@@ -76,61 +75,6 @@ pub(crate) fn marker(id: LocalId, class: &str, byte_offset: u32) -> Stmt {
         ty: Type::Boolean,
         mutable: false,
         init: Some(Expr::Bool(true)),
-    }
-}
-
-/// The classes of a module with their source ranges, `(start, end, name)`. Code
-/// that is written in the range of a class sees its inner binding, which is
-/// initialized while the static elements run.
-struct Written(Vec<(u32, u32, String)>);
-
-impl Written {
-    fn of(module: &Module) -> Self {
-        let ranges = module.init.iter().filter_map(|stmt| match stmt {
-            Stmt::Let {
-                name,
-                byte_offset,
-                init: Some(Expr::Integer(end)),
-                ..
-            } => {
-                let class = name.strip_prefix(CLASS_START_PREFIX)?;
-                Some((*byte_offset, *end as u32, class.to_string()))
-            }
-            _ => None,
-        });
-        Written(ranges.collect())
-    }
-
-    /// The classes around the code at source offset `at` (0: no source).
-    fn around(&self, at: u32) -> Vec<String> {
-        let inside =
-            |(start, end, _): &&(u32, u32, String)| at != 0 && (*start..*end).contains(&at);
-        self.0
-            .iter()
-            .filter(inside)
-            .map(|(.., class)| class.clone())
-            .collect()
-    }
-
-    /// The classes whose inner bindings the body of `class` sees.
-    fn around_class(&self, class: &Class) -> Vec<String> {
-        let accessors = class.getters.iter().chain(&class.setters).map(|(_, f)| f);
-        let functions = class.constructor.iter().chain(&class.methods);
-        let functions = functions.chain(&class.static_methods).chain(accessors);
-        let computed = class.computed_members.iter().map(|m| &m.function);
-        let fields = class.fields.iter().chain(&class.static_fields);
-        let heritage = class.extends_expr.iter().filter_map(|e| e.byte_offset());
-        let at = functions
-            .chain(computed)
-            .map(|f| f.byte_offset)
-            .chain(fields.map(|f| f.byte_offset))
-            .chain(heritage)
-            .find(|at| *at != 0);
-        let mut classes = self.around(at.unwrap_or(0));
-        if !classes.contains(&class.name) {
-            classes.push(class.name.clone());
-        }
-        classes
     }
 }
 
@@ -208,11 +152,9 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
         .into_iter()
         .filter_map(|(class, start)| Some((start, positions.get(&class).copied()?, class)))
         .collect();
-    let written = Written::of(module);
-    let guard = |threshold: usize, own: Vec<String>| Local {
+    let guard = |threshold: usize, own: Option<String>| Local {
         decl: &decl,
         reach: &reach,
-        written: &written,
         threshold,
         own,
     };
@@ -222,21 +164,16 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
         let own = own_statements
             .iter()
             .find(|(start, end, _)| (*start..*end).contains(&index))
-            .map(|(.., class)| class.clone())
-            .into_iter()
-            .collect();
+            .map(|(.., class)| class.clone());
         rw_stmt(stmt, &guard(index + 1, own));
     }
     for function in &mut module.functions {
         let position = reach.get(&function.id).copied().unwrap_or(usize::MAX);
-        rw_function(
-            function,
-            &guard(position, written.around(function.byte_offset)),
-        );
+        rw_function(function, &guard(position, None));
     }
     for class in &mut module.classes {
         let position = positions.get(&class.name).copied().unwrap_or(0);
-        let own = written.around_class(class);
+        let own = Some(class.name.clone());
         rw_class(class, &guard(position, own));
     }
 }
@@ -384,9 +321,8 @@ trait Guard {
     /// The check an access `expr` takes, when `expr` reads a guarded class.
     fn check_for(&self, expr: &Expr) -> Option<Expr>;
 
-    /// The guard of the body of closure `id`, written at source offset `at`,
-    /// when it is another one.
-    fn in_closure(&self, _id: FuncId, _at: u32) -> Option<Box<dyn Guard + '_>> {
+    /// The guard of the body of closure `id`, when it is another one.
+    fn in_closure(&self, _id: FuncId) -> Option<Box<dyn Guard + '_>> {
         None
     }
 }
@@ -428,34 +364,28 @@ fn class_named(expr: &Expr) -> Option<&str> {
 struct Local<'a> {
     /// The closures' reach positions (`function_positions`).
     reach: &'a HashMap<FuncId, usize>,
-    written: &'a Written,
     decl: &'a HashMap<String, (usize, LocalId)>,
     /// A class declared at index `>= threshold` may be uninitialized here.
     threshold: usize,
-    /// The classes whose own body this is: it reads their inner bindings.
-    own: Vec<String>,
+    /// The class whose own body this is: it reads the inner binding.
+    own: Option<String>,
 }
 
 impl Guard for Local<'_> {
     fn check_for(&self, expr: &Expr) -> Option<Expr> {
         let class = class_named(expr)?;
-        if self.own.iter().any(|own| own == class) {
+        if self.own.as_deref() == Some(class) {
             return None;
         }
         let (index, id) = self.decl.get(class)?;
         (*index >= self.threshold).then(|| tdz_check::check(*id, class, 0))
     }
 
-    fn in_closure(&self, id: FuncId, at: u32) -> Option<Box<dyn Guard + '_>> {
-        let earliest = self.reach.get(&id).copied().unwrap_or(usize::MAX);
-        // A copy of the closure can stand anywhere.
-        let own = match at {
-            0 => self.own.clone(),
-            at => self.written.around(at),
-        };
+    fn in_closure(&self, id: FuncId) -> Option<Box<dyn Guard + '_>> {
+        let threshold = *self.reach.get(&id).filter(|at| **at < self.threshold)?;
         Some(Box::new(Local {
-            threshold: earliest.min(self.threshold),
-            own,
+            threshold,
+            own: self.own.clone(),
             ..*self
         }))
     }
@@ -665,13 +595,12 @@ fn rw_class(class: &mut Class, g: &dyn Guard) {
 fn rw_expr(expr: &mut Expr, g: &dyn Guard) {
     if let Expr::Closure {
         func_id,
-        byte_offset,
         params,
         body,
         ..
     } = expr
     {
-        let inner = g.in_closure(*func_id, *byte_offset);
+        let inner = g.in_closure(*func_id);
         let g = inner.as_deref().unwrap_or(g);
         for param in params.iter_mut() {
             if let Some(default) = &mut param.default {
