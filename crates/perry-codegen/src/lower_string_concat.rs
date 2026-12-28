@@ -1011,7 +1011,10 @@ pub(crate) fn lower_string_pair(
         });
     }
     let parts = add_operands(ctx, add, [left, right]);
-    lower_string_concat_chain(ctx, &parts)
+    // A `charAt` operand answers an inline string here (`expr/short_string.rs`).
+    crate::expr::short_string::with_char_operands(&[left, right], || {
+        lower_string_concat_chain(ctx, &parts)
+    })
 }
 
 pub(crate) fn lower_string_concat_chain(

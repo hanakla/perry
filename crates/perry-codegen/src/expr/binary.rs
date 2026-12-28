@@ -1613,6 +1613,11 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     }
                 }
 
+                // One side is proven to be a string.
+                if chain_fold_is_sound(ctx, &add_operands(ctx, expr, [left, right])) {
+                    return lower_string_pair(ctx, expr, left, right);
+                }
+
                 // The pairwise concat — and ONLY the pairwise concat — accepts a
                 // DECLARED `string` as well as a structurally-proven one, so
                 // `"shape:" + this.tag` and `prefix + r.kind` stop paying
@@ -1625,8 +1630,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // to `js_dynamic_string_or_number_add` — so string+string,
                 // string+number and number+number all return exactly what the
                 // dynamic path returns. See `is_declared_string_expr` for why
-                // the chain fold above and the one-sided arm below must keep
-                // the strict predicate.
+                // the two arms above must keep the strict predicate.
                 if crate::type_analysis::is_declared_string_expr(ctx, left)
                     && crate::type_analysis::is_declared_string_expr(ctx, right)
                 {
@@ -1638,9 +1642,6 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     return super::facts_string::lower_concat(ctx, left, right);
                 }
                 if l_is_str || r_is_str {
-                    if chain_fold_is_sound(ctx, &add_operands(ctx, expr, [left, right])) {
-                        return lower_string_pair(ctx, expr, left, right);
-                    }
                     return lower_rooted_dynamic_binary(ctx, "js_string_concat_box", left, right);
                 }
                 if is_bigint_expr(ctx, left) && is_bigint_expr(ctx, right) {
