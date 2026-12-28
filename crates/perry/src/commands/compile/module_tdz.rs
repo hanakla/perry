@@ -42,7 +42,7 @@ pub(super) fn apply(ctx: &mut CompilationContext) {
 /// finished. In a cycle one of them loads this module, which is not.
 pub(super) fn is_outside_cycles(ctx: &CompilationContext, edges: &Option<Vec<PathBuf>>) -> bool {
     let Some(mut work) = edges.clone() else {
-        return false;
+        return true;
     };
     let mut seen = HashSet::new();
     while let Some(path) = work.pop() {
@@ -51,7 +51,7 @@ pub(super) fn is_outside_cycles(ctx: &CompilationContext, edges: &Option<Vec<Pat
         }
         let finished = ctx.native_modules.get(&path);
         let Some(targets) = finished.and_then(|module| load_edges(ctx, &path, module)) else {
-            return false;
+            return true;
         };
         work.extend(targets);
         seen.insert(path);
