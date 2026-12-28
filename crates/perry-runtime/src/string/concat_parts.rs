@@ -367,7 +367,7 @@ unsafe fn inline_string(text: *const u8, written: &Written) -> Option<f64> {
     // for a branch.
     let mut bytes = 0u64;
     for i in 0..SHORT_STRING_MAX_LEN {
-        bytes |= u64::from(*text.add(i)) << (i * 8);
+        bytes |= u64::from(text.add(i).read_volatile()) << (i * 8);
     }
     bytes &= (1 << (len * 8)) - 1;
     (bytes & HIGH_BITS == 0).then(|| {
