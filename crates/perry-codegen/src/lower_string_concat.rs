@@ -1161,12 +1161,12 @@ fn emit_chain_result(
 ) -> Result<String> {
     if let ([left, right], [a, b]) = (parts, args) {
         if may_join_inline(ctx, left, right) && may_join_inline(ctx, right, left) {
-            let left = emit_inline_text(ctx, left, a)?;
-            let right = emit_inline_text(ctx, right, b)?;
+            let left_text = emit_inline_text(ctx, left, a, right)?;
+            let right_text = emit_inline_text(ctx, right, b, left)?;
             return Ok(crate::expr::short_string::emit_concat_pair(
                 ctx,
-                &left,
-                &right,
+                &left_text,
+                &right_text,
                 |ctx| emit_string_concat_parts(ctx, args),
             ));
         }
@@ -1182,8 +1182,7 @@ fn converted_operand(part: &Expr) -> &Expr {
     }
 }
 
-/// Whether the types say that `part` is a number or the text of one. An
-/// annotation is enough: the emitted code tests the value.
+/// Whether the types say that `part` is a number or the text of one.
 fn is_number_operand(ctx: &FnCtx<'_>, part: &Expr) -> bool {
     let operand = converted_operand(part);
     crate::type_analysis::is_numeric_expr(ctx, operand)
@@ -1193,21 +1192,29 @@ fn is_number_operand(ctx: &FnCtx<'_>, part: &Expr) -> bool {
         )
 }
 
-/// Whether `part` next to `other` often makes an inline string. The digits of
-/// a number are worth their code only next to a literal that leaves them room.
+/// Whether the digits of a small number next to `other` often make an inline
+/// string. Only then are they worth their code.
+fn leaves_room_for_digits(other: &Expr) -> bool {
+    matches!(other, Expr::String(text) if text.len() <= 2)
+}
+
+/// Whether `part` next to `other` can make an inline string.
 fn may_join_inline(ctx: &FnCtx<'_>, part: &Expr, other: &Expr) -> bool {
     match part {
         Expr::String(text) => crate::expr::short_string::canonical_literal(text).is_some(),
-        _ if is_number_operand(ctx, part) => {
-            matches!(other, Expr::String(text) if text.len() <= 2)
-        }
-        _ => true,
+        _ => leaves_room_for_digits(other) || !is_number_operand(ctx, part),
     }
 }
 
 /// The value of `part` for `emit_concat_pair`: an inline string where that is
-/// known or cheap to make, and the operand as it is otherwise.
-fn emit_inline_text(ctx: &mut FnCtx<'_>, part: &Expr, arg: &ConcatPartArg) -> Result<String> {
+/// known or cheap to make, and the operand as it is otherwise. An operand whose
+/// type is not known is tested for a small number too.
+fn emit_inline_text(
+    ctx: &mut FnCtx<'_>,
+    part: &Expr,
+    arg: &ConcatPartArg,
+    other: &Expr,
+) -> Result<String> {
     let value = match (part, arg) {
         (_, ConcatPartArg::Value(value)) => value,
         (Expr::String(text), _) => {
@@ -1216,7 +1223,8 @@ fn emit_inline_text(ctx: &mut FnCtx<'_>, part: &Expr, arg: &ConcatPartArg) -> Re
         }
         _ => bail!("string concatenation: a literal operand without its text"),
     };
-    if !is_number_operand(ctx, part) {
+    let is_string = crate::type_analysis::is_declared_string_expr(ctx, converted_operand(part));
+    if is_string || !leaves_room_for_digits(other) {
         return Ok(value.clone());
     }
     crate::expr::number_to_string_inline::emit_number_to_string_inline(ctx, value, |_| {
