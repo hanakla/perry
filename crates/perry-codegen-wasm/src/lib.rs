@@ -174,4 +174,3 @@ mod max_width_tests {
 
 #[cfg(test)]
 mod scoped_temp_tests;
-// Selects the unit tests of this crate.
