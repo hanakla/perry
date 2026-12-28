@@ -101,4 +101,3 @@ pub fn post_inline_cleanups(module: &mut perry_hir::Module) {
 }
 
 mod native_function_provenance;
-// Selects the unit tests of this crate.
