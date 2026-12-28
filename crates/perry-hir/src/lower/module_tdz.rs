@@ -236,10 +236,7 @@ pub fn drop_needless_class_checks(module: &mut Module) {
         nested_vars: &[],
     };
     let reach = function_positions(module, &facts);
-    let strips = |at| Rw {
-        reach: Some(&reach),
-        ..Rw::strips(&decl, at)
-    };
+    let strips = |_| Rw::strips(&decl, usize::MAX);
     drop_needless_checks(module, &facts, strips, &reach);
 }
 
