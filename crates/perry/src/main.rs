@@ -692,3 +692,4 @@ mod tests {
         assert!(msg.contains("no message"), "got {:?}", msg);
     }
 }
+// check: selects the unit tests of this crate
