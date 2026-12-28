@@ -366,15 +366,10 @@ pub fn is_registered_map(addr: usize) -> bool {
 /// (`TypeError` on a non-`Map` receiver) before dispatching. Decodes by the
 /// tag alone, like `set::set_ptr_from_receiver_bits`.
 pub fn map_ptr_from_receiver_bits(bits: u64) -> Option<*mut MapHeader> {
-    if !crate::value::JSValue::from_bits(bits).is_pointer() {
-        return None;
-    }
-    let addr = (bits & 0x0000_FFFF_FFFF_FFFF) as usize;
-    if is_registered_map(addr) {
-        Some(addr as *mut MapHeader)
-    } else {
-        None
-    }
+    let header = crate::value::addr_class::pointer_value_header(bits)?;
+    (header.obj_type == crate::gc::GC_TYPE_MAP
+        && header.gc_flags & crate::gc::GC_FLAG_FORWARDED == 0)
+        .then_some((bits & crate::value::POINTER_MASK) as *mut MapHeader)
 }
 
 /// Numeric-key index entry: hashed/compared by raw f64 bits only.

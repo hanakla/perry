@@ -209,15 +209,10 @@ pub fn is_registered_set(addr: usize) -> bool {
 /// (undefined, null, a string, a boolean, a Number, also a denormal whose
 /// bits look like an address) resolves to `None`.
 pub fn set_ptr_from_receiver_bits(bits: u64) -> Option<*mut SetHeader> {
-    if !crate::value::JSValue::from_bits(bits).is_pointer() {
-        return None;
-    }
-    let addr = (bits & 0x0000_FFFF_FFFF_FFFF) as usize;
-    if is_registered_set(addr) {
-        Some(addr as *mut SetHeader)
-    } else {
-        None
-    }
+    let header = crate::value::addr_class::pointer_value_header(bits)?;
+    (header.obj_type == crate::gc::GC_TYPE_SET
+        && header.gc_flags & crate::gc::GC_FLAG_FORWARDED == 0)
+        .then_some((bits & crate::value::POINTER_MASK) as *mut SetHeader)
 }
 
 fn rebuild_set_index(set: *mut SetHeader) {

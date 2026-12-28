@@ -701,11 +701,15 @@ pub(crate) fn emit_method_site(
         Some(idx) => ctx.block_label(idx),
         None => first_l.clone(),
     };
+    // A primitive whose method no direct entry names asks the probe as well.
+    let primitive_idx = (families == 0).then(|| ctx.new_block("msite.primitive"));
+    let answered_idx = primitive_idx.map(|_| ctx.new_block("msite.answered"));
+    let on_other = primitive_idx.map_or_else(|| slow_l.clone(), |idx| ctx.block_label(idx));
     let biased = {
         let blk = ctx.block();
         let bits = blk.bitcast_double_to_i64(recv_box);
         let fused = emit_fused_receiver_test(blk, &bits);
-        blk.cond_br(&fused.is_object_pointer, &on_object, &slow_l);
+        blk.cond_br(&fused.is_object_pointer, &on_object, &on_other);
         fused.biased
     };
     // A WeakMap/WeakSet is an ordinary cell: its birth layout word names it
@@ -940,6 +944,37 @@ pub(crate) fn emit_method_site(
     let answered = match colour_arm {
         Some(arm) => crate::expr::layout_read::finish(ctx, arm, &answered),
         None => answered,
+    };
+    let answered = match (primitive_idx, answered_idx) {
+        (Some(primitive), Some(join)) => {
+            let join_l = ctx.block_label(join);
+            let probed_end = ctx.block().label.clone();
+            ctx.block().br(&join_l);
+            ctx.current_block = primitive;
+            let (dir, key_bits, hash) = emit_site_key(ctx, property);
+            let recv_bits = ctx.block().bitcast_double_to_i64(recv_box);
+            let value = ctx.block().call(
+                DOUBLE,
+                "perry_probe_get_value",
+                &[
+                    (PTR, &dir),
+                    (I64, &recv_bits),
+                    (I64, &key_bits),
+                    (I64, &hash),
+                ],
+            );
+            let primitive_end = ctx.block().label.clone();
+            ctx.block().br(&join_l);
+            ctx.current_block = join;
+            ctx.block().phi(
+                DOUBLE,
+                &[
+                    (answered.as_str(), probed_end.as_str()),
+                    (value.as_str(), primitive_end.as_str()),
+                ],
+            )
+        }
+        _ => answered,
     };
     let answered_bits = ctx.block().bitcast_double_to_i64(&answered);
     emit_function_value_call(
