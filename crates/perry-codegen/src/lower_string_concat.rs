@@ -664,7 +664,7 @@ pub(crate) fn lower_string_concat(
             // with 1-9 byte operands). Two inline ASCII operands of at most
             // five bytes together are joined at the site; every other pair
             // calls `js_string_concat_box`.
-            Ok(crate::expr::short_string::emit_concat_pair(
+            Ok(crate::expr::short_string::emit_concat_box_pair(
                 ctx, &values[0], &values[1],
             ))
         })
@@ -1104,7 +1104,7 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, chain: &[ChainPart<'_>]) -> Result<Str
                     ),
                 });
             }
-            Ok(emit_string_concat_parts(ctx, &lowered))
+            Ok(emit_chain_result(ctx, parts, &lowered))
         });
     }
 
@@ -1126,8 +1126,34 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, chain: &[ChainPart<'_>]) -> Result<Str
                 None => ConcatPartArg::Value(value.clone()),
             })
             .collect();
-        Ok(emit_string_concat_parts(ctx, &args))
+        Ok(emit_chain_result(ctx, parts, &args))
     })
+}
+
+/// The concatenation of `args`, the converted values of `parts`. Two inline
+/// strings of at most five bytes together are joined here.
+fn emit_chain_result(ctx: &mut FnCtx<'_>, parts: &[&Expr], args: &[ConcatPartArg]) -> String {
+    use crate::expr::short_string::{canonical_literal, emit_concat_pair};
+    let inline = |part: &Expr, arg: &ConcatPartArg| match (part, arg) {
+        (Expr::String(text), _) => canonical_literal(text),
+        (Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner), _)
+            if crate::type_analysis::is_numeric_expr(ctx, inner) =>
+        {
+            None
+        }
+        (_, ConcatPartArg::Value(value)) if !crate::type_analysis::is_numeric_expr(ctx, part) => {
+            Some(value.clone())
+        }
+        _ => None,
+    };
+    if let ([left, right], [a, b]) = (parts, args) {
+        if let (Some(left), Some(right)) = (inline(left, a), inline(right, b)) {
+            return emit_concat_pair(ctx, &left, &right, |ctx| {
+                emit_string_concat_parts(ctx, args)
+            });
+        }
+    }
+    emit_string_concat_parts(ctx, args)
 }
 
 /// Emit the parts buffer for `js_string_concat_parts`: two words per operand,

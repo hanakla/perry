@@ -114,7 +114,16 @@ fn concat_in_open_block(slots: &[ConcatPartSlot]) -> Option<f64> {
     // allocated before the claim.
     unsafe {
         let text = cell.payload().add(STRING_HEADER_SIZE);
-        let written = write_operands(slots, text, room)?;
+        let written = if let [first, second] = slots {
+            // Most concatenations have two operands. Without the loop they need
+            // no counters on the stack.
+            let mut written = Written::NOTHING;
+            written.add(*first, text, room)?;
+            written.add(*second, text, room)?;
+            written
+        } else {
+            write_operands(slots, text, room)?
+        };
         if let Some(inline) = inline_string(text, &written) {
             return Some(inline);
         }
@@ -216,29 +225,28 @@ pub(super) struct Written {
     pub(super) flags: u32,
 }
 
-/// [`write_operands`] with the room of [`checked_length`] or more.
-pub(super) const FITS: &str = "the room covers every operand";
-
-/// Write the text of the operands one after another at `text`. `None`: an
-/// operand does not fit `room`, or it needs the shared ToString.
-///
-/// # Safety
-/// `text` has `room` bytes.
-#[inline(always)]
-pub(super) unsafe fn write_operands(
-    slots: &[ConcatPartSlot],
-    text: *mut u8,
-    room: usize,
-) -> Option<Written> {
-    let mut written = Written {
+impl Written {
+    pub(super) const NOTHING: Self = Self {
         len: 0,
         units: 0,
         flags: STRING_FLAG_WTF8_VALIDATED,
     };
-    for slot in slots {
+
+    /// Write the text of one more operand. `None`: it does not fit `room`, or it
+    /// needs the shared ToString.
+    ///
+    /// # Safety
+    /// `text` has `room` bytes, and `self` describes their start.
+    #[inline(always)]
+    pub(super) unsafe fn add(
+        &mut self,
+        slot: ConcatPartSlot,
+        text: *mut u8,
+        room: usize,
+    ) -> Option<()> {
         let value = JSValue::from_bits(slot.word);
-        let out = text.add(written.len);
-        let left = room - written.len;
+        let out = text.add(self.len);
+        let left = room - self.len;
         // A literal, a number and a word are valid UTF-8 without a surrogate,
         // so only a string changes the flags, and only when it is not empty.
         let (len, units) = if slot.is_literal() {
@@ -256,7 +264,7 @@ pub(super) unsafe fn write_operands(
             let len = (*header).byte_len as usize;
             copy_bytes_small(string_data(header), out, len);
             if len != 0 {
-                written.flags = combine_string_flags(written.flags, (*header).flags);
+                self.flags = combine_string_flags(self.flags, (*header).flags);
             }
             (len, (*header).utf16_len as usize)
         } else if value.is_number() {
@@ -282,12 +290,33 @@ pub(super) unsafe fn write_operands(
             if bytes & HIGH_BITS != 0 {
                 let flags;
                 (units, flags) = raw_string_metadata(out, len);
-                written.flags = combine_string_flags(written.flags, flags);
+                self.flags = combine_string_flags(self.flags, flags);
             }
             (len as usize, units as usize)
         };
-        written.len += len;
-        written.units += units;
+        self.len += len;
+        self.units += units;
+        Some(())
+    }
+}
+
+/// [`write_operands`] with the room of [`checked_length`] or more.
+pub(super) const FITS: &str = "the room covers every operand";
+
+/// Write the text of the operands one after another at `text`. `None`: an
+/// operand does not fit `room`, or it needs the shared ToString.
+///
+/// # Safety
+/// `text` has `room` bytes.
+#[inline(always)]
+pub(super) unsafe fn write_operands(
+    slots: &[ConcatPartSlot],
+    text: *mut u8,
+    room: usize,
+) -> Option<Written> {
+    let mut written = Written::NOTHING;
+    for slot in slots {
+        written.add(*slot, text, room)?;
     }
     Some(written)
 }

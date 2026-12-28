@@ -4,7 +4,7 @@
 //! A string that does not fit is copied once into a cell of twice its length,
 //! so a loop that builds a string copies each byte a constant number of times.
 
-use super::concat::canonicalize_surrogate_pairs;
+use super::concat::{canonicalize_surrogate_pairs, copy_bytes_small};
 use super::concat_boundary::canonicalize_concat_boundary;
 use super::concat_parts::{
     ConcatPartSlot, FITS, MAX_PARTS, RootedTexts, Written, checked_length, finish,
@@ -21,6 +21,13 @@ pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -
     debug_assert!((2..=MAX_PARTS as i32).contains(&n));
     // SAFETY: codegen passes `n` initialized slots.
     let slots = unsafe { std::slice::from_raw_parts(parts, n as usize) };
+    append_short_text(slots).unwrap_or_else(|| append_general(slots))
+}
+
+/// Not a part of [`js_string_append_chain`]: a short text would pay for its
+/// frame.
+#[inline(never)]
+fn append_general(slots: &[ConcatPartSlot]) -> f64 {
     let first = JSValue::from_bits(slots[0].word);
     // An empty string is not worth a reserve: most stay short. A value of
     // another kind is behind a wrong annotation.
@@ -28,9 +35,42 @@ pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -
         || !is_valid_string_ptr(first.as_string_ptr())
         || unsafe { (*first.as_string_ptr()).byte_len } == 0
     {
-        return only_text(slots).unwrap_or_else(|| js_string_concat_parts(parts, n));
+        return only_text(slots)
+            .unwrap_or_else(|| js_string_concat_parts(slots.as_ptr(), slots.len() as i32));
     }
     append_in_place(slots).unwrap_or_else(|| append_copying(slots))
+}
+
+/// Grow the first operand by a heap string that is copied without a call.
+#[inline(always)]
+fn append_short_text(slots: &[ConcatPartSlot]) -> Option<f64> {
+    let [dest, text] = slots else {
+        return None;
+    };
+    let [dest, text] = [dest, text].map(|slot| JSValue::from_bits(slot.word));
+    if !dest.is_string() || !text.is_string() {
+        return None;
+    }
+    let (dest, source) = (dest.as_string_ptr().cast_mut(), text.as_string_ptr());
+    if !is_valid_string_ptr(dest) || !is_valid_string_ptr(source) {
+        return None;
+    }
+    // SAFETY: both are valid heap strings.
+    let joined = unsafe {
+        let (free, room) = free_text(dest)?;
+        let written = Written {
+            len: (*source).byte_len as usize,
+            units: (*source).utf16_len as usize,
+            flags: (*source).flags,
+        };
+        let is_short = (1..=room.min(15)).contains(&written.len);
+        if !is_short || written.flags & STRING_FLAG_HAS_LONE_SURROGATES != 0 {
+            return None;
+        }
+        copy_bytes_small(string_data(source), free, written.len);
+        grow(dest, true, &written)
+    };
+    Some(f64::from_bits(JSValue::string_ptr(joined).bits()))
 }
 
 /// The second of two operands when the first is an empty string and the second

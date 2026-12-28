@@ -260,14 +260,26 @@ pub(crate) fn emit_inline_ascii_test(ctx: &mut FnCtx<'_>, value: &str) -> (Inlin
     (InlineText { payload, len }, is_inline)
 }
 
+/// `a + b` of two values the caller lowers as a string concatenation, with
+/// `js_string_concat_box` for a pair that is not joined at the site.
+pub(crate) fn emit_concat_box_pair(ctx: &mut FnCtx<'_>, a: &str, b: &str) -> String {
+    emit_concat_pair(ctx, a, b, |ctx| {
+        ctx.block()
+            .call(DOUBLE, "js_string_concat_box", &[(DOUBLE, a), (DOUBLE, b)])
+    })
+}
+
 /// `a + b` of two values the caller lowers as a string concatenation: the
 /// inline result when both are inline ASCII strings of at most five bytes
-/// together, `js_string_concat_box(a, b)` otherwise (module docs).
-pub(crate) fn emit_concat_pair(ctx: &mut FnCtx<'_>, a: &str, b: &str) -> String {
+/// together, `call()` otherwise (module docs).
+pub(crate) fn emit_concat_pair(
+    ctx: &mut FnCtx<'_>,
+    a: &str,
+    b: &str,
+    call: impl FnOnce(&mut FnCtx<'_>) -> String,
+) -> String {
     if !enabled() {
-        return ctx
-            .block()
-            .call(DOUBLE, "js_string_concat_box", &[(DOUBLE, a), (DOUBLE, b)]);
+        return call(ctx);
     }
     super::note_site("small-string concat-pair");
     let inline_idx = ctx.new_block("strcat.inline");
@@ -316,9 +328,7 @@ pub(crate) fn emit_concat_pair(ctx: &mut FnCtx<'_>, a: &str, b: &str) -> String 
     };
 
     ctx.current_block = call_idx;
-    let called = ctx
-        .block()
-        .call(DOUBLE, "js_string_concat_box", &[(DOUBLE, a), (DOUBLE, b)]);
+    let called = call(ctx);
     let call_end = ctx.block().label.clone();
     ctx.block().br(&merge_label);
 
