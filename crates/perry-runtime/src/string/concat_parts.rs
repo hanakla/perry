@@ -125,16 +125,7 @@ fn concat_in_open_block(slots: &[ConcatPartSlot]) -> Option<f64> {
     // allocated before the claim.
     unsafe {
         let text = cell.payload().add(STRING_HEADER_SIZE);
-        let written = if let [first, second] = slots {
-            // Most concatenations have two operands. Without the loop they need
-            // no counters on the stack.
-            let mut written = Written::NOTHING;
-            written.add(*first, text, room)?;
-            written.add(*second, text, room)?;
-            written
-        } else {
-            write_operands(slots, text, room)?
-        };
+        let written = write_operands(slots, text, room)?;
         if let Some(inline) = inline_string(text, &written) {
             return Some(inline);
         }
