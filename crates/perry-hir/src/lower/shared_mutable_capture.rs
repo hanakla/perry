@@ -112,7 +112,7 @@ fn collect_assigned_expr(expr: &Expr, owners: &HashSet<LocalId>, out: &mut HashS
 }
 
 /// Is `value` the class evaluation whose self-binding is `id`?
-fn is_evaluation_owner_init(id: LocalId, value: &Expr) -> bool {
+pub(super) fn is_evaluation_owner_init(id: LocalId, value: &Expr) -> bool {
     matches!(value, Expr::ClassExprFresh { evaluation_owner: Some(owner), .. } if *owner == id)
 }
 

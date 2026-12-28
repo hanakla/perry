@@ -43,6 +43,7 @@ use crate::types::{FuncId, LocalId, Type};
 use crate::walker::walk_expr_children_mut;
 
 use super::module_tdz::{ModuleTdzFacts, function_positions};
+use super::shared_mutable_capture::is_evaluation_owner_init;
 
 /// Prefix of the binding that marks a class declaration's position.
 pub const CLASS_BINDING_PREFIX: &str = "__perry_class_binding_";
@@ -797,17 +798,22 @@ fn rw_expr(expr: &mut Expr, g: &dyn Guard) {
 }
 
 /// `(guard, C).p` becomes `(guard, C.p)`, and likewise for a call, `new`,
-/// `instanceof` or assignment to a local whose class operand carries the guard:
-/// the class operand is evaluated first, and the access keeps the shape later
-/// passes recognize (a static member read, a static call, a class
-/// `instanceof`).
+/// `instanceof` or store of a class into its own binding whose class operand
+/// carries the guard: the class operand is evaluated first, and the access keeps
+/// the shape later passes recognize (a static member read, a static call, a class
+/// `instanceof`). Any other assignment keeps the guard in its value: that is the
+/// shape of a parameter's default.
 fn lift(expr: &mut Expr) {
     let operand = match expr {
         Expr::PropertyGet { object, .. } | Expr::IndexGet { object, .. } => object.as_mut(),
         Expr::Call { callee, .. }
         | Expr::CallSpread { callee, .. }
         | Expr::NewDynamic { callee, .. } => callee.as_mut(),
-        Expr::LocalSet(_, value) => value.as_mut(),
+        Expr::LocalSet(id, value)
+            if is_evaluation_owner_init(*id, tdz_check::without_checks(&**value)) =>
+        {
+            value.as_mut()
+        }
         // An impure left operand runs before the guard, which stays on the class.
         Expr::InstanceOf {
             expr: left,
