@@ -212,24 +212,49 @@ fn a_var_that_holds_a_class_expression_has_no_dead_zone() {
 
 #[test]
 fn a_class_registered_under_another_key_reports_its_binding() {
-    let mut module = lower(
-        "early();\n\
-         { const C = class {}; new C(); }\n\
-         const C = class { x = 1; };\n\
-         function early() { return new C(); }\n\
-         export {};",
-    );
-    apply_local(&mut module, false);
-    let reported: Vec<String> = {
-        let mut names = Vec::new();
+    // An exported binding has its own check between its declarator and the marker.
+    for (import, export) in [("", "export {};"), ("import './peer';", "export { C };")] {
+        let mut module = lower(&format!(
+            "{import}\n\
+             early();\n\
+             {{ const C = class {{}}; new C(); }}\n\
+             const C = class {{ x = 1; }};\n\
+             function early() {{ return new C(); }}\n\
+             {export}"
+        ));
+        apply_local(&mut module, true);
+        assert_eq!(class_checks(&module).len(), 1, "{module:#?}");
         tdz_check::for_each_module_expr(&module, &mut |expr| {
             if let (Some(_), Expr::Call { args, .. }) = (tdz_check::checked_binding(expr), expr) {
-                if let Some(Expr::String(name)) = args.get(1) {
-                    names.push(name.clone());
-                }
+                assert!(
+                    matches!(args.get(1), Some(Expr::String(name)) if name == "C"),
+                    "{module:#?}"
+                );
             }
         });
-        names
-    };
-    assert_eq!(reported, ["C"], "{module:#?}");
+    }
+}
+
+/// The body of a class sees its inner binding, which is initialized while the
+/// static elements run, and so does a class nested in it at any depth.
+#[test]
+fn a_class_nested_in_a_class_reads_its_inner_binding() {
+    for name in ["class C", "const B = class C"] {
+        for used in ["new C()", "C.n"] {
+            let mut module = lower(&format!(
+                "{name} {{\n\
+                 static n = 1;\n\
+                 static make() {{\n\
+                 class D {{ static go() {{\n\
+                 class E {{ static go() {{ return {used}; }} }}\n\
+                 return E.go(); }} }}\n\
+                 return D.go(); }}\n\
+                 static x = C.make();\n\
+                 }}\n\
+                 export {{}};"
+            ));
+            apply_local(&mut module, false);
+            assert!(class_checks(&module).is_empty(), "{module:#?}");
+        }
+    }
 }

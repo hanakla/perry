@@ -83,6 +83,53 @@ pub(crate) fn marker(id: LocalId, class: &str, byte_offset: u32) -> Stmt {
     }
 }
 
+/// Class nested in a class of `marks` -> the classes of `marks` around it. Its
+/// body sees their inner bindings, which are initialized while a static element
+/// of theirs runs. A nested class that the body of a module-level class uses
+/// is defined there.
+fn surrounding_classes(
+    module: &Module,
+    marks: &[(usize, LocalId, String)],
+) -> HashMap<String, Vec<String>> {
+    let nested: HashMap<&str, &Class> = module
+        .classes
+        .iter()
+        .filter(|class| class.is_nested)
+        .map(|class| (class.name.as_str(), class))
+        .collect();
+    let mut around: HashMap<String, Vec<String>> = HashMap::new();
+    if nested.is_empty() {
+        return around;
+    }
+    for (.., outer) in marks {
+        let mut bodies: Vec<&Class> = module
+            .classes
+            .iter()
+            .filter(|class| class.name == *outer)
+            .collect();
+        while let Some(class) = bodies.pop() {
+            tdz_check::for_each_class_expr(class, &mut |expr| {
+                let used = match expr {
+                    Expr::ClassExprFresh { template, .. } => Some(template.as_str()),
+                    Expr::RegisterClassParentDynamic { class_name, .. }
+                    | Expr::New { class_name, .. } => Some(class_name.as_str()),
+                    Expr::ClassRef(name) => Some(name.as_str()),
+                    _ => None,
+                };
+                let Some(inner) = used.and_then(|name| nested.get(name).copied()) else {
+                    return;
+                };
+                let classes = around.entry(inner.name.clone()).or_default();
+                if !classes.contains(outer) {
+                    classes.push(outer.clone());
+                    bodies.push(inner);
+                }
+            });
+        }
+    }
+    around
+}
+
 /// `(init index, binding id, class name)` of every marker in `module`.
 fn markers(module: &Module) -> Vec<(usize, LocalId, String)> {
     module
@@ -98,18 +145,22 @@ fn markers(module: &Module) -> Vec<(usize, LocalId, String)> {
         .collect()
 }
 
-/// The name a dead-zone ReferenceError reports for the class whose marker is at
-/// init index `index`: the binding the statement before it declares, when that
-/// holds the class expression, else the class's own.
-fn reported_name(module: &Module, index: usize, class: &str) -> String {
-    match index.checked_sub(1).map(|before| &module.init[before]) {
-        Some(Stmt::Let {
-            name,
-            init: Some(init),
-            ..
-        }) if class_expr_value_key(init) == Some(class) => name.clone(),
-        _ => class.to_string(),
-    }
+/// The name a dead-zone ReferenceError reports for class `class`: the binding
+/// that `declaration`, the statements between its markers, declares for a class
+/// expression, else the class's own.
+fn reported_name(declaration: &[Stmt], class: &str) -> String {
+    declaration
+        .iter()
+        .find_map(|stmt| match stmt {
+            Stmt::Let {
+                name,
+                init: Some(init),
+                ..
+            } if class_expr_value_key(init) == Some(class) => Some(name.as_str()),
+            _ => None,
+        })
+        .unwrap_or(class)
+        .to_string()
 }
 
 /// Class name -> init index of its start marker.
@@ -153,10 +204,12 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
         .iter()
         .map(|(index, _, class)| (class.clone(), *index))
         .collect();
+    let starts = starts(module);
     let decl: HashMap<String, (usize, LocalId, String)> = marks
         .iter()
         .map(|(index, id, class)| {
-            let name = reported_name(module, *index, class);
+            let start = starts.get(class).copied().unwrap_or(*index);
+            let name = reported_name(&module.init[start..*index], class);
             (class.clone(), (*index, *id, name))
         })
         .collect();
@@ -170,11 +223,12 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
             nested_vars: &[],
         },
     );
-    let own_statements: Vec<(usize, usize, String)> = starts(module)
+    let own_statements: Vec<(usize, usize, String)> = starts
         .into_iter()
         .filter_map(|(class, start)| Some((start, positions.get(&class).copied()?, class)))
         .collect();
-    let guard = |threshold: usize, own: Option<String>| Local {
+    let around = surrounding_classes(module, &marks);
+    let guard = |threshold: usize, own: Vec<String>| Local {
         decl: &decl,
         threshold,
         own,
@@ -186,20 +240,23 @@ pub fn apply_local(module: &mut Module, in_cycle: bool) {
         let own = own_statements
             .iter()
             .find(|(start, end, _)| (*start..*end).contains(&index))
-            .map(|(.., class)| class.clone());
+            .map(|(.., class)| class.clone())
+            .into_iter()
+            .collect();
         rw_stmt(stmt, &guard(index + 1, own));
     }
     for function in &mut module.functions {
         if let Some(&position) = reach.get(&function.id) {
             if position <= last {
-                rw_function(function, &guard(position, None));
+                rw_function(function, &guard(position, Vec::new()));
             }
         }
     }
     for class in &mut module.classes {
         let position = positions.get(&class.name).copied().unwrap_or(0);
         if position <= last {
-            let own = Some(class.name.clone());
+            let mut own = around.get(&class.name).cloned().unwrap_or_default();
+            own.push(class.name.clone());
             rw_class(class, &guard(position, own));
         }
     }
@@ -388,14 +445,14 @@ struct Local<'a> {
     decl: &'a HashMap<String, (usize, LocalId, String)>,
     /// A class declared at index `>= threshold` may be uninitialized here.
     threshold: usize,
-    /// The class whose own body this is: it reads the inner binding.
-    own: Option<String>,
+    /// The classes whose own body this is: it reads their inner bindings.
+    own: Vec<String>,
 }
 
 impl Guard for Local<'_> {
     fn check_for(&self, expr: &Expr) -> Option<Expr> {
         let class = class_named(expr)?;
-        if self.own.as_deref() == Some(class) {
+        if self.own.iter().any(|own| own == class) {
             return None;
         }
         let (index, id, name) = self.decl.get(class)?;
