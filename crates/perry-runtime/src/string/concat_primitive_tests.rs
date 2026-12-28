@@ -6,7 +6,7 @@ fn inline(text: &[u8]) -> f64 {
 }
 
 fn chain(parts: &[f64]) -> *mut StringHeader {
-    js_string_concat_chain(parts.as_ptr(), parts.len() as i32)
+    crate::value::js_jsvalue_to_string(concat_values(parts))
 }
 
 fn bytes(s: *const StringHeader) -> Vec<u8> {
@@ -29,14 +29,11 @@ fn numeric_and_inline_operands_reach_no_collection_point() {
     // Warm the allocator using exactly the result size, then reload roots.
     let _ = chain(&parts());
     let parts = parts();
-    let hits = CONCAT_CHAIN_NO_COLLECT_HITS.with(|c| c.get());
     crate::arena::reset_gc_trigger_arena_probe();
     let before = crate::arena::gc_trigger_arena_calls();
-    let result = concat_chain_primitives::<4>(parts.as_ptr(), 4)
-        .expect("test premise: the warmed nursery must serve the result");
+    let result = chain(&parts);
     assert_eq!(bytes(result), "number=123456;é".as_bytes());
     assert_eq!(crate::arena::gc_trigger_arena_calls(), before);
-    assert_eq!(CONCAT_CHAIN_NO_COLLECT_HITS.with(|c| c.get()), hits + 1);
 }
 
 #[test]
@@ -115,16 +112,6 @@ fn primitive_chains_keep_wtf8_repair_and_raw_provenance() {
 }
 
 #[test]
-fn unsupported_values_are_refused_before_allocating_or_converting() {
-    let parts = [inline(b"x"), f64::from_bits(crate::value::TAG_UNDEFINED)];
-    crate::arena::reset_gc_trigger_arena_probe();
-    let before = crate::arena::gc_trigger_arena_calls();
-    assert!(concat_chain_primitives::<4>(parts.as_ptr(), 2).is_none());
-    assert_eq!(crate::arena::gc_trigger_arena_calls(), before);
-    assert_eq!(bytes(chain(&parts)), b"xundefined");
-}
-
-#[test]
 fn inline_non_ascii_and_raw_bytes_keep_utf16_lengths_and_flags() {
     for source in [
         "é".as_bytes(),
@@ -184,8 +171,11 @@ fn boxed_numeric_concat_preserves_the_inline_capacity_boundary() {
             0.5,
             f64::NAN,
         ] {
-            let expected = bytes(js_string_concat_value(prefix.get_raw_const_ptr(), value));
-            let result = js_string_concat_value_box(prefix.get_raw_const_ptr(), value);
+            let head = prefix.get_raw_const_ptr::<StringHeader>();
+            let mut expected = bytes(head);
+            expected.extend(js_format_f64(value).into_bytes());
+            let head = f64::from_bits(STRING_TAG | head as u64);
+            let result = js_string_concat_box(head, value);
             if expected.len() > crate::value::SHORT_STRING_MAX_LEN {
                 assert!(!JSValue::from_bits(result.to_bits()).is_short_string());
             }

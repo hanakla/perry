@@ -476,9 +476,6 @@ pub(crate) fn is_definitely_string_expr(ctx: &FnCtx<'_>, e: &Expr) -> bool {
 /// therefore selects a *lowering*, never an *answer*.
 ///
 /// The places that must NOT use it, and why:
-/// - the `l ^ r` arm of `+` lowers through `js_string_concat_value` /
-///   `js_value_concat_string`, which take an already-unboxed `StringHeader*`
-///   and cannot tell a lie from a string;
 /// - the N-way chain fold formats each part as a string, so an all-declared
 ///   chain of numbers would concatenate where the spec adds;
 /// - the `Map` string-key fast paths in `expr::math_simple` key a lookup on
@@ -668,15 +665,6 @@ pub(crate) fn string_value_is_runtime_guaranteed(ctx: &FnCtx<'_>, e: &Expr) -> b
         ),
         _ => false,
     }
-}
-
-/// The expression reads as a string to `is_definitely_string_expr`, but the
-/// only evidence is a declared type or a receiver-blind name guess (#7837).
-///
-/// The string mirror of `numeric_proof_is_declared_only` (#7773/#7831), and
-/// the same policy: **a static type selects a lowering, never an answer.**
-pub(crate) fn string_proof_is_declared_only(ctx: &FnCtx<'_>, e: &Expr) -> bool {
-    is_definitely_string_expr(ctx, e) && !string_value_is_runtime_guaranteed(ctx, e)
 }
 
 /// Resolve the declared type of `<object>.<field>` when `object` is a

@@ -565,10 +565,11 @@ unsafe extern "C" fn dynamic_add_tagged(a: f64, b: f64) -> f64 {
 unsafe extern "C" fn dynamic_add_non_plain(a: f64, b: f64) -> f64 {
     let abits = a.to_bits();
     let bbits = b.to_bits();
-    // Primitive strings need neither ToPrimitive nor SSO materialization.
-    // The shared concat owns rooting only if its allocation can collect.
-    if JSValue::from_bits(abits).is_any_string() && JSValue::from_bits(bbits).is_any_string() {
-        return crate::string::js_string_concat_box(a, b);
+    // Primitives next to a string need no ToPrimitive. The shared concat owns
+    // rooting only if its allocation can collect.
+    let [l, r] = [abits, bbits].map(JSValue::from_bits);
+    if (l.is_any_string() || r.is_any_string()) && !l.is_reference() && !r.is_reference() {
+        return crate::string::concat_pair(a, b);
     }
     if let Some(result) = bigint_pair_op(a, b, crate::bigint_hooks::js_bigint_add) {
         return result;
@@ -583,13 +584,7 @@ unsafe extern "C" fn dynamic_add_non_plain(a: f64, b: f64) -> f64 {
     let a_val = JSValue::from_bits(a_prim_handle.get_nanbox_f64().to_bits());
     let b_val = JSValue::from_bits(b_prim_handle.get_nanbox_f64().to_bits());
 
-    // String concat takes priority: either operand being a string forces
-    // ToPrimitive on the other side via the spec's "if either is a string,
-    // do concat" branch. js_string_concat_value handles the
-    // `string + non-string` case (it calls js_jsvalue_to_string on the
-    // non-string side); we use it for both orderings by pre-coercing the
-    // other operand to string via js_jsvalue_to_string when it ISN'T a
-    // string.
+    // Either operand being a string forces a concatenation.
     // A Symbol fails ToString here and ToNumeric below, with different messages.
     let has_symbol = is_symbol_value(a_prim_handle.get_nanbox_f64())
         || is_symbol_value(b_prim_handle.get_nanbox_f64());
@@ -597,18 +592,7 @@ unsafe extern "C" fn dynamic_add_non_plain(a: f64, b: f64) -> f64 {
         if has_symbol {
             throw_add_type_error(b"Cannot convert a Symbol value to a string");
         }
-        // The shared concat takes both operands boxed, so a string that still
-        // grows is not closed for the text of a number.
-        let text_of = |handle: &crate::gc::RuntimeHandle<'_>| {
-            let value = handle.get_nanbox_f64();
-            if !JSValue::from_bits(value.to_bits()).is_any_string() {
-                let text = js_jsvalue_to_string(value);
-                handle.set_nanbox_f64(f64::from_bits(JSValue::string_ptr(text).bits()));
-            }
-        };
-        text_of(&a_prim_handle);
-        text_of(&b_prim_handle);
-        return crate::string::js_string_concat_box(
+        return crate::string::concat_pair(
             a_prim_handle.get_nanbox_f64(),
             b_prim_handle.get_nanbox_f64(),
         );

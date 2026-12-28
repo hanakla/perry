@@ -22,11 +22,11 @@
 //!    so integrality and emptiness fold into one `and`;
 //!  * **fill arm** (gated value, empty or non-integral slot):
 //!    `js_string_concat_site_value(table, prefix, r)`, which answers exactly
-//!    what `js_string_concat_value_box` would, fills the slot when the result
+//!    what `js_string_concat_box` would, fills the slot when the result
 //!    is a heap string, and registers the slot as a global root through the
 //!    same funnel string literals use;
 //!  * **plain arm** (value outside the table, e.g. `"item_" + i` past 31):
-//!    the fused `js_string_concat_value_box` call this lane replaced, so a
+//!    the fused `js_string_concat_box` call this lane replaced, so a
 //!    site whose values mostly miss pays two `fcmp`s and a branch over the
 //!    old cost — not an extra call level. bench_gc_pressure's 500k-iteration
 //!    key site measured that level at ~1 ms before the split.
@@ -57,7 +57,6 @@ use anyhow::Result;
 use perry_hir::{BinaryOp, Expr, UnaryOp};
 
 use crate::expr::FnCtx;
-use crate::lower_string_concat::str_operand_handle_tag_dispatched;
 use crate::nanbox::double_literal;
 use crate::types::{DOUBLE, I1, I32, I64};
 
@@ -156,26 +155,15 @@ fn concat_site_global_name(ctx: &FnCtx<'_>, site_id: u32) -> String {
     }
 }
 
-/// If `left` is a string literal and `right` is proven small, emit the
-/// per-site cached concat of `left + right` (operands already lowered to
-/// `l_box` / `r_box`) and return the NaN-boxed string result; otherwise
-/// `Ok(None)` so the caller keeps the plain fused helper call. Both cold arms
-/// recompute the literal's handle (an inline `bitcast; and` for a literal) so
-/// the hot path carries nothing but the gate and the probe.
-pub(crate) fn try_lower_concat_site_cached(
-    ctx: &mut FnCtx<'_>,
-    left: &Expr,
-    right: &Expr,
-    l_box: &str,
-    r_box: &str,
-) -> Result<Option<String>> {
-    if !concat_site_cache_enabled() || !matches!(left, Expr::String(_)) {
-        return Ok(None);
-    }
-    if !right_operand_proven_small(ctx, right) {
-        return Ok(None);
-    }
+/// `left` is a string literal and `right` is proven small: the site gets a table.
+pub(crate) fn admits(ctx: &FnCtx<'_>, left: &Expr, right: &Expr) -> bool {
+    concat_site_cache_enabled()
+        && matches!(left, Expr::String(_))
+        && right_operand_proven_small(ctx, right)
+}
 
+/// The cached concatenation of an admitted site, for its lowered operands.
+pub(crate) fn lower(ctx: &mut FnCtx<'_>, l_box: &str, r_box: &str) -> Result<String> {
     let site_id = ctx.ic_site_counter;
     ctx.ic_site_counter += 1;
     let table_name = concat_site_global_name(ctx, site_id);
@@ -241,14 +229,13 @@ pub(crate) fn try_lower_concat_site_cached(
 
     // ---- fill: gated value, slot empty (or value non-integral) ----
     ctx.current_block = fill_idx;
-    let fill_handle = str_operand_handle_tag_dispatched(ctx, left, l_box);
     let (fill_val, fill_end) = {
         let blk = ctx.block();
         let table_i64 = blk.ptrtoint(&table_ref, I64);
         let val = blk.call(
             DOUBLE,
             "js_string_concat_site_value",
-            &[(I64, &table_i64), (I64, &fill_handle), (DOUBLE, r_box)],
+            &[(I64, &table_i64), (DOUBLE, l_box), (DOUBLE, r_box)],
         );
         let end = blk.label.clone();
         blk.br(&merge_label);
@@ -257,13 +244,12 @@ pub(crate) fn try_lower_concat_site_cached(
 
     // ---- plain: value outside the table — the call this lane replaced ----
     ctx.current_block = plain_idx;
-    let plain_handle = str_operand_handle_tag_dispatched(ctx, left, l_box);
     let (plain_val, plain_end) = {
         let blk = ctx.block();
         let val = blk.call(
             DOUBLE,
-            "js_string_concat_value_box",
-            &[(I64, &plain_handle), (DOUBLE, r_box)],
+            "js_string_concat_box",
+            &[(DOUBLE, l_box), (DOUBLE, r_box)],
         );
         let end = blk.label.clone();
         blk.br(&merge_label);
@@ -271,14 +257,14 @@ pub(crate) fn try_lower_concat_site_cached(
     };
 
     ctx.current_block = merge_idx;
-    Ok(Some(ctx.block().phi(
+    Ok(ctx.block().phi(
         DOUBLE,
         &[
             (hit_val.as_str(), hit_end.as_str()),
             (fill_val.as_str(), fill_end.as_str()),
             (plain_val.as_str(), plain_end.as_str()),
         ],
-    )))
+    ))
 }
 
 /// Linkage of a per-site table: under the image build it is a named local

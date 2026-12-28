@@ -2,11 +2,9 @@
 //!
 //! `a + b` where both operands are at most five ASCII bytes in total is the
 //! hottest string shape in key and name building: `"abcdefgh".charAt(f) +
-//! String(r + 1)`, `from + to`, `uci + promotion`. The general pairwise path
-//! ([`super::concat::js_string_concat_box`]) unpacks each operand into a
-//! scratch buffer byte by byte, scans it for ASCII byte by byte, and packs the
-//! bytes back into an inline value: about 180 instructions for a result that
-//! is one `or` of two shifted payloads.
+//! String(r + 1)`, `from + to`, `uci + promotion`. The general path
+//! ([`super::concat_parts::js_string_concat_two`]) writes the text to memory
+//! and reads it back; the result here is one `or` of two shifted payloads.
 //!
 //! This arm builds the result from the operands' bits directly. It answers
 //! only where the general path would produce an inline result, and produces

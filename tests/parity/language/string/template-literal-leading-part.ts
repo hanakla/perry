@@ -4,7 +4,7 @@
 // empty `Expr::String("")` part — the leading quasi was the only one that
 // never got the "skip when empty" guard interior/trailing quasis already
 // had. That wasted classification slot survived all the way to
-// `js_string_concat_chain`, and for a single-substitution template
+// `js_string_concat_parts`, and for a single-substitution template
 // (`` `${x}` ``) it also defeated the >=3-part minimum for the n-way
 // concat-chain fold entirely, forcing the pairwise path to concatenate a
 // literal "" for nothing.

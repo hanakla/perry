@@ -6,16 +6,14 @@
 //! Limitations). `const s: string = (42 as any); s + 7` therefore selected the
 //! one-sided concat lowering and printed `"427"` where Node prints `49`.
 //!
-//! The one-sided arm is the one that cannot be repaired inside the runtime:
-//! codegen unboxes the string operand to a `StringHeader*` before the call, so
-//! `js_string_concat_value` never sees a tag to test. The fix hands it the
-//! NaN-box instead (`js_string_add_value` / `js_value_add_string`), which is
-//! why these tests assert on WHICH helper is emitted.
+//! A declared operand goes to `js_string_concat_box`, which reads the tags and
+//! picks the operator. A proven string goes to `js_string_concat_parts`, which
+//! only concatenates. So these tests assert on WHICH entry is emitted.
 //!
 //! Every test comes in a pair: the lie must be guarded, and the neighbouring
 //! shape that carries a real proof must NOT be — a fix that routed everything
-//! through the dynamic helper would pass the first half and fail the second,
-//! and would have cost `"item_" + i` its fused single-allocation concat.
+//! through the first entry would pass the first half and fail the second,
+//! and would have cost `"item_" + i` its concatenation without a test of the tags.
 
 use crate::{CompileOptions, compile_module};
 use perry_hir::types::Type;
@@ -184,15 +182,14 @@ fn declared_string_on_the_left_is_guarded() {
     // `function probe(s: string) { return s + 7; }`
     let ir = ir(vec![str_param()], add(Expr::LocalGet(1), Expr::Number(7.0)));
     assert!(
-        ir.contains("call double @js_string_add_value("),
+        ir.contains("call double @js_string_concat_box("),
         "a declared-only `string` operand must hand the NaN-box to the \
          tag-dispatching helper, or `s + 7` on a slot holding 42 prints \
          \"427\" instead of 49:\n{ir}"
     );
     assert!(
-        !ir.contains("call i64 @js_string_concat_value("),
-        "...and must NOT also emit the pre-unboxed fused concat, whose \
-         `StringHeader*` argument is exactly what loses the tag:\n{ir}"
+        !has_nway_fold(&ir),
+        "...and must NOT also emit the entry that only concatenates:\n{ir}"
     );
 }
 
@@ -201,12 +198,12 @@ fn declared_string_on_the_right_is_guarded() {
     // `function probe(s: string) { return 7 + s; }`
     let ir = ir(vec![str_param()], add(Expr::Number(7.0), Expr::LocalGet(1)));
     assert!(
-        ir.contains("call double @js_value_add_string("),
+        ir.contains("call double @js_string_concat_box("),
         "the mirrored operand order needs the mirrored guard:\n{ir}"
     );
     assert!(
-        !ir.contains("call i64 @js_value_concat_string("),
-        "the pre-unboxed fused concat must not survive alongside it:\n{ir}"
+        !has_nway_fold(&ir),
+        "the entry that only concatenates must not be there as well:\n{ir}"
     );
 }
 
@@ -220,14 +217,12 @@ fn a_string_literal_operand_keeps_the_fused_concat() {
         add(Expr::String("item_".to_string()), Expr::LocalGet(1)),
     );
     assert!(
-        ir.contains("call double @js_string_concat_value_box(")
-            || ir.contains("call double @js_string_concat_lit_value_box("),
-        "a proven string must keep the fused concat (the `_box` twin, which \
-         returns SSO for short results) — the guard is for claims, not for \
-         proofs:\n{ir}"
+        has_nway_fold(&ir),
+        "a proven string must go to the entry that only concatenates — the \
+         guard is for claims, not for proofs:\n{ir}"
     );
     assert!(
-        !ir.contains("call double @js_string_add_value("),
+        !ir.contains("call double @js_string_concat_box("),
         "and must pay no tag test at all:\n{ir}"
     );
 }
@@ -245,8 +240,7 @@ fn a_coerced_operand_keeps_the_fused_concat() {
         ),
     );
     assert!(
-        ir.contains("call double @js_string_concat_value_box(")
-            && !ir.contains("call double @js_string_add_value("),
+        has_nway_fold(&ir) && !ir.contains("call double @js_string_concat_box("),
         "`String(x)` constructs a string; it is not an annotation:\n{ir}"
     );
 }
@@ -275,7 +269,7 @@ fn a_string_method_on_a_proven_receiver_keeps_the_fused_concat() {
         ),
     );
     assert!(
-        !ir.contains("call double @js_string_add_value("),
+        !ir.contains("call double @js_string_concat_box("),
         "a string method on a string literal returns a string:\n{ir}"
     );
 }
@@ -307,7 +301,7 @@ fn a_string_method_name_on_an_unproven_receiver_is_guarded() {
         ),
     );
     assert!(
-        ir.contains("call double @js_string_add_value("),
+        ir.contains("call double @js_string_concat_box("),
         "`Array.prototype.slice` returns an array; the name proves nothing \
          about the receiver:\n{ir}"
     );
@@ -315,16 +309,15 @@ fn a_string_method_name_on_an_unproven_receiver_is_guarded() {
 
 // -------------------------------------------------------------- chain fold
 
-/// The N-way fold's runtime entry: the generic chain, or the literal-operand
-/// entry that carries literals as constant data (JST slice 3).
+/// The chain reaches the runtime as one concatenation.
 fn has_nway_fold(ir: &str) -> bool {
-    ir.contains("call i64 @js_string_concat_chain(")
-        || ir.contains("call i64 @js_string_concat_parts")
+    ir.contains("call double @js_string_concat_parts(")
+        || ir.contains("call double @js_string_concat_two(")
 }
 
 #[test]
 fn a_chain_whose_head_pair_is_all_declared_does_not_fold() {
-    // `s + t + "x"`. `js_string_concat_chain` formats EVERY part as a string,
+    // `s + t + "x"`. `js_string_concat_parts` formats EVERY part as a string,
     // so it reproduces the source tree only when `s + t` really concatenates.
     // With both holding numbers Node answers "141x"; the fold answers
     // "4299x".
@@ -336,8 +329,7 @@ fn a_chain_whose_head_pair_is_all_declared_does_not_fold() {
         ),
     );
     assert!(
-        !ir.contains("call i64 @js_string_concat_chain(")
-            && !ir.contains("call i64 @js_string_concat_parts"),
+        !has_nway_fold(&ir),
         "the head pair carries no proof, so the N-way fold is unsound \
          here:\n{ir}"
     );
@@ -380,7 +372,7 @@ fn a_chain_whose_second_part_is_proven_still_folds() {
 #[test]
 fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
     // `s = s + "[" + name + "]"` is the #8394 accumulator shape. Folding
-    // all four parts into `js_string_concat_chain` copies the growing `s`
+    // all four parts into `js_string_concat_parts` copies the growing `s`
     // prefix on every iteration. Building a three-part suffix first still
     // creates short-lived garbage; the append-chain lowering must hand all
     // four parts to one helper whose unique-owner path grows geometrically.
@@ -408,8 +400,7 @@ fn a_self_append_chain_fuses_the_accumulator_and_suffix() {
         "the growing prefix must reach the amortized append path:\n{ir}"
     );
     assert_eq!(
-        ir.matches("call i64 @js_string_concat_chain(").count()
-            + ir.matches("call i64 @js_string_concat_parts").count(),
+        ir.matches("@js_string_concat_parts(").count(),
         0,
         "the suffix must not be allocated before it is appended:\n{ir}"
     );
@@ -489,7 +480,7 @@ fn string_concat_method_fuses_four_arguments_into_one_chain_call() {
     );
 
     assert_eq!(
-        ir.matches("call i64 @js_string_concat_chain(").count(),
+        ir.matches("call double @js_string_concat_parts(").count(),
         1,
         "a four-argument String.concat should allocate one chain result:\n{ir}"
     );
@@ -786,8 +777,7 @@ fn two_numeric_operands_are_untouched() {
         add(Expr::LocalGet(1), Expr::LocalGet(2)),
     );
     assert!(
-        !ir.contains("call double @js_string_add_value(")
-            && !ir.contains("call double @js_value_add_string("),
+        !ir.contains("call double @js_string_concat_box(") && !has_nway_fold(&ir),
         "numeric `+` must not acquire a string guard:\n{ir}"
     );
 }
@@ -881,7 +871,7 @@ fn literal_parts_get_no_symbol_check_and_the_value_part_is_tested_inline() {
     // check each have exactly one site, for the one value part, and each sits
     // in a block reached only through the inline test of the live bits.
     let ir = literal_chain(Expr::LocalGet(1), vec![param(1, "n", Type::Number)]);
-    assert!(ir.contains("call i64 @js_string_concat_parts"), "{ir}");
+    assert!(ir.contains("call double @js_string_concat_parts("), "{ir}");
     assert_eq!(
         ir.matches("call void @js_add_throw_if_symbol(").count(),
         1,
@@ -903,14 +893,11 @@ fn literal_parts_get_no_symbol_check_and_the_value_part_is_tested_inline() {
         prim[0]
     );
     assert!(sym[0].contains("@js_add_throw_if_symbol("), "{}", sym[0]);
-    // The test is on the value's own bits: plain number, STRING_TAG, SSO tag.
+    // The test is on the value's own bits: the tags between the string tags,
+    // and the tag of a native handle.
     assert!(
-        ir.contains("9223372036854775807"),
-        "plain-number mask missing:\n{ir}"
-    );
-    assert!(
-        ir.contains(", 32767") && ir.contains(", 32761"),
-        "string/SSO tag tests missing:\n{ir}"
+        ir.contains(", 32762") && ir.contains(", 65529"),
+        "tag tests missing:\n{ir}"
     );
     // Literals travel as the address of their image-resident text + lengths.
     assert_eq!(
@@ -953,7 +940,7 @@ fn an_operand_that_cannot_be_a_symbol_carries_no_check_at_all() {
             Expr::String("z".to_string()),
         ),
     );
-    assert!(ir.contains("call i64 @js_string_concat_parts"), "{ir}");
+    assert!(ir.contains("call double @js_string_concat_parts("), "{ir}");
     assert_eq!(
         ir.matches("call void @js_add_throw_if_symbol(").count(),
         1,
@@ -990,16 +977,25 @@ fn the_symbol_and_conversion_calls_are_never_on_the_straight_line() {
 }
 
 #[test]
-fn string_of_a_declared_number_converts_before_the_chain_is_built() {
-    // An erased `number` annotation may hold an object, whose `toString` runs
-    // at the operand's place, or a Symbol, which `String()` accepts.
-    let ir = literal_chain(
-        Expr::StringCoerce(Box::new(Expr::LocalGet(1))),
-        vec![param(1, "n", Type::Number)],
-    );
-    assert_eq!(
-        ir.matches("call double @js_string_coerce_box(").count(),
-        1,
-        "{ir}"
-    );
+fn a_chain_operand_converts_on_a_cold_arm_and_keeps_a_number_as_it_is() {
+    // An erased `number` annotation may hold an object or a Symbol, so the
+    // conversion stays at the operand's place, behind the test of its bits.
+    for (coerced, helper) in [
+        (
+            Expr::StringCoerce(Box::new(Expr::LocalGet(1))),
+            "@js_string_coerce_box(",
+        ),
+        (
+            Expr::TemplateStringCoerce(Box::new(Expr::LocalGet(1))),
+            "@js_template_string_coerce_box(",
+        ),
+    ] {
+        let ir = literal_chain(coerced, vec![param(1, "n", Type::Number)]);
+        assert!(ir.contains("@js_string_concat_parts"), "{ir}");
+        assert_eq!(ir.matches(helper).count(), 1, "{ir}");
+        let arms = blocks_named(&ir, "cat.prim.call");
+        assert_eq!(arms.len(), 1, "{ir}");
+        assert!(arms[0].contains(helper), "{}", arms[0]);
+        assert!(!ir.contains("num2str."), "no text is built first:\n{ir}");
+    }
 }

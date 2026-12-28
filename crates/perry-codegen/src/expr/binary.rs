@@ -5,12 +5,11 @@
 //! `lower_expr`'s outer dispatch.
 
 use anyhow::Result;
-use perry_hir::types::Type as HirType;
 use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp};
 
 use crate::lower_string_concat::{
-    flatten_string_add_chain, lower_string_coerce_concat, lower_string_concat,
-    lower_string_concat_chain,
+    flatten_string_add_chain, is_literal_or_converted, lower_string_concat,
+    lower_string_concat_chain, lower_string_pair,
 };
 use crate::native_value::{
     BufferAccessMode, LoweredValue, MaterializationReason,
@@ -971,7 +970,7 @@ fn dynamic_add_leaf_windows(
 }
 
 /// May the flattened `p1 + p2 + … + pN` chain be handed to
-/// `js_string_concat_chain`, which formats EVERY part as a string? (#7837)
+/// `js_string_concat_parts`, which formats EVERY part as a string? (#7837)
 ///
 /// The fold reproduces the source tree `(((p1 + p2) + p3) …)` only when that
 /// tree really is all-concat. Exactly one node can fail that: `p1 + p2`. If
@@ -1618,27 +1617,27 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 // Use the stricter `is_definitely_string_expr` check for
                 // the string-concat fast path. A union type `string|number`
                 // that happens to contain a number at runtime would get
-                // misrouted through lower_string_coerce_concat, which
+                // misrouted through a string concatenation, which
                 // treats the operand as a string pointer (bitcast + mask)
                 // and reads garbage. The numeric Add path below handles
                 // narrowed-number unions correctly via js_number_coerce.
                 let l_is_str = crate::type_analysis::is_definitely_string_expr(ctx, left);
                 let r_is_str = crate::type_analysis::is_definitely_string_expr(ctx, right);
 
-                // N-way string concat fold (v0.5.771): when this is a
-                // chain of `a + b + c + ...` where every Add node has at
-                // least one statically-string operand, flatten the entire
-                // left-spine and emit a single `js_string_concat_chain`
-                // call. Saves N-1 intermediate StringHeader allocations
-                // per row in mixed-type CSV / log-line / template
-                // patterns. Only fires for chains of 3+ parts; smaller
-                // shapes go through the existing pairwise paths.
-                if l_is_str && r_is_str {
+                // A chain of three or more operands becomes one string at once.
+                // Each `+` in it has a proven string on one side.
+                if l_is_str || r_is_str {
                     if let Some(parts) = flatten_string_add_chain(ctx, left, right) {
                         if parts.len() >= 3 && chain_fold_is_sound(ctx, &parts) {
                             return lower_string_concat_chain(ctx, &parts);
                         }
                     }
+                }
+
+                // `k${value}`: the pair converts `value` and writes its text in
+                // one step.
+                if is_literal_or_converted(left) && is_literal_or_converted(right) {
+                    return lower_string_pair(ctx, left, right);
                 }
 
                 // The pairwise concat — and ONLY the pairwise concat — accepts a
@@ -1666,40 +1665,10 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     return super::facts_string::lower_concat(ctx, left, right);
                 }
                 if l_is_str || r_is_str {
-                    let other_known_primitive = if l_is_str {
-                        crate::type_analysis::is_numeric_expr(ctx, right)
-                            || is_bigint_expr(ctx, right)
-                            || is_bool_expr(ctx, right)
-                            || matches!(
-                                right.as_ref(),
-                                Expr::LocalGet(id)
-                                    if matches!(
-                                        ctx.local_type_hint(id),
-                                        Some(HirType::Number | HirType::Int32)
-                                    )
-                            )
-                    } else {
-                        crate::type_analysis::is_numeric_expr(ctx, left)
-                            || is_bigint_expr(ctx, left)
-                            || is_bool_expr(ctx, left)
-                            || matches!(
-                                left.as_ref(),
-                                Expr::LocalGet(id)
-                                    if matches!(
-                                        ctx.local_type_hint(id),
-                                        Some(HirType::Number | HirType::Int32)
-                                    )
-                            )
-                    };
-                    if other_known_primitive {
-                        return lower_string_coerce_concat(ctx, left, right, l_is_str, r_is_str);
+                    if chain_fold_is_sound(ctx, &[left, right]) {
+                        return lower_string_pair(ctx, left, right);
                     }
-                    return lower_rooted_dynamic_binary(
-                        ctx,
-                        "js_dynamic_string_or_number_add",
-                        left,
-                        right,
-                    );
+                    return lower_rooted_dynamic_binary(ctx, "js_string_concat_box", left, right);
                 }
                 if is_bigint_expr(ctx, left) && is_bigint_expr(ctx, right) {
                     if let Some(value) = try_lower_small_bigint_literal_binary(

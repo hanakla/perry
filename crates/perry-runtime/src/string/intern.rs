@@ -1056,64 +1056,6 @@ unsafe fn intern_content_equals(
         == std::slice::from_raw_parts(data_b, byte_len as usize)
 }
 
-/// Compute FNV-1a hash incrementally over concatenated content a||b
-/// without allocating the result. Caller guarantees both pointers are
-/// valid when their respective lengths are >0.
-#[inline(always)]
-pub(crate) unsafe fn fnv1a_concat(
-    a: *const StringHeader,
-    a_len: u32,
-    b: *const StringHeader,
-    b_len: u32,
-) -> u64 {
-    let mut h: u64 = 0xcbf29ce484222325;
-    if a_len > 0 {
-        let data = (a as *const u8).add(std::mem::size_of::<StringHeader>());
-        for i in 0..a_len as usize {
-            h ^= *data.add(i) as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-    }
-    if b_len > 0 {
-        let data = (b as *const u8).add(std::mem::size_of::<StringHeader>());
-        for i in 0..b_len as usize {
-            h ^= *data.add(i) as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-    }
-    h
-}
-
-/// Check if concat(a, b) matches the content of an existing interned string.
-/// Caller guarantees pointers are valid when their respective lengths are >0.
-#[inline(always)]
-pub(crate) unsafe fn concat_content_matches(
-    a: *const StringHeader,
-    a_len: u32,
-    b: *const StringHeader,
-    b_len: u32,
-    existing: *const StringHeader,
-) -> bool {
-    let ex_data = (existing as *const u8).add(std::mem::size_of::<StringHeader>());
-    if a_len > 0 {
-        let a_data = (a as *const u8).add(std::mem::size_of::<StringHeader>());
-        if std::slice::from_raw_parts(a_data, a_len as usize)
-            != std::slice::from_raw_parts(ex_data, a_len as usize)
-        {
-            return false;
-        }
-    }
-    if b_len > 0 {
-        let b_data = (b as *const u8).add(std::mem::size_of::<StringHeader>());
-        if std::slice::from_raw_parts(b_data, b_len as usize)
-            != std::slice::from_raw_parts(ex_data.add(a_len as usize), b_len as usize)
-        {
-            return false;
-        }
-    }
-    true
-}
-
 /// #11507: the table is zero-allocated rather than filled, so a thread's first
 /// view of it must be an empty slot everywhere.
 #[cfg(test)]

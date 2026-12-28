@@ -508,8 +508,8 @@ pub(crate) fn get_iterator_or_throw(val_f64: f64, missing: fn(f64) -> !) -> f64 
 /// `hint`: 0 = default, 1 = number, 2 = string.
 ///
 /// Used by `js_number_coerce` (unary `+`, binary `+` numeric coercion),
-/// `js_jsvalue_to_string` (template literals, String(x)), and the
-/// lower_string_coerce_concat path.
+/// `js_jsvalue_to_string` (template literals, String(x)), and string
+/// concatenation.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_to_primitive(value: f64, hint: i32) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();

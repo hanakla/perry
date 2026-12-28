@@ -53,8 +53,9 @@ const PAYLOAD_MASK: u64 = 0x0000_00FF_FFFF_FFFF;
 /// `SHORT_STRING_MAX_LEN`.
 const MAX_LEN: u64 = 5;
 /// Bits that must be clear in `value ^ SHORT_STRING_TAG` for an inline ASCII
-/// string: the 16 tag bits and the high bit of each payload byte.
-const NOT_INLINE_ASCII: u64 = 0xFFFF_0080_8080_8080;
+/// string: the 16 tag bits, the bit of a growing string, and the high bit of
+/// each payload byte.
+const NOT_INLINE_ASCII: u64 = 0xFFFF_8080_8080_8080;
 
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -240,14 +241,26 @@ pub(crate) fn emit_digit_arm(ctx: &mut FnCtx<'_>, v: &str, else_label: &str) -> 
     (blk.bitcast_i64_to_double(&bits), digit_idx)
 }
 
+/// `a + b` of two values the caller lowers as a string concatenation, with
+/// `js_string_concat_box` for a pair that is not joined at the site.
+pub(crate) fn emit_concat_box_pair(ctx: &mut FnCtx<'_>, a: &str, b: &str) -> String {
+    emit_concat_pair(ctx, a, b, |ctx| {
+        ctx.block()
+            .call(DOUBLE, "js_string_concat_box", &[(DOUBLE, a), (DOUBLE, b)])
+    })
+}
+
 /// `a + b` of two values the caller lowers as a string concatenation: the
 /// inline result when both are inline ASCII strings of at most five bytes
-/// together, `js_string_concat_box(a, b)` otherwise (module docs).
-pub(crate) fn emit_concat_pair(ctx: &mut FnCtx<'_>, a: &str, b: &str) -> String {
+/// together, `call()` otherwise (module docs).
+pub(crate) fn emit_concat_pair(
+    ctx: &mut FnCtx<'_>,
+    a: &str,
+    b: &str,
+    call: impl FnOnce(&mut FnCtx<'_>) -> String,
+) -> String {
     if !enabled() {
-        return ctx
-            .block()
-            .call(DOUBLE, "js_string_concat_box", &[(DOUBLE, a), (DOUBLE, b)]);
+        return call(ctx);
     }
     super::note_site("small-string concat-pair");
     let inline_idx = ctx.new_block("strcat.inline");
@@ -296,9 +309,7 @@ pub(crate) fn emit_concat_pair(ctx: &mut FnCtx<'_>, a: &str, b: &str) -> String 
     };
 
     ctx.current_block = call_idx;
-    let called = ctx
-        .block()
-        .call(DOUBLE, "js_string_concat_box", &[(DOUBLE, a), (DOUBLE, b)]);
+    let called = call(ctx);
     let call_end = ctx.block().label.clone();
     ctx.block().br(&merge_label);
 

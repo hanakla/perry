@@ -18,11 +18,7 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     );
     module.declare_function("js_string_suffix_char_code_at", DOUBLE, &[DOUBLE, I64, I32]);
     module.declare_function("js_string_concat", I64, &[I64, I64]);
-    // SSO-aware concat: NaN-boxed f64 in, NaN-boxed f64 out. Avoids
-    // the `js_get_string_pointer_unified`-driven SSO materialization
-    // that the legacy `js_string_concat` ABI forced on every concat
-    // with at least one SSO operand. For the SSO+SSO=SSO sub-case
-    // also avoids the result heap allocation.
+    // `+` with a string on one side, both operands as they are.
     module.declare_function("js_string_concat_box", DOUBLE, &[DOUBLE, DOUBLE]);
     // Dynamic string coercion: takes any NaN-boxed JSValue and returns a
     // raw string handle (`crates/perry-runtime/src/value.rs:813`).
@@ -35,43 +31,16 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     // toString) — used by RegExp exec/test arg + constructor coercion.
     module.declare_function("js_jsvalue_to_string_coerce", I64, &[DOUBLE]);
 
-    // Fused string+value concat (issue #58): collapses js_jsvalue_to_string +
-    // js_string_concat into a single allocation for number operands.
-    // `js_string_concat_value(prefix_handle, value_f64) -> handle`
-    // `js_value_concat_string(value_f64, suffix_handle) -> handle`
-    module.declare_function("js_string_concat_value", I64, &[I64, DOUBLE]);
-    module.declare_function("js_string_concat_site_value", DOUBLE, &[I64, I64, DOUBLE]);
-    module.declare_function("js_value_concat_string", I64, &[DOUBLE, I64]);
-    // NaN-box-returning twin: SSO immediate for ≤5-ASCII-byte results, so
-    // `"k" + i` computed keys get content-stable bits (dyn-IC/stub hits)
-    // and skip the per-iteration allocation entirely.
-    module.declare_function("js_string_concat_value_box", DOUBLE, &[I64, DOUBLE]);
-
-    // #7837: the same two fused concats, but with the STRING side passed
-    // NaN-boxed instead of pre-unboxed, so the helper can tell a real string
-    // from a `let s: string` that holds a number and pick the spec's operator.
-    // `js_string_add_value(l_box, r_box) -> box`  (string believed on the left)
-    // `js_value_add_string(l_box, r_box) -> box`  (string believed on the right)
-    module.declare_function("js_string_add_value", DOUBLE, &[DOUBLE, DOUBLE]);
-    module.declare_function("js_value_add_string", DOUBLE, &[DOUBLE, DOUBLE]);
-
-    // N-way string concat (v0.5.769): collapses a left-spine of pairwise
-    // string-typed Add nodes (`a + b + c + ...`) into a single allocation.
-    // First arg is a stack-allocated array of N NaN-boxed `f64` values;
-    // second arg is the count. Returns a raw string handle.
-    // (`crates/perry-runtime/src/string.rs::js_string_concat_chain`)
-    module.declare_function("js_string_concat_chain", I64, &[I64, I32]);
-    // Literal operands as constant data (`string/concat_parts.rs`).
-    module.declare_function("js_string_concat_parts", I64, &[I64, I32]);
-    // The same operation for a part count the compiler knows (2..=5).
-    for n in 2..=5 {
-        module.declare_function(&format!("js_string_concat_parts_{n}"), I64, &[I64]);
-    }
     module.declare_function(
-        "js_string_concat_lit_value_box",
+        "js_string_concat_site_value",
         DOUBLE,
-        &[I64, I64, DOUBLE],
+        &[I64, DOUBLE, DOUBLE],
     );
+
+    // Any number of operands (`string/concat_parts.rs`): a stack array of
+    // operand slots and their count.
+    module.declare_function("js_string_concat_parts", DOUBLE, &[I64, I32]);
+    module.declare_function("js_string_concat_two", DOUBLE, &[I64, I64, I64, I64]);
     module.declare_function("js_to_primitive_default_for_add", DOUBLE, &[DOUBLE]);
     module.declare_function("js_add_throw_if_symbol", VOID, &[DOUBLE]);
     // Self-append variant of the N-way chain. The first part is the binding's

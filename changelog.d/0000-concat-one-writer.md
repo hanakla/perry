@@ -1,0 +1,1 @@
+Template literals and string `+` build their text faster. A number, also one whose type the compiler cannot prove, is written straight into the result, a result of at most five ASCII characters takes no heap storage, and one path serves every number of operands.

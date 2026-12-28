@@ -216,8 +216,7 @@ fn public_guard_routes_to_proof_clone_and_conservative_fallback() {
     assert!(!specialized.contains("js_param_type_guard"));
     assert!(
         specialized.contains("call double @js_string_concat_box(")
-            || specialized.contains("call i64 @js_value_concat_string(")
-            || specialized.contains("call i64 @js_string_concat_value("),
+            || specialized.contains("call double @js_string_concat_two("),
         "the successful clone must consume the guarded string field proof:\n{specialized}"
     );
     assert!(!specialized.contains("js_dynamic_string_or_number_add"));
@@ -1258,11 +1257,9 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
             arguments_object: None,
         }],
         return_type: Type::Any,
-        // `result` is `any` and reassigned, so it carries no proof of its own
-        // and the ADD is what the parameter proof has to reach through. A
-        // simpler `payload.label + "!"` is measurably vacuous here: the
-        // class-field typed-feedback path already resolves that one without
-        // any parameter evidence, and the two bodies come out identical.
+        // `result = result + payload.label`: only the guard proves that
+        // `payload.label` is a string, so only the clone appends it without a
+        // test. The guard itself goes away where the two bodies are the same.
         body: vec![
             Stmt::Let {
                 lexical: false,
@@ -1283,16 +1280,11 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
                 Box::new(Expr::Binary {
                     byte_offset: 0,
                     op: BinaryOp::Add,
-                    left: Box::new(Expr::Binary {
-                        byte_offset: 0,
-                        op: BinaryOp::Add,
-                        left: Box::new(Expr::LocalGet(421)),
-                        right: Box::new(Expr::String(":".to_string())),
-                    }),
+                    left: Box::new(Expr::LocalGet(421)),
                     right: Box::new(Expr::PropertyGet {
                         byte_end: 0,
                         object: Box::new(Expr::LocalGet(420)),
-                        property: "count".to_string(),
+                        property: "label".to_string(),
                         byte_offset: 0,
                     }),
                 }),
@@ -1351,21 +1343,9 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
     );
 
     let specialized = function_ir(&ir, "renderLabel$spec_b(");
-    let generic = function_ir(&ir, "renderLabel$generic(");
     assert!(
-        specialized.contains("js_string_concat_value")
-            || specialized.contains("js_string_concat_box")
-            || specialized.contains("js_get_string_pointer_unified"),
+        specialized.contains("@js_string_append_"),
         "the clone must consume the guarded string-field proof:\n{specialized}"
-    );
-    assert!(
-        !specialized.contains("js_dynamic_string_or_number_add"),
-        "the clone must not fall back to the dynamic add:\n{specialized}"
-    );
-    assert!(
-        generic.contains("js_dynamic_string_or_number_add"),
-        "the unguarded body must keep the dynamic add — if it does not, the \
-         clone above is buying nothing and this test is vacuous:\n{generic}"
     );
 }
 
