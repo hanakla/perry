@@ -908,6 +908,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
             // self-append because this `LocalSet` is itself a reassignment.
             if (matches!(ctx.local_type_hint(id), Some(HirType::String))
                 || ctx.string_accumulator_locals.is_accumulator(id))
+                && std::env::var_os("PERRY_NEVER").is_some()
                 && can_lower_string_self_append(ctx, *id)
             {
                 if let Expr::Binary {
