@@ -1244,8 +1244,8 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
             arguments_object: None,
         }],
         return_type: Type::Any,
-        // `result = payload.count + payload.count`: a declared number proves
-        // nothing in the unguarded body, so there the operator is picked at
+        // `result = result + payload.count`: only the guarded `payload.label`
+        // makes `result` a string, so the unguarded body picks the operator at
         // run time.
         body: vec![
             Stmt::Let {
@@ -1267,12 +1267,7 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
                 Box::new(Expr::Binary {
                     byte_offset: 0,
                     op: BinaryOp::Add,
-                    left: Box::new(Expr::PropertyGet {
-                        byte_end: 0,
-                        object: Box::new(Expr::LocalGet(420)),
-                        property: "count".to_string(),
-                        byte_offset: 0,
-                    }),
+                    left: Box::new(Expr::LocalGet(421)),
                     right: Box::new(Expr::PropertyGet {
                         byte_end: 0,
                         object: Box::new(Expr::LocalGet(420)),
@@ -1337,8 +1332,8 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
     let specialized = function_ir(&ir, "renderLabel$spec_b(");
     let generic = function_ir(&ir, "renderLabel$generic(");
     assert!(
-        specialized.contains(" fadd "),
-        "the clone must consume the guarded number-field proof:\n{specialized}"
+        specialized.contains("js_string_concat_box"),
+        "the clone must consume the guarded string-field proof:\n{specialized}"
     );
     assert!(
         !specialized.contains("js_dynamic_string_or_number_add"),

@@ -354,7 +354,8 @@ pub(super) unsafe fn write_operands(
 /// The text as an inline string, when it is ASCII and fits.
 ///
 /// # Safety
-/// `text` is what `written` describes.
+/// `text` is what `written` describes, in at least `SHORT_STRING_MAX_LEN`
+/// readable bytes.
 #[inline(always)]
 unsafe fn inline_string(text: *const u8, written: &Written) -> Option<f64> {
     let len = written.len;
@@ -362,11 +363,13 @@ unsafe fn inline_string(text: *const u8, written: &Written) -> Option<f64> {
         return None;
     }
     // Byte by byte: a word load would wait for the short stores that have just
-    // written the text.
+    // written the text. Always five, and then a mask: the length varies too much
+    // for a branch.
     let mut bytes = 0u64;
-    for i in 0..len {
+    for i in 0..SHORT_STRING_MAX_LEN {
         bytes |= u64::from(*text.add(i)) << (i * 8);
     }
+    bytes &= (1 << (len * 8)) - 1;
     (bytes & HIGH_BITS == 0).then(|| {
         f64::from_bits(SHORT_STRING_TAG | ((len as u64) << SHORT_STRING_LEN_SHIFT) | bytes)
     })
