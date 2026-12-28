@@ -1468,9 +1468,9 @@ fn canonical_str_local_keeps_shadow_binding_and_tag_dispatched_ops() {
         }
         panic!("expected a '{prefix}…:' block definition in:\n{fn_ir}");
     }
-    let heap_arm_start = block_def_offset(fn_ir, "strapp.append");
+    let heap_arm_start = block_def_offset(fn_ir, "strapp.call");
     let heap_arm_end =
-        heap_arm_start + block_def_offset(&fn_ir[heap_arm_start + 1..], "strapp.other") + 1;
+        heap_arm_start + block_def_offset(&fn_ir[heap_arm_start + 1..], "strapp.done") + 1;
     let heap_arm = &fn_ir[heap_arm_start..heap_arm_end];
     assert!(
         heap_arm.contains("call double @js_string_append_chain"),
@@ -1515,7 +1515,7 @@ fn declared_string_self_append_keeps_dynamic_lie_arm() {
         "a real heap-string destination must retain the in-place append arm:\n{fn_ir}"
     );
     assert!(
-        fn_ir.contains("call double @js_dynamic_string_or_number_add"),
+        fn_ir.contains("call double @js_string_concat_box"),
         "a non-string destination must use the actual runtime `+` operator:\n{fn_ir}"
     );
 }

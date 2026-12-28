@@ -818,9 +818,8 @@ fn init_ir_slices_only_the_function_under_test() {
     );
 }
 
-/// The store of an ASCII source literal into its operand slot.
-const LITERAL_OPERAND: &str =
-    "store i64 ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_";
+/// An ASCII source literal as the left operand.
+const LITERAL_OPERAND: &str = "@js_string_concat_two(i64 ptrtoint (ptr getelementptr (i8, ptr getelementptr (i8, ptr @perry_image_literal_";
 
 /// `"acc:" + <allocating numeric>` — the reported shape.
 ///
