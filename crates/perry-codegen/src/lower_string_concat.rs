@@ -16,6 +16,7 @@ pub(crate) mod concat_operand;
 
 use anyhow::{Result, anyhow, bail};
 use perry_hir::Expr;
+use perry_hir::types::Type as HirType;
 
 use crate::block::LlBlock;
 use crate::expr::{
@@ -981,16 +982,12 @@ fn chain_part_cannot_be_symbol(ctx: &FnCtx<'_>, part: &Expr, literal: bool) -> b
         || crate::expr::expr_produces_non_pointer_bits_by_construction(ctx, part)
 }
 
-/// A string literal, or a `ToString` of a value that is not known to be a
-/// number: the text of a small number is built at the site.
-pub(crate) fn is_literal_or_converted(ctx: &FnCtx<'_>, e: &Expr) -> bool {
-    match e {
-        Expr::String(_) => true,
-        Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner) => {
-            !crate::type_analysis::is_numeric_expr(ctx, inner)
-        }
-        _ => false,
-    }
+/// A string literal or a `ToString`.
+pub(crate) fn is_literal_or_converted(e: &Expr) -> bool {
+    matches!(
+        e,
+        Expr::String(_) | Expr::StringCoerce(_) | Expr::TemplateStringCoerce(_)
+    )
 }
 
 /// `add`, which is `left + right` where one side is proven to be a string.
@@ -1129,7 +1126,7 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, chain: &[ChainPart<'_>]) -> Result<Str
                     ),
                 });
             }
-            Ok(emit_chain_result(ctx, parts, &lowered))
+            emit_chain_result(ctx, parts, &lowered)
         });
     }
 
@@ -1151,34 +1148,80 @@ fn lower_chain_parts(ctx: &mut FnCtx<'_>, chain: &[ChainPart<'_>]) -> Result<Str
                 None => ConcatPartArg::Value(value.clone()),
             })
             .collect();
-        Ok(emit_chain_result(ctx, parts, &args))
+        emit_chain_result(ctx, parts, &args)
     })
 }
 
 /// The concatenation of `args`, the converted values of `parts`. Two inline
 /// strings of at most five bytes together are joined here.
-fn emit_chain_result(ctx: &mut FnCtx<'_>, parts: &[&Expr], args: &[ConcatPartArg]) -> String {
-    use crate::expr::short_string::{canonical_literal, emit_concat_pair};
-    let inline = |part: &Expr, arg: &ConcatPartArg| match (part, arg) {
-        (Expr::String(text), _) => canonical_literal(text),
-        (Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner), _)
-            if crate::type_analysis::is_numeric_expr(ctx, inner) =>
-        {
-            None
-        }
-        (_, ConcatPartArg::Value(value)) if !crate::type_analysis::is_numeric_expr(ctx, part) => {
-            Some(value.clone())
-        }
-        _ => None,
-    };
+fn emit_chain_result(
+    ctx: &mut FnCtx<'_>,
+    parts: &[&Expr],
+    args: &[ConcatPartArg],
+) -> Result<String> {
     if let ([left, right], [a, b]) = (parts, args) {
-        if let (Some(left), Some(right)) = (inline(left, a), inline(right, b)) {
-            return emit_concat_pair(ctx, &left, &right, |ctx| {
-                emit_string_concat_parts(ctx, args)
-            });
+        if may_join_inline(ctx, left, right) && may_join_inline(ctx, right, left) {
+            let left = emit_inline_text(ctx, left, a)?;
+            let right = emit_inline_text(ctx, right, b)?;
+            return Ok(crate::expr::short_string::emit_concat_pair(
+                ctx,
+                &left,
+                &right,
+                |ctx| emit_string_concat_parts(ctx, args),
+            ));
         }
     }
-    emit_string_concat_parts(ctx, args)
+    Ok(emit_string_concat_parts(ctx, args))
+}
+
+/// The operand of a `ToString`, or `part` itself.
+fn converted_operand(part: &Expr) -> &Expr {
+    match part {
+        Expr::StringCoerce(inner) | Expr::TemplateStringCoerce(inner) => inner,
+        _ => part,
+    }
+}
+
+/// Whether the types say that `part` is a number or the text of one. An
+/// annotation is enough: the emitted code tests the value.
+fn is_number_operand(ctx: &FnCtx<'_>, part: &Expr) -> bool {
+    let operand = converted_operand(part);
+    crate::type_analysis::is_numeric_expr(ctx, operand)
+        || matches!(
+            crate::type_analysis::static_type_of(ctx, operand),
+            Some(HirType::Number)
+        )
+}
+
+/// Whether `part` next to `other` often makes an inline string. The digits of
+/// a number are worth their code only next to a literal that leaves them room.
+fn may_join_inline(ctx: &FnCtx<'_>, part: &Expr, other: &Expr) -> bool {
+    match part {
+        Expr::String(text) => crate::expr::short_string::canonical_literal(text).is_some(),
+        _ if is_number_operand(ctx, part) => {
+            matches!(other, Expr::String(text) if text.len() <= 2)
+        }
+        _ => true,
+    }
+}
+
+/// The value of `part` for `emit_concat_pair`: an inline string where that is
+/// known or cheap to make, and the operand as it is otherwise.
+fn emit_inline_text(ctx: &mut FnCtx<'_>, part: &Expr, arg: &ConcatPartArg) -> Result<String> {
+    let value = match (part, arg) {
+        (_, ConcatPartArg::Value(value)) => value,
+        (Expr::String(text), _) => {
+            return crate::expr::short_string::canonical_literal(text)
+                .ok_or_else(|| anyhow!("string concatenation: the literal is not inline"));
+        }
+        _ => bail!("string concatenation: a literal operand without its text"),
+    };
+    if !is_number_operand(ctx, part) {
+        return Ok(value.clone());
+    }
+    crate::expr::number_to_string_inline::emit_number_to_string_inline(ctx, value, |_| {
+        Ok(value.clone())
+    })
 }
 
 /// The two words of an operand: `{bits, -1}` for a value and

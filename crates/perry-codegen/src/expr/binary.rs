@@ -1615,7 +1615,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
 
                 // `k${value}`: the pair converts `value` and writes its text in
                 // one step.
-                if is_literal_or_converted(ctx, left) && is_literal_or_converted(ctx, right) {
+                if is_literal_or_converted(left) && is_literal_or_converted(right) {
                     return lower_string_pair(ctx, expr, left, right);
                 }
 
