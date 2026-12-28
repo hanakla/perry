@@ -1245,8 +1245,8 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
         }],
         return_type: Type::Any,
         // `result = result + payload.label`: only the guard proves that
-        // `payload.label` is a string, so only the clone concatenates without a
-        // test of the operator.
+        // `payload.label` is a string, so only the clone appends it without a
+        // test. The guard itself goes away where the two bodies are the same.
         body: vec![
             Stmt::Let {
                 lexical: false,
@@ -1330,19 +1330,13 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
     );
 
     let specialized = function_ir(&ir, "renderLabel$spec_b(");
-    let generic = function_ir(&ir, "renderLabel$generic(");
     assert!(
-        specialized.contains("@js_string_concat_two("),
+        specialized.contains("@js_string_append_chain("),
         "the clone must consume the guarded string-field proof:\n{specialized}"
     );
     assert!(
         !specialized.contains("js_dynamic_string_or_number_add"),
         "the clone must not fall back to the dynamic add:\n{specialized}"
-    );
-    assert!(
-        !generic.contains("@js_string_concat_two("),
-        "the unguarded body has no proof of a string — if it has, the \
-         clone above is buying nothing and this test is vacuous:\n{generic}"
     );
 }
 

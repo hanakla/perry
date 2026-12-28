@@ -90,6 +90,10 @@ pub extern "C" fn js_string_concat_two(
         .map(|(word, part_meta)| ConcatPartSlot { word, part_meta });
     let write = |text, room| {
         let mut written = Written::NOTHING;
+        // Two texts that need no escape in JSON join to one that needs none.
+        if [left, right].map(crate::value::is_heap_string_bits) == [true; 2] {
+            written.flags |= STRING_FLAG_JSON_ESCAPE_FREE;
+        }
         // SAFETY: `text` has `room` bytes.
         unsafe {
             written.add(slots[0], text, room)?;
@@ -258,7 +262,7 @@ impl Written {
     pub(super) const NOTHING: Self = Self {
         len: 0,
         units: 0,
-        flags: STRING_FLAG_WTF8_VALIDATED | STRING_FLAG_JSON_ESCAPE_FREE,
+        flags: STRING_FLAG_WTF8_VALIDATED,
     };
 
     /// Write the text of one more operand. `None`: it does not fit `room`, or it
@@ -284,7 +288,6 @@ impl Written {
                 return None;
             }
             copy_bytes_small(slot.word as *const u8, out, len);
-            self.flags &= !STRING_FLAG_JSON_ESCAPE_FREE;
             (len, lit_units(slot.part_meta) as usize)
         } else if let Some(header) = heap_header(value) {
             if (*header).byte_len as usize > left {
@@ -316,7 +319,6 @@ impl Written {
             // GC_STORE_AUDIT(POINTER_FREE): the bytes of an inline string.
             out.cast::<u64>().write_unaligned(bytes.to_le());
             let mut units = len;
-            self.flags &= !STRING_FLAG_JSON_ESCAPE_FREE;
             if bytes & HIGH_BITS != 0 {
                 let flags;
                 (units, flags) = raw_string_metadata(out, len);

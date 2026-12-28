@@ -1583,11 +1583,7 @@ fn boxed_number_concat_matches_heap_builder_at_inline_boundary() {
             let digits = js_format_f64(value);
             let expected_bytes = [bytes, digits.as_bytes()].concat();
             let expected_units = unsafe { (*prefix).utf16_len } + digits.len() as u32;
-            let expected_flags = if bytes.is_empty() {
-                STRING_FLAG_WTF8_VALIDATED | STRING_FLAG_JSON_ESCAPE_FREE
-            } else {
-                unsafe { (*prefix).flags }
-            };
+            let expected_flags = unsafe { (*prefix).flags };
             let head = root.get_raw_const_ptr::<StringHeader>() as i64;
             let actual = js_string_concat_box(crate::value::js_nanbox_string(head), value);
             let inline = crate::value::JSValue::from_bits(actual.to_bits()).is_short_string();
