@@ -7,7 +7,7 @@
 use super::concat::{canonicalize_surrogate_pairs, copy_bytes_small};
 use super::concat_boundary::canonicalize_concat_boundary;
 use super::concat_parts::{
-    ConcatPartSlot, FITS, MAX_PARTS, RootedTexts, Written, checked_length, finish,
+    ConcatPartSlot, FITS, MAX_PARTS, RootedTexts, Written, checked_length, finish, heap_header,
     js_string_concat_parts, lit_blen, word_text, write_operands,
 };
 use super::*;
@@ -28,13 +28,11 @@ pub extern "C" fn js_string_append_chain(parts: *const ConcatPartSlot, n: i32) -
 /// frame.
 #[inline(never)]
 fn append_general(slots: &[ConcatPartSlot]) -> f64 {
-    let first = JSValue::from_bits(slots[0].word);
+    let first = heap_header(JSValue::from_bits(slots[0].word));
     // An empty string is not worth a reserve: most stay short. A value of
     // another kind is behind a wrong annotation.
-    if !first.is_string()
-        || !is_valid_string_ptr(first.as_string_ptr())
-        || unsafe { (*first.as_string_ptr()).byte_len } == 0
-    {
+    // SAFETY: a valid heap string.
+    if first.is_none_or(|first| unsafe { (*first).byte_len } == 0) {
         return only_text(slots)
             .unwrap_or_else(|| js_string_concat_parts(slots.as_ptr(), slots.len() as i32));
     }
@@ -47,14 +45,8 @@ fn append_short_text(slots: &[ConcatPartSlot]) -> Option<f64> {
     let [dest, text] = slots else {
         return None;
     };
-    let [dest, text] = [dest, text].map(|slot| JSValue::from_bits(slot.word));
-    if !dest.is_string() || !text.is_string() {
-        return None;
-    }
-    let (dest, source) = (dest.as_string_ptr().cast_mut(), text.as_string_ptr());
-    if !is_valid_string_ptr(dest) || !is_valid_string_ptr(source) {
-        return None;
-    }
+    let dest = heap_header(JSValue::from_bits(dest.word))?.cast_mut();
+    let source = heap_header(JSValue::from_bits(text.word))?;
     // SAFETY: both are valid heap strings.
     let joined = unsafe {
         let (free, room) = free_text(dest)?;
@@ -81,10 +73,11 @@ fn only_text(slots: &[ConcatPartSlot]) -> Option<f64> {
         return None;
     };
     let [empty, text] = [first, second].map(|slot| JSValue::from_bits(slot.word));
-    let owned = text.is_string() && unsafe { (*text.as_string_ptr()).refcount } == 1;
+    // SAFETY: valid heap strings, here and below.
+    let owned = heap_header(text).is_some_and(|text| unsafe { (*text).refcount } == 1);
     let is_text = !second.is_literal() && text.is_any_string() && !owned;
-    let is_empty = if empty.is_string() {
-        (unsafe { (*empty.as_string_ptr()).byte_len }) == 0
+    let is_empty = if let Some(empty) = heap_header(empty) {
+        (unsafe { (*empty).byte_len }) == 0
     } else {
         empty.is_short_string() && empty.short_string_len() == 0
     };
@@ -98,7 +91,7 @@ fn only_text(slots: &[ConcatPartSlot]) -> Option<f64> {
 /// that are written, and its header changes last.
 #[inline(always)]
 fn append_in_place(slots: &[ConcatPartSlot]) -> Option<f64> {
-    let dest = JSValue::from_bits(slots[0].word).as_string_ptr() as *mut StringHeader;
+    let dest = heap_header(JSValue::from_bits(slots[0].word))?.cast_mut();
     // SAFETY: `dest` is a valid heap string.
     let joined = unsafe {
         let (text, room) = free_text(dest)?;
@@ -155,9 +148,9 @@ fn text_room(operand: ConcatPartSlot) -> Option<usize> {
         return Some(lit_blen(operand.part_meta) as usize);
     }
     let value = JSValue::from_bits(operand.word);
-    if value.is_string() {
-        let header = value.as_string_ptr();
-        return is_valid_string_ptr(header).then(|| unsafe { (*header).byte_len } as usize);
+    if let Some(header) = heap_header(value) {
+        // SAFETY: a valid heap string.
+        return Some(unsafe { (*header).byte_len } as usize);
     }
     if value.is_number() {
         return Some(32);

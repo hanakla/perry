@@ -71,7 +71,9 @@ pub extern "C" fn js_string_concat_parts(parts: *const ConcatPartSlot, n: i32) -
     debug_assert!((0..=MAX_PARTS as i32).contains(&n));
     // SAFETY: codegen passes `n` initialized slots.
     let slots = unsafe { std::slice::from_raw_parts(parts, n as usize) };
-    concat_in_open_block(slots).unwrap_or_else(|| concat_collecting(slots))
+    super::growing::switched(
+        concat_in_open_block(slots).unwrap_or_else(|| concat_collecting(slots)),
+    )
 }
 
 /// [`js_string_concat_parts`] for two values.
@@ -88,6 +90,15 @@ pub(super) fn concat_values(values: &[f64]) -> f64 {
         *slot = ConcatPartSlot::value(*value);
     }
     js_string_concat_parts(slots.as_ptr(), values.len() as i32)
+}
+
+/// The header of a heap string. `None` for a growing string too: a header of
+/// one can allocate, and the writer holds the free end of the block.
+#[inline(always)]
+pub(super) fn heap_header(value: JSValue) -> Option<*const StringHeader> {
+    let header = (value.bits() & crate::value::POINTER_MASK) as *const StringHeader;
+    (crate::value::is_heap_string_bits(value.bits()) && is_valid_string_ptr(header))
+        .then_some(header)
 }
 
 /// The text of `undefined`, `null` and the booleans.
@@ -256,9 +267,8 @@ impl Written {
             }
             copy_bytes_small(slot.word as *const u8, out, len);
             (len, lit_units(slot.part_meta) as usize)
-        } else if value.is_string() {
-            let header = value.as_string_ptr();
-            if !is_valid_string_ptr(header) || (*header).byte_len as usize > left {
+        } else if let Some(header) = heap_header(value) {
+            if (*header).byte_len as usize > left {
                 return None;
             }
             let len = (*header).byte_len as usize;

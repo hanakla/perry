@@ -144,6 +144,9 @@ pub extern "C" fn js_string_concat_box(l_value: f64, r_value: f64) -> f64 {
             return joined;
         }
     }
+    if let Some(joined) = super::growing::switched_append(l_value, r_value) {
+        return joined;
+    }
     concat_box_general(l_value, r_value)
 }
 

@@ -53,8 +53,9 @@ const PAYLOAD_MASK: u64 = 0x0000_00FF_FFFF_FFFF;
 /// `SHORT_STRING_MAX_LEN`.
 const MAX_LEN: u64 = 5;
 /// Bits that must be clear in `value ^ SHORT_STRING_TAG` for an inline ASCII
-/// string: the 16 tag bits and the high bit of each payload byte.
-const NOT_INLINE_ASCII: u64 = 0xFFFF_0080_8080_8080;
+/// string: the 16 tag bits, the bit of a growing string, and the high bit of
+/// each payload byte.
+const NOT_INLINE_ASCII: u64 = 0xFFFF_8080_8080_8080;
 
 pub(crate) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
