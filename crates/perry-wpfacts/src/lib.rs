@@ -2456,4 +2456,3 @@ pub(crate) fn unstated_value(m: &mut model::Model, dst: model::NodeId, what: &st
     m.add_top(dst, |_| format!("unstated absent key {what}"));
     m.add_prim(dst, model::prim::ALL);
 }
-// Selects the unit tests of this crate.
