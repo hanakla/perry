@@ -600,6 +600,17 @@ unsafe fn object_assign_string_source(
 /// Proxy's trap is user code, so the caller roots both across the call.
 pub(crate) unsafe fn own_property_is_enumerable(source: f64, key: f64) -> bool {
     use super::descriptors::OwnProperty;
+    // The builtin `stack` of an Error is made on its first read, from the message
+    // of that moment: only its attributes are asked for here.
+    let mut short = [0u8; crate::value::SHORT_STRING_MAX_LEN];
+    if crate::string::js_string_key_bytes(JSValue::from_bits(key.to_bits()), &mut short)
+        == Some(b"stack".as_slice())
+        && let Some((addr, kind @ super::exotic_expando::ExoticKind::Error)) =
+            super::exotic_expando::exotic_expando_kind_of_value(source)
+        && !super::exotic_expando::exotic_has_own_property(kind, addr, "stack")
+    {
+        return super::get_property_attrs(addr, "stack").is_some_and(|attrs| attrs.enumerable());
+    }
     match super::descriptors::own_property(source, key) {
         Some(OwnProperty::Data(_, attrs) | OwnProperty::Accessor(_, _, attrs)) => {
             attrs.enumerable()
