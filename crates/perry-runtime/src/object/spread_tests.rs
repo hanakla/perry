@@ -786,15 +786,12 @@ fn a_collection_drops_the_steps_from_dead_prefixes() {
             assert_eq!(get(step, "last_b"), 2.0, "{round}");
         }
         assert_eq!(steps().1, before.1 + 200);
+        // The other owner of the prefix layouts: the edges that added their key.
+        super::test_clear_transition_cache_root();
         for _ in 0..3 {
             crate::gc::js_gc_collect();
         }
-        // A prefix layout can have other owners, and then its step stays.
-        assert!(steps().1 < before.1 + 200, "{:?} of {before:?}", steps());
-        let lives = |word| shapes::shape_record_for_word(word).is_some();
-        for (prefix, target) in shapes::prefixed_spread_steps() {
-            assert!(lives(prefix) && lives(target));
-        }
+        assert_eq!(steps(), before);
         assert!(shapes::shape_record_for_word(word).is_some());
     }
 }
@@ -805,4 +802,36 @@ unsafe fn scope_step(source: &crate::gc::RuntimeHandle<'_>, round: u32) -> f64 {
     let own = object(&[(format!("own{round}").as_str(), f64::from(round))]);
     js_object_spread_fresh(own, source.get_nanbox_f64(), 0);
     js_object_spread_fresh(own, source.get_nanbox_f64(), 0)
+}
+
+#[test]
+fn count_the_steps_that_stay() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    crate::gc::initialize_runtime_fixture();
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let mut seen = Vec::new();
+    unsafe {
+        let source = scope.root_nanbox_f64(object(&[("last_a", 1.0), ("last_b", 2.0)]));
+        let mut from = 0;
+        for upto in [200, 2_000, 20_000, 60_000, 120_000] {
+            for round in from..upto {
+                scope_step(&source, round);
+            }
+            from = upto;
+            let made = shapes::prefixed_spread_steps().len();
+            for _ in 0..3 {
+                crate::gc::js_gc_collect();
+            }
+            let rows = super::transition_cache_live_len();
+            seen.push((upto, made, shapes::prefixed_spread_steps().len(), rows));
+        }
+        super::test_clear_transition_cache_root();
+        for _ in 0..3 {
+            crate::gc::js_gc_collect();
+        }
+        let left = shapes::prefixed_spread_steps().len();
+        panic!(
+            "rounds, steps, steps after a collection, transition rows: {seen:?}; {left} without the table"
+        );
+    }
 }
