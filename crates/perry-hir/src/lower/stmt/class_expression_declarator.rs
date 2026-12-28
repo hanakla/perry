@@ -96,7 +96,7 @@ pub(super) fn lower_class_value_binding(
     // zone.
     let class_offset = class.span.lo.0;
     if !is_var {
-        push_class_start(ctx, module, &lowered_class, class.span);
+        push_class_start(ctx, module, &lowered_class, class_offset);
     }
     // The heritage is evaluated first. A parent that is a runtime value (an
     // unknown class, a lexical value binding) is registered here, where its
