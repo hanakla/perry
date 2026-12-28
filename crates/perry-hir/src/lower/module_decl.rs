@@ -1430,7 +1430,7 @@ pub(crate) fn lower_module_decl(
                     let binding_name = class_decl.ident.sym.to_string();
                     let written = ctx.declaration_binding_is_written(&binding_name);
                     let mut class = lower_class_decl(ctx, class_decl, !written)?;
-                    super::stmt::push_class_start(ctx, module, &class, class_decl.class.span.lo.0);
+                    super::stmt::push_class_start(ctx, module, &class, class_decl.class.span);
                     // R9BIRTH6: the init index its evaluation starts at.
                     class.decl_stmt = (!class.is_nested).then_some(module.init.len() as u32);
                     let class_name = class.name.clone();
@@ -2033,7 +2033,7 @@ pub(crate) fn lower_module_decl(
                         .as_ref()
                         .is_some_and(|name| ctx.declaration_binding_is_written(name));
                     let class = lower_class_decl(ctx, &synth_class_decl, !written)?;
-                    super::stmt::push_class_start(ctx, module, &class, class_expr.class.span.lo.0);
+                    super::stmt::push_class_start(ctx, module, &class, class_expr.class.span);
                     let class_name = class.name.clone();
                     if let Some(name) = binding_name.as_ref().filter(|_| written) {
                         super::stmt::push_written_class_binding(

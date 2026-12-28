@@ -192,3 +192,46 @@ fn every_copy_of_a_closure_is_checked_when_one_runs_early() {
         assert_eq!(class_checks(&module).len(), checks, "{module:#?}");
     }
 }
+
+/// The closures of a class body read its inner binding, also where the inliner
+/// copied the method that holds them.
+#[test]
+fn a_copied_closure_of_a_class_body_reads_the_inner_binding() {
+    let mut module = lower(
+        "class C { static make() { return () => new C(); } static x = C.make(); }\n\
+         function later() {}\n\
+         later();\n\
+         export {};",
+    );
+    let Some(Stmt::Return(Some(closure), _)) = module.classes[0].static_methods[0].body.last()
+    else {
+        panic!("{module:#?}")
+    };
+    let copy = Stmt::Expr(closure.clone());
+    module.functions[0].body.push(copy);
+    apply_local(&mut module, false);
+    assert!(class_checks(&module).is_empty(), "{module:#?}");
+}
+
+/// A function that is declared in a class body becomes a function of the
+/// module. It reads the inner binding, and one outside the body the outer one.
+#[test]
+fn a_function_declared_in_a_class_body_reads_its_inner_binding() {
+    let source = |inside: &str, outside: &str| {
+        format!(
+            "class C {{\n\
+             static make() {{ {inside} return f(); }}\n\
+             static x = C.make();\n\
+             }}\n\
+             {outside}\n\
+             export {{}};"
+        )
+    };
+    let function = "function f() { function g() { return new C(); } return g(); }";
+    let mut module = lower(&source(function, ""));
+    apply_local(&mut module, false);
+    assert!(class_checks(&module).is_empty(), "{module:#?}");
+    let mut module = lower(&source("", function));
+    apply_local(&mut module, false);
+    assert_eq!(class_checks(&module), ["C"], "{module:#?}");
+}
