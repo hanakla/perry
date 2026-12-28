@@ -1135,8 +1135,12 @@ unsafe fn object_assign_one(target_f64: f64, source_f64: f64, define: bool) -> f
     // an Error. Callable CommonJS exports (such as EventEmitter) can carry lazy
     // accessors: a raw data snapshot omits those exports and cannot observe a
     // getter deleting or redefining a later key.
-    let exotic = super::exotic_expando::exotic_expando_kind(src_raw).is_some();
-    if exotic || crate::closure::is_closure_ptr(src_raw) {
+    // The kind of an ordinary object or an array rules all of them out.
+    let ordinary = crate::value::addr_class::try_read_gc_header(src_raw).is_some_and(|header| {
+        crate::gc_type_is_object!(header.obj_type) || crate::gc_type_is_array!(header.obj_type)
+    });
+    let exotic = !ordinary && super::exotic_expando::exotic_expando_kind(src_raw).is_some();
+    if exotic || (!ordinary && crate::closure::is_closure_ptr(src_raw)) {
         if exotic && super::exotic_expando::property_bag(src_raw).is_null() {
             return target_f64;
         }
