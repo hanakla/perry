@@ -476,9 +476,7 @@ pub(crate) extern "C" fn json_parse_thunk(
     let text_ptr = crate::value::js_get_string_pointer_unified(text) as *const crate::StringHeader;
     let reviver_value = JSValue::from_bits(reviver.to_bits());
     let parsed = unsafe {
-        if reviver_value.is_pointer()
-            && crate::closure::is_closure_ptr(reviver_value.as_pointer::<u8>() as usize)
-        {
+        if reviver_value.is_pointer() {
             crate::json::js_json_parse_with_reviver(
                 text_ptr,
                 reviver_value.as_pointer::<crate::closure::ClosureHeader>() as i64,
@@ -895,7 +893,7 @@ pub(crate) extern "C" fn typed_array_from_thunk(
     // `ToLength(length)`, and each element is read when its turn comes. A
     // throwing user iterator/getter propagates (test262 from/arylk-*-error).
     let source_h = scope.root_nanbox_f64(source);
-    use crate::typedarray_hook_slots::{typed_array_from_source, TypedArraySource};
+    use crate::typedarray_hook_slots::{TypedArraySource, typed_array_from_source};
     let (len, listed) = match unsafe { typed_array_from_source(source) } {
         TypedArraySource::Values(raw) => (raw.len(), Some(scope.root_nanbox_f64_slice(&raw))),
         TypedArraySource::ArrayLike(len) => (len as usize, None),

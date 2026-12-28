@@ -9,7 +9,7 @@ use crate::expr::FnCtx;
 use crate::module::LlModule;
 use crate::stmt;
 use crate::strings::StringPool;
-use crate::types::{DOUBLE, I32, I64, I8, PTR, VOID};
+use crate::types::{DOUBLE, I8, I32, I64, PTR, VOID};
 
 use super::helpers::{
     emit_namespace_populator, enable_module_init_shadow_frame, init_static_fields_early,
@@ -787,6 +787,9 @@ pub(super) fn compile_module_entry(
             // converted `"__proto__"` key unless the flag is on.
             if !crate::expr::proto_key_guard::allowed() {
                 blk.call_void("js_proto_key_guard_arm", &[]);
+            }
+            if crate::function::program_growing_strings_off() {
+                blk.call_void("js_growing_strings_off", &[]);
             }
             if direct_members_len > 0 {
                 blk.call_void(

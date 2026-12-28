@@ -1051,7 +1051,9 @@ pub(crate) fn normalize_zero(key: f64) -> f64 {
     }
     if key == 0.0 {
         0.0
-    } else if key.is_nan() && crate::value::JSValue::from_bits(key.to_bits()).is_number() {
+    } else if !key.is_nan() || crate::value::is_heap_string_bits(key.to_bits()) {
+        key
+    } else if crate::value::JSValue::from_bits(key.to_bits()).is_number() {
         // SameValueZero treats every NaN as the same key (23.1.3.x). The
         // bits-keyed side-table and the bit-equality fast path in `jsvalue_eq`
         // would otherwise bucket distinct NaN payloads separately. Canonicalize
@@ -1059,7 +1061,8 @@ pub(crate) fn normalize_zero(key: f64) -> f64 {
         // values (objects/strings/bigints), whose payloads must be preserved.
         f64::NAN
     } else {
-        key
+        // A stored key is never a growing string.
+        crate::value::flat_string_value(key)
     }
 }
 
@@ -2393,13 +2396,7 @@ fn map_has_receiver_fallback(map: *const MapHeader, key: f64) -> i32 {
         return 0;
     }
     let key = normalize_zero(key);
-    unsafe {
-        if find_key_index(map, key) >= 0 {
-            1
-        } else {
-            0
-        }
-    }
+    unsafe { if find_key_index(map, key) >= 0 { 1 } else { 0 } }
 }
 
 #[unsafe(no_mangle)]
@@ -3161,7 +3158,7 @@ pub extern "C" fn js_map_from_iterable(value: f64) -> *mut MapHeader {
 
 /// The sole iterable initializer, on the receiver with its final prototype.
 pub(crate) fn map_init_iterable(map: *mut MapHeader, value: f64) -> *mut MapHeader {
-    use crate::collection_iter::{constructor_iter, ConstructorIter};
+    use crate::collection_iter::{ConstructorIter, constructor_iter};
 
     // The constructor returns before Get(map, "set") for a nullish iterable.
     // In particular, a throwing accessor installed on Map.prototype.set must
@@ -3335,7 +3332,7 @@ fn js_map_foreach_impl(
     // numeric value — is dereferenced as a function pointer and segfaults.
     crate::array::js_validate_array_callback(callback);
     let map = clean_map_ptr(map);
-    if map.is_null() {
+    if map.is_null() || unsafe { (*map).size } == 0 {
         return;
     }
     if !map_foreach_is_active(map) {
@@ -3349,6 +3346,7 @@ fn js_map_foreach_impl(
     // survives a GC triggered inside the callback.
     let has_override = collection_override.to_bits() != crate::value::TAG_UNDEFINED;
     let collection_handle = scope.root_nanbox_f64(collection_override);
+    let direct = crate::closure::DirectCall3::resolve_value(callback, this_arg);
     map_foreach_enter(map);
     // A host heap reports a callback's abrupt completion as a value; choose
     // that calling convention once for the whole walk.
@@ -3388,8 +3386,6 @@ fn js_map_foreach_impl(
             let args = [value, key, map_value];
             let cb = callback_handle.get_nanbox_f64();
             let this_v = crate::closure::JsThis::from_f64(this_handle.get_nanbox_f64());
-            // `thisArg` is the callback's receiver; the value-call path
-            // dispatches the NaN-boxed callback with the full arg vector.
             #[cfg(feature = "native-host-objects")]
             if host_callbacks {
                 if let Err(reason) =
@@ -3408,7 +3404,7 @@ fn js_map_foreach_impl(
                 }
                 continue;
             }
-            let _ = crate::closure::native_call_value_this(cb, this_v, args.as_ptr(), args.len());
+            crate::closure::call_loop_callback(cb, &direct, this_v, args);
         }
     }
     let map = map_handle.get_raw_const_ptr::<MapHeader>();
