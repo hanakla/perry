@@ -1488,6 +1488,16 @@ fn transition_cache_lookup(
     prev_shape_id: LayoutWord,
     interned_key: *const crate::StringHeader,
 ) -> Option<(ObjectKeys, u32, LayoutWord)> {
+    let found = transition_cache_lookup_uncounted(prev_shape_id, interned_key);
+    prop_plan::count(if found.is_some() { 3 } else { 4 });
+    found
+}
+
+#[inline(always)]
+fn transition_cache_lookup_uncounted(
+    prev_shape_id: LayoutWord,
+    interned_key: *const crate::StringHeader,
+) -> Option<(ObjectKeys, u32, LayoutWord)> {
     let (kid, len_marker) = transition_key_id(interned_key);
     let cache = &crate::state::state().object_hot.transition_cache;
     let slot = transition_cache_slot_in(prev_shape_id, kid, len_marker, cache.bits());
@@ -1695,6 +1705,7 @@ fn transition_cache_insert(
     if slot_idx > TRANSITION_SLOT_IDX_MASK {
         return;
     }
+    prop_plan::count(5);
     let (kid, len_marker) = transition_key_id(interned_key);
     let slot = transition_cache_way((prev_shape_id).0, kid, len_marker);
     let mut target_len = 0;
