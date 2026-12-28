@@ -280,6 +280,7 @@ unsafe fn spread_with_keys(
     keys: SpreadKeys,
     before: *const f64,
 ) -> (f64, u64) {
+    prop_plan::count(6);
     if let Some(copied) = copy_by_layout(prefix, source, keys, before) {
         return copied;
     }
@@ -462,6 +463,7 @@ impl Spreads {
 
     /// Remember `way` for the literal of `keys`, when they are all of its keys.
     unsafe fn learn(mut way: SpreadWay, keys: SpreadKeys) {
+        prop_plan::count(7);
         let constant = keys.packed as *const SpreadNames;
         if constant.is_null() || (*constant).counts != keys.counts {
             return;
