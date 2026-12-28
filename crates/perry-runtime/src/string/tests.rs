@@ -764,15 +764,15 @@ fn test_string_append_empty_reuses_only_shared_source() {
 
     // A unique source cannot be reused: doing so would silently create a
     // second owner while leaving its in-place mutation permission intact.
-    let a = js_string_from_bytes(b"a".as_ptr(), 1);
-    let b = js_string_from_bytes(b"b".as_ptr(), 1);
+    let a = js_string_from_bytes(b"unique ".as_ptr(), 7);
+    let b = js_string_from_bytes(b"text".as_ptr(), 4);
     let unique = append_heap_string(a, b);
     assert_eq!(unsafe { (*unique).refcount }, 1);
     let empty2 = js_string_from_bytes(b"".as_ptr(), 0);
     let copied = append_heap_string(empty2, unique);
     assert_ne!(copied, unique);
-    assert_eq!(string_as_str(copied), "ab");
-    assert_eq!(string_as_str(unique), "ab");
+    assert_eq!(string_as_str(copied), "unique text");
+    assert_eq!(string_as_str(unique), "unique text");
 
     // The tag-checked codegen entry point applies the same ownership rule.
     let empty3 = js_string_from_bytes(b"".as_ptr(), 0);
@@ -780,7 +780,7 @@ fn test_string_append_empty_reuses_only_shared_source() {
     let empty4 = js_string_from_bytes(b"".as_ptr(), 0);
     let copied_known = append_heap_string(empty4, unique);
     assert_ne!(copied_known, unique);
-    assert_eq!(string_as_str(copied_known), "ab");
+    assert_eq!(string_as_str(copied_known), "unique text");
 }
 
 #[test]

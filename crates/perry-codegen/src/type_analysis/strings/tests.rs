@@ -165,31 +165,14 @@ fn alias_declared_string_field_takes_the_static_concat() {
 }
 
 #[test]
-fn alias_declared_number_field_is_deliberately_not_routed() {
-    // The alias resolution added here is consumed by the STRING side only.
-    // `"t:" + r.amount` lands in the one-sided arm, which keeps the strict
-    // `string_value_is_runtime_guaranteed` on the left and asks `is_numeric_expr` about
-    // the right — and `is_numeric_expr`'s `PropertyGet` arm answers from
-    // `ctx.classes` alone, on purpose: a `true` there means "this lowers to a
-    // REAL double", and the guarded class-field diamond's cold arm can hand
-    // back a NaN-boxed value that `fadd` would propagate rather than add
-    // (#7831). Widening the numeric side needs that PR's guarded lowering,
-    // not this one's runtime delegation, so it stays dynamic here.
-    let ir = concat_probe_ir("amount");
-    assert!(
-        ir.contains("call double @js_dynamic_string_or_number_add"),
-        "the numeric side must NOT be widened by this change:\n{ir}"
-    );
-}
-
-#[test]
-fn field_absent_from_the_alias_keeps_the_dynamic_add() {
-    // The proof is the DECLARATION, not the receiver's shape. A property the
-    // alias says nothing about is still type-unknown and must keep the
-    // spec-complete helper.
-    let ir = concat_probe_ir("undeclared");
-    assert!(
-        ir.contains("call double @js_dynamic_string_or_number_add"),
-        "an undeclared property proves nothing and must stay dynamic:\n{ir}"
-    );
+fn only_a_declared_string_field_goes_without_its_conversion() {
+    // `"t:" + r.amount` and a property the alias does not have: nothing proves
+    // a primitive, so the operand keeps ToPrimitive with the default hint.
+    for property in ["amount", "undeclared"] {
+        let ir = concat_probe_ir(property);
+        assert!(
+            ir.contains("call double @js_to_primitive_default_for_add("),
+            "{property}:\n{ir}"
+        );
+    }
 }

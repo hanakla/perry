@@ -1244,11 +1244,9 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
             arguments_object: None,
         }],
         return_type: Type::Any,
-        // `result` is `any` and reassigned, so it carries no proof of its own
-        // and the ADD is what the parameter proof has to reach through. A
-        // simpler `payload.label + "!"` is measurably vacuous here: the
-        // class-field typed-feedback path already resolves that one without
-        // any parameter evidence, and the two bodies come out identical.
+        // `result = payload.count + payload.count`: a declared number proves
+        // nothing in the unguarded body, so there the operator is picked at
+        // run time.
         body: vec![
             Stmt::Let {
                 lexical: false,
@@ -1269,11 +1267,11 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
                 Box::new(Expr::Binary {
                     byte_offset: 0,
                     op: BinaryOp::Add,
-                    left: Box::new(Expr::Binary {
+                    left: Box::new(Expr::PropertyGet {
+                        byte_end: 0,
+                        object: Box::new(Expr::LocalGet(420)),
+                        property: "count".to_string(),
                         byte_offset: 0,
-                        op: BinaryOp::Add,
-                        left: Box::new(Expr::LocalGet(421)),
-                        right: Box::new(Expr::String(":".to_string())),
                     }),
                     right: Box::new(Expr::PropertyGet {
                         byte_end: 0,
@@ -1339,10 +1337,8 @@ fn a_class_parameter_is_guarded_by_identity_and_declared_fields() {
     let specialized = function_ir(&ir, "renderLabel$spec_b(");
     let generic = function_ir(&ir, "renderLabel$generic(");
     assert!(
-        specialized.contains("js_string_concat_two")
-            || specialized.contains("js_string_concat_box")
-            || specialized.contains("js_get_string_pointer_unified"),
-        "the clone must consume the guarded string-field proof:\n{specialized}"
+        specialized.contains(" fadd "),
+        "the clone must consume the guarded number-field proof:\n{specialized}"
     );
     assert!(
         !specialized.contains("js_dynamic_string_or_number_add"),

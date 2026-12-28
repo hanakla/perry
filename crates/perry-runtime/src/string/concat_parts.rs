@@ -258,7 +258,7 @@ impl Written {
     pub(super) const NOTHING: Self = Self {
         len: 0,
         units: 0,
-        flags: STRING_FLAG_WTF8_VALIDATED,
+        flags: STRING_FLAG_WTF8_VALIDATED | STRING_FLAG_JSON_ESCAPE_FREE,
     };
 
     /// Write the text of one more operand. `None`: it does not fit `room`, or it
@@ -284,6 +284,7 @@ impl Written {
                 return None;
             }
             copy_bytes_small(slot.word as *const u8, out, len);
+            self.flags &= !STRING_FLAG_JSON_ESCAPE_FREE;
             (len, lit_units(slot.part_meta) as usize)
         } else if let Some(header) = heap_header(value) {
             if (*header).byte_len as usize > left {
@@ -315,6 +316,7 @@ impl Written {
             // GC_STORE_AUDIT(POINTER_FREE): the bytes of an inline string.
             out.cast::<u64>().write_unaligned(bytes.to_le());
             let mut units = len;
+            self.flags &= !STRING_FLAG_JSON_ESCAPE_FREE;
             if bytes & HIGH_BITS != 0 {
                 let flags;
                 (units, flags) = raw_string_metadata(out, len);

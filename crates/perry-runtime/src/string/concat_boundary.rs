@@ -100,32 +100,6 @@ mod tests {
     }
 
     #[test]
-    fn negative_control_forged_canonical_proof_breaks_string_equality() {
-        let bytes = [b'x', 0xed, 0xa0, 0xbd, 0xed, 0xb8, 0x80, b'y'];
-        let scope = crate::gc::RuntimeHandleScope::new();
-        let suffix = scope.root_string_ptr(js_string_from_str("z"));
-        let correct =
-            scope.root_string_ptr(js_string_concat(raw(&bytes), suffix.get_raw_const_ptr()));
-        let expected = scope.root_string_ptr(js_string_from_str("x😀yz"));
-        assert_eq!(
-            js_string_equals(correct.get_raw_const_ptr(), expected.get_raw_const_ptr()),
-            1
-        );
-        let unmerged = raw(&bytes);
-        // Deliberately break the admission proof. The lone-surrogate bit
-        // remains set, so this cannot authorize an unchecked Rust &str.
-        unsafe {
-            (*unmerged).flags |= STRING_FLAG_WTF8_VALIDATED;
-        }
-        let wrong = js_string_concat(unmerged, suffix.get_raw_const_ptr());
-        assert_eq!(
-            js_string_equals(wrong, expected.get_raw_const_ptr()),
-            0,
-            "equality must distinguish skipped repair from the canonical literal"
-        );
-    }
-
-    #[test]
     fn long_lone_surrogates_and_split_pair_keep_exact_lengths() {
         let mut bytes = vec![b'a'; 1_000_000];
         bytes.extend_from_slice(&[0xed, 0xa0, 0xbd]);

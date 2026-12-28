@@ -185,7 +185,9 @@ pub(crate) fn lower_string_self_append(
             }
         }
     }
-    let rhs = rhs.expr;
+    let converts = chain_part_needs_default_primitive(ctx, rhs);
+    let part = rhs;
+    let rhs = part.expr;
     let target = StringAppendTarget::for_local(ctx, local_id)
         .ok_or_else(|| anyhow!("string self-append: local {} not in scope", local_id))?;
     let lhs = target.load(ctx)?;
@@ -210,8 +212,13 @@ pub(crate) fn lower_string_self_append(
         let other_label = ctx.block_label(other_idx);
         let merge_label = ctx.block_label(merge_idx);
         let lhs_bits = ctx.block().bitcast_double_to_i64(&lhs);
-        let value_bits = ctx.block().bitcast_double_to_i64(&value);
-        let other = emit_value_needs_conversion(ctx, &value_bits);
+        let other = if converts {
+            let bits = ctx.block().bitcast_double_to_i64(&value);
+            emit_value_needs_conversion(ctx, &bits)
+        } else {
+            witness_plain_part(ctx, part, &value);
+            "false".to_string()
+        };
         let blk = ctx.block();
         let tag = blk.lshr(I64, &lhs_bits, "48");
         // Emitted inline for speed; `value/string_word.rs` is the runtime's copy.
@@ -225,8 +232,10 @@ pub(crate) fn lower_string_self_append(
         ctx.block().br(&merge_label);
 
         ctx.current_block = other_idx;
-        // The conversion of an object can run code that appends to `s`.
-        crate::expr::emit_string_addref_if_heap_string(ctx, &lhs);
+        if converts {
+            // The conversion of an object can run code that appends to `s`.
+            crate::expr::emit_string_addref_if_heap_string(ctx, &lhs);
+        }
         let added = ctx.block().call(
             DOUBLE,
             "js_string_concat_box",

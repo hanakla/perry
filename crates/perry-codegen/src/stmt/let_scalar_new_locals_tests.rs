@@ -22,7 +22,7 @@ fn make_ir(source: &str) -> String {
 fn concatenations(ir: &str) -> (usize, usize) {
     let results: Vec<&str> = ir
         .lines()
-        .filter(|line| line.contains("@js_dynamic_string_or_number_add("))
+        .filter(|line| line.contains("@js_string_concat_two("))
         .filter_map(|line| line.trim().split(" = ").next())
         .collect();
     let used = results
@@ -40,8 +40,8 @@ fn concatenations(ir: &str) -> (usize, usize) {
 #[test]
 fn the_second_copy_of_a_constructor_stores_its_string_local() {
     for class in [
-        "class T { e: any; constructor(n: any) { const p = 'x' + n; this.e = p; } }",
-        "class B { e: any; constructor(n: any) { const p = 'x' + n; this.e = p; } } class T extends B {}",
+        "class T { e: any; constructor(n: any) { const p = 'prefix' + n; this.e = p; } }",
+        "class B { e: any; constructor(n: any) { const p = 'prefix' + n; this.e = p; } } class T extends B {}",
     ] {
         let ir = make_ir(&format!(
             "{class} export function make(v: any): any {{
