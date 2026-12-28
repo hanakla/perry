@@ -486,6 +486,26 @@ pub(crate) unsafe fn try_emit_shape_element(
     };
     let mut moved = None;
 
+    // A field once user code ran: a member can have a getter since then, or hold
+    // `undefined`, a function or a symbol. `None` leaves it out.
+    let field_after_call = |at: usize| -> Option<u64> {
+        let mut value = f64::from_bits(field_bits_at(at));
+        let accessor = elem_handle.with_const_ptr(|obj: *const crate::ObjectHeader| {
+            (crate::object::key_attrs::object_summary(obj)
+                & crate::object::key_attrs::SUMMARY_ACCESSOR
+                != 0)
+                .then(|| f64::from_bits(crate::object::object_keys(obj).get(at as u32).bits()))
+        });
+        if let Some(key) = accessor {
+            let got =
+                elem_handle.with_const_ptr(|obj| crate::object::json_object_getter_value(obj, key));
+            value = got.unwrap_or(value);
+        }
+        let bits = value.to_bits();
+        let no_text = bits == TAG_UNDEFINED || is_closure_value(bits) || is_symbol_value(bits);
+        (!no_text).then_some(bits)
+    };
+
     // Where the element starts. The first prefix opens the object, and each
     // other one starts with a comma, so a first member that is left out leaves
     // a comma here (`close_element`).
@@ -510,17 +530,9 @@ pub(crate) unsafe fn try_emit_shape_element(
             return;
         }
         set_to_json_key_for_template_field(cur_keys(), f);
-        let value = match super::stringify_object::member_to_json(field_val) {
-            ToJson::Called(result) => {
-                let bits = result.to_bits();
-                if bits == TAG_UNDEFINED || is_closure_value(bits) || is_symbol_value(bits) {
-                    buf.truncate(start);
-                    return;
-                }
-                arm_to_json_result_guard(result);
-                result
-            }
-            ToJson::Absent(live) => live,
+        let Some(value) = super::stringify_object::resolve_member(field_val) else {
+            buf.truncate(start);
+            return;
         };
         stringify_value_depth(value, TYPE_UNKNOWN, buf, depth + 1);
         SUPPRESS_NEXT_TO_JSON.with(|c| c.set(false));
@@ -539,16 +551,20 @@ pub(crate) unsafe fn try_emit_shape_element(
             let Some(at) = position(f, moved) else {
                 continue;
             };
-            let fb = field_bits_at(at);
+            let fb = if called_out {
+                let fb = field_after_call(at);
+                moved = moved_now();
+                let Some(fb) = fb else { continue };
+                fb
+            } else {
+                field_bits_at(at)
+            };
             let field_val = f64::from_bits(fb);
             // UNDEFINED desyncs comma placement → roll back and let the
             // slow object path emit this element correctly.
             // Once a member's user code ran, the element is not written again:
-            // such a member is left out here.
+            // `field_after_call` leaves such a member out.
             if fb == TAG_UNDEFINED {
-                if called_out {
-                    continue;
-                }
                 buf.truncate(save_pos);
                 return false;
             }
@@ -562,9 +578,6 @@ pub(crate) unsafe fn try_emit_shape_element(
             if (fb & 0xFFFF_0000_0000_0000) == POINTER_TAG
                 && (is_closure_value(fb) || is_symbol_value(fb))
             {
-                if called_out {
-                    continue;
-                }
                 buf.truncate(save_pos);
                 return false;
             }
@@ -657,11 +670,21 @@ pub(crate) unsafe fn try_emit_shape_element(
         }
         moved = moved_now();
     }
+    // The lookup of the element's own `toJSON` ran no user code: an element with a
+    // getter is declined above, and one with a function by the pre-scan.
+    let mut called_out = false;
     for f in 0..shape_fields as usize {
         let Some(at) = position(f, moved) else {
             continue;
         };
-        let fb = field_bits_at(at);
+        let fb = if called_out {
+            let fb = field_after_call(at);
+            moved = moved_now();
+            let Some(fb) = fb else { continue };
+            fb
+        } else {
+            field_bits_at(at)
+        };
         let field_val = f64::from_bits(fb);
         let vtag = fb & 0xFFFF_0000_0000_0000;
         let start = buf.len();
@@ -688,12 +711,14 @@ pub(crate) unsafe fn try_emit_shape_element(
             }
         } else if crate::value::is_reference_bits(vtag) {
             emit_reference(f, field_val, start, buf);
+            called_out = true;
             moved = moved_now();
         } else {
             // A BigInt field reaches `serialize_bigint` via `write_number`,
             // which reads the pending `toJSON` key — record it first (#5909).
             if vtag == BIGINT_TAG {
                 set_to_json_key_for_template_field(cur_keys(), f);
+                called_out = true;
             }
             write_number(buf, field_val);
             if vtag == BIGINT_TAG {
