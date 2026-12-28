@@ -176,7 +176,7 @@ pub(crate) fn lower_concat(ctx: &mut FnCtx<'_>, left: &Expr, right: &Expr) -> Re
                         witness_string(ctx, e, value);
                     }
                 }
-                Ok(super::short_string::emit_concat_pair(
+                Ok(super::short_string::emit_concat_box_pair(
                     ctx, &values[0], &values[1],
                 ))
             })

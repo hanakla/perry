@@ -33,7 +33,7 @@ impl ConcatPartSlot {
         }
     }
 
-    fn is_literal(self) -> bool {
+    pub(super) fn is_literal(self) -> bool {
         self.part_meta != CONCAT_PART_VALUE
     }
 }
@@ -51,7 +51,7 @@ const HIGH_BITS: u64 = 0x80_8080_8080;
 const STRING_HEADER_SIZE: usize = std::mem::size_of::<StringHeader>();
 
 #[inline(always)]
-fn lit_blen(meta: u64) -> u32 {
+pub(super) fn lit_blen(meta: u64) -> u32 {
     meta as u32
 }
 
@@ -59,14 +59,6 @@ fn lit_blen(meta: u64) -> u32 {
 fn lit_units(meta: u64) -> u32 {
     ((meta >> 32) & 0x7FFF_FFFF) as u32
 }
-
-/// `js_string_concat_lit_value_box` only: the literal's own header would pass
-/// `concat_formatted_number`'s memo admission. Today a literal that lives in
-/// the program image carries static header flags (`perry_image_literal_*`),
-/// which fail that test, so the memo is consulted for a literal prefix only in
-/// a build whose literals are created at run time. Codegen knows which build it
-/// is emitting and sets this bit accordingly; the runtime does not guess.
-pub const CONCAT_LIT_MEMO_ELIGIBLE: u64 = 1 << 63;
 
 crate::cteval!(pure);
 /// The string of `n` operands, inline when it is at most five ASCII bytes and
@@ -79,7 +71,9 @@ pub extern "C" fn js_string_concat_parts(parts: *const ConcatPartSlot, n: i32) -
     debug_assert!((0..=MAX_PARTS as i32).contains(&n));
     // SAFETY: codegen passes `n` initialized slots.
     let slots = unsafe { std::slice::from_raw_parts(parts, n as usize) };
-    concat_in_open_block(slots).unwrap_or_else(|| concat_collecting(slots))
+    super::growing::switched(
+        concat_in_open_block(slots).unwrap_or_else(|| concat_collecting(slots)),
+    )
 }
 
 /// [`js_string_concat_parts`] for two values.
@@ -97,9 +91,18 @@ pub(super) fn concat_values(values: &[f64]) -> f64 {
     js_string_concat_parts(slots.as_ptr(), values.len() as i32)
 }
 
+/// The header of a heap string. `None` for a growing string too: a header of
+/// one can allocate, and the writer holds the free end of the block.
+#[inline(always)]
+pub(super) fn heap_header(value: JSValue) -> Option<*const StringHeader> {
+    let header = (value.bits() & crate::value::POINTER_MASK) as *const StringHeader;
+    (crate::value::is_heap_string_bits(value.bits()) && is_valid_string_ptr(header))
+        .then_some(header)
+}
+
 /// The text of `undefined`, `null` and the booleans.
 #[inline(always)]
-fn word_text(value: JSValue) -> Option<&'static [u8]> {
+pub(super) fn word_text(value: JSValue) -> Option<&'static [u8]> {
     match value.bits() {
         TAG_UNDEFINED => Some(b"undefined"),
         TAG_NULL => Some(b"null"),
@@ -121,7 +124,16 @@ fn concat_in_open_block(slots: &[ConcatPartSlot]) -> Option<f64> {
     // allocated before the claim.
     unsafe {
         let text = cell.payload().add(STRING_HEADER_SIZE);
-        let written = write_operands(slots, text, room)?;
+        let written = if let [first, second] = slots {
+            // Most concatenations have two operands. Without the loop they need
+            // no counters on the stack.
+            let mut written = Written::NOTHING;
+            written.add(*first, text, room)?;
+            written.add(*second, text, room)?;
+            written
+        } else {
+            write_operands(slots, text, room)?
+        };
         if let Some(inline) = inline_string(text, &written) {
             return Some(inline);
         }
@@ -130,7 +142,7 @@ fn concat_in_open_block(slots: &[ConcatPartSlot]) -> Option<f64> {
         // GC_STORE_AUDIT(POINTER_FREE): bytes behind the text, not yet allocated.
         text.add(written.len).cast::<u64>().write_unaligned(0);
         let header = cell.claim(STRING_HEADER_SIZE + written.len, crate::gc::GC_TYPE_STRING);
-        Some(finish(header.cast(), &written))
+        Some(finish(header.cast(), &written, written.len, 0))
     }
 }
 
@@ -141,43 +153,9 @@ fn concat_in_open_block(slots: &[ConcatPartSlot]) -> Option<f64> {
 #[inline(never)]
 fn concat_collecting(slots: &[ConcatPartSlot]) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
-    let mut handles = [None; MAX_PARTS];
-    for (handle, slot) in handles.iter_mut().zip(slots) {
-        if !slot.is_literal() {
-            *handle = Some(scope.root_nanbox_u64(slot.word));
-        }
-    }
-    for handle in handles.iter().flatten() {
-        let mut text = js_jsvalue_to_string(handle.get_nanbox_f64());
-        if !is_valid_string_ptr(text) {
-            text = js_string_from_bytes(b"".as_ptr(), 0);
-        }
-        handle.set_nanbox_u64(JSValue::string_ptr(text).bits());
-    }
-    // The strings at their present addresses, until the next allocation.
-    let mut texts = [ConcatPartSlot::value(0.0); MAX_PARTS];
-    let texts = &mut texts[..slots.len()];
-    let reread = |texts: &mut [ConcatPartSlot]| {
-        for ((text, slot), handle) in texts.iter_mut().zip(slots).zip(&handles) {
-            *text = handle.map_or(*slot, |h| ConcatPartSlot::value(h.get_nanbox_f64()));
-        }
-    };
-    reread(texts);
-
-    let (mut len, mut units) = (0, 0);
-    for slot in texts.iter() {
-        let (operand_len, operand_units) = if slot.is_literal() {
-            (lit_blen(slot.part_meta), lit_units(slot.part_meta))
-        } else {
-            let header = JSValue::from_bits(slot.word).as_string_ptr();
-            unsafe { ((*header).byte_len, (*header).utf16_len) }
-        };
-        len += operand_len as usize;
-        units += operand_units as usize;
-    }
-    // An over-long result throws before any storage is reserved.
-    super::check_string_length(units);
-    const FITS: &str = "literals and heap strings take exactly their length";
+    let rooted = RootedTexts::new(&scope, slots);
+    let texts = &rooted.current()[..slots.len()];
+    let len = checked_length(texts);
     // SAFETY: both texts have the room that is passed.
     unsafe {
         if len <= SHORT_STRING_MAX_LEN {
@@ -188,34 +166,97 @@ fn concat_collecting(slots: &[ConcatPartSlot]) -> f64 {
             }
         }
         let (header, text) = string_storage_alloc(len as u32);
-        reread(texts);
+        // Read again: the allocation can move the texts.
+        let texts = &rooted.current()[..slots.len()];
         let written = write_operands(texts, text, len).expect(FITS);
-        finish(header, &written)
+        finish(header, &written, len, 0)
     }
 }
 
-struct Written {
-    len: usize,
-    units: usize,
-    flags: u32,
+/// The operands with every value turned into a rooted string.
+pub(super) struct RootedTexts<'s> {
+    slots: &'s [ConcatPartSlot],
+    handles: [Option<crate::gc::RuntimeHandle<'s>>; MAX_PARTS],
 }
 
-/// Write the text of the operands one after another at `text`. `None`: an
-/// operand does not fit `room`, or it needs the shared ToString.
-///
-/// # Safety
-/// `text` has `room` bytes.
-#[inline(always)]
-unsafe fn write_operands(slots: &[ConcatPartSlot], text: *mut u8, room: usize) -> Option<Written> {
-    let mut written = Written {
+impl<'s> RootedTexts<'s> {
+    pub(super) fn new(
+        scope: &'s crate::gc::RuntimeHandleScope,
+        slots: &'s [ConcatPartSlot],
+    ) -> Self {
+        let mut handles = [None; MAX_PARTS];
+        for (handle, slot) in handles.iter_mut().zip(slots) {
+            if !slot.is_literal() {
+                *handle = Some(scope.root_nanbox_u64(slot.word));
+            }
+        }
+        for handle in handles.iter().flatten() {
+            let mut text = js_jsvalue_to_string(handle.get_nanbox_f64());
+            if !is_valid_string_ptr(text) {
+                text = js_string_from_bytes(b"".as_ptr(), 0);
+            }
+            handle.set_nanbox_u64(JSValue::string_ptr(text).bits());
+        }
+        Self { slots, handles }
+    }
+
+    /// The operands at their present addresses, until the next allocation. The
+    /// array is longer than the operands are.
+    pub(super) fn current(&self) -> [ConcatPartSlot; MAX_PARTS] {
+        let mut texts = [ConcatPartSlot::value(0.0); MAX_PARTS];
+        for ((text, slot), handle) in texts.iter_mut().zip(self.slots).zip(&self.handles) {
+            *text = handle.map_or(*slot, |h| ConcatPartSlot::value(h.get_nanbox_f64()));
+        }
+        texts
+    }
+}
+
+/// The byte length of the result of literals and heap strings. An over-long
+/// result throws here, before any storage is reserved.
+pub(super) fn checked_length(texts: &[ConcatPartSlot]) -> usize {
+    let (mut len, mut units) = (0, 0);
+    for slot in texts {
+        let (operand_len, operand_units) = if slot.is_literal() {
+            (lit_blen(slot.part_meta), lit_units(slot.part_meta))
+        } else {
+            let header = JSValue::from_bits(slot.word).as_string_ptr();
+            unsafe { ((*header).byte_len, (*header).utf16_len) }
+        };
+        len += operand_len as usize;
+        units += operand_units as usize;
+    }
+    super::check_string_length(units);
+    len
+}
+
+pub(super) struct Written {
+    pub(super) len: usize,
+    pub(super) units: usize,
+    pub(super) flags: u32,
+}
+
+impl Written {
+    pub(super) const NOTHING: Self = Self {
         len: 0,
         units: 0,
         flags: STRING_FLAG_WTF8_VALIDATED,
     };
-    for slot in slots {
+
+    /// Write the text of one more operand. `None`: it does not fit `room`, or it
+    /// needs the shared ToString.
+    ///
+    /// # Safety
+    /// `text` has `room` bytes, and `self` describes their start.
+    #[inline(always)]
+    pub(super) unsafe fn add(
+        &mut self,
+        slot: ConcatPartSlot,
+        text: *mut u8,
+        room: usize,
+    ) -> Option<()> {
         let value = JSValue::from_bits(slot.word);
-        let out = text.add(written.len);
-        let left = room - written.len;
+        let out = text.add(self.len);
+        let left = room - self.len;
         // A literal, a number and a word are valid UTF-8 without a surrogate,
         // so only a string changes the flags, and only when it is not empty.
         let (len, units) = if slot.is_literal() {
@@ -225,15 +266,14 @@ unsafe fn write_operands(slots: &[ConcatPartSlot], text: *mut u8, room: usize) -
             }
             copy_bytes_small(slot.word as *const u8, out, len);
             (len, lit_units(slot.part_meta) as usize)
-        } else if value.is_string() {
-            let header = value.as_string_ptr();
-            if !is_valid_string_ptr(header) || (*header).byte_len as usize > left {
+        } else if let Some(header) = heap_header(value) {
+            if (*header).byte_len as usize > left {
                 return None;
             }
             let len = (*header).byte_len as usize;
             copy_bytes_small(string_data(header), out, len);
             if len != 0 {
-                written.flags = combine_string_flags(written.flags, (*header).flags);
+                self.flags = combine_string_flags(self.flags, (*header).flags);
             }
             (len, (*header).utf16_len as usize)
         } else if value.is_number() {
@@ -259,12 +299,33 @@ unsafe fn write_operands(slots: &[ConcatPartSlot], text: *mut u8, room: usize) -
             if bytes & HIGH_BITS != 0 {
                 let flags;
                 (units, flags) = raw_string_metadata(out, len);
-                written.flags = combine_string_flags(written.flags, flags);
+                self.flags = combine_string_flags(self.flags, flags);
             }
             (len as usize, units as usize)
         };
-        written.len += len;
-        written.units += units;
+        self.len += len;
+        self.units += units;
+        Some(())
+    }
+}
+
+/// [`write_operands`] with the room of [`checked_length`] or more.
+pub(super) const FITS: &str = "the room covers every operand";
+
+/// Write the text of the operands one after another at `text`. `None`: an
+/// operand does not fit `room`, or it needs the shared ToString.
+///
+/// # Safety
+/// `text` has `room` bytes.
+#[inline(always)]
+pub(super) unsafe fn write_operands(
+    slots: &[ConcatPartSlot],
+    text: *mut u8,
+    room: usize,
+) -> Option<Written> {
+    let mut written = Written::NOTHING;
+    for slot in slots {
+        written.add(*slot, text, room)?;
     }
     Some(written)
 }
@@ -290,12 +351,25 @@ unsafe fn inline_string(text: *const u8, written: &Written) -> Option<f64> {
     })
 }
 
+/// The value of the fresh string cell `header`, whose text is `written`.
+///
 /// # Safety
-/// `header` is a fresh string cell whose text is `written`.
+/// The cell has room for `capacity` bytes of text.
 #[inline(always)]
-unsafe fn finish(header: *mut StringHeader, written: &Written) -> f64 {
-    let len = written.len as u32;
-    init_string_header(header, written.units as u32, len, len, 0, written.flags);
+pub(super) unsafe fn finish(
+    header: *mut StringHeader,
+    written: &Written,
+    capacity: usize,
+    refcount: u32,
+) -> f64 {
+    init_string_header(
+        header,
+        written.units as u32,
+        written.len as u32,
+        capacity as u32,
+        refcount,
+        written.flags,
+    );
     // Two lone surrogates that meet become one character, in a new string.
     let string = if written.flags & STRING_FLAG_HAS_LONE_SURROGATES != 0 {
         canonicalize_surrogate_pairs(header)
