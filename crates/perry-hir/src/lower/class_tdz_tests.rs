@@ -273,3 +273,42 @@ fn a_name_of_the_program_is_no_marker_and_no_class_defined_in_place() {
         "{module:#?}"
     );
 }
+
+/// A function that is declared in a class body becomes a function of the
+/// module. It reads the inner binding, and one outside the body the outer one.
+#[test]
+fn a_function_declared_in_a_class_body_reads_its_inner_binding() {
+    let source = |inside: &str, outside: &str| {
+        format!(
+            "class C {{\n\
+             static make() {{ {inside} return f(); }}\n\
+             static x = C.make();\n\
+             }}\n\
+             {outside}\n\
+             export {{}};"
+        )
+    };
+    let function = "function f() { function g() { return new C(); } return g(); }";
+    let mut module = lower(&source(function, ""));
+    apply_local(&mut module, false);
+    assert!(class_checks(&module).is_empty(), "{module:#?}");
+    let mut module = lower(&source("", function));
+    apply_local(&mut module, false);
+    assert_eq!(class_checks(&module), ["C"], "{module:#?}");
+}
+
+/// The inliner copies the body of a function into a class body, where it still
+/// reads the outer binding.
+#[test]
+fn a_function_copied_into_a_class_body_reads_the_outer_binding() {
+    let mut module = lower(
+        "function outside() { return new C(); }\n\
+         class C { static make() { return outside(); } static x = C.make(); }\n\
+         export {};",
+    );
+    let copy = module.functions[0].body.clone();
+    module.classes[0].static_methods[0].body = copy;
+    apply_local(&mut module, false);
+    // The function itself and its copy.
+    assert_eq!(class_checks(&module), ["C", "C"], "{module:#?}");
+}
