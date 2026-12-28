@@ -82,3 +82,4 @@ fn sanitize_kind(kind: &str) -> String {
         result
     }
 }
+// Selects the unit tests of this crate.

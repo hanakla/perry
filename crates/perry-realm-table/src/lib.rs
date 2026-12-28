@@ -52,3 +52,4 @@ pub fn cteval_class(symbol: &str) -> Option<perry_runtime_manifest::cteval::Clas
         .ok()
         .map(|i| CTEVAL_ENTRIES[i].1)
 }
+// Selects the unit tests of this crate.

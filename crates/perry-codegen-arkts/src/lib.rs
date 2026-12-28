@@ -363,3 +363,4 @@ pub fn emit_index_ets(module: &mut Module) -> Result<Option<HarvestResult>> {
         callbacks,
     }))
 }
+// Selects the unit tests of this crate.
