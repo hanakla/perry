@@ -42,7 +42,9 @@ fn call_protocol(iter_value: f64, arg: Option<f64>, name: &[u8]) -> Option<f64> 
 }
 
 fn iterator_close_if_not_done(iter: f64, done: f64) -> f64 {
-    if crate::value::js_is_truthy(done) == 0 {
+    if crate::value::js_is_truthy(done) == 0
+        && !unsafe { crate::object::collection_iterator_has_no_return(iter) }
+    {
         call_protocol(iter, None, b"return");
     }
     f64::from_bits(crate::value::TAG_UNDEFINED)
